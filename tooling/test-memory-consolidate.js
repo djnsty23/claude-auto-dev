@@ -198,6 +198,14 @@ function suite(script) {
     check('superseded: older file marked by newer name', supF && supF.kind === 'explicit-marker' && supF.action.type === 'mark-superseded' &&
         supF.action.file === 'zeta-queue-uses-redis.md' && supF.action.superseded_by === 'zeta-queue-moves-to-postgres' && supF.confidence >= 0.9);
 
+    // --summary writes the one-page Markdown view of the same report.
+    const sumFile = path.join(TMP, `summary${++dirN}.md`);
+    const sumRun = report(script, STORES.superseded, ['--summary', sumFile, '--top', '5']);
+    let sumText = '';
+    try { sumText = fs.readFileSync(sumFile, 'utf8'); } catch { /* left empty, asserted */ }
+    check('summary: counts row and the finding heading', sumRun.status === 1 && /^\| superseded \| 1 \|$/m.test(sumText) &&
+        /^### F001 superseded \(explicit-marker\)/m.test(sumText) && /nothing was changed/i.test(sumText));
+
     const dup = report(script, STORES.duplicate);
     check('duplicate: only its class fires', onlyClass(dup, 'duplicate', 1));
     const dupF = dup.json && dup.json.findings.find((f) => f.class === 'duplicate');
@@ -323,7 +331,7 @@ const MUTANTS = [
         replace: 'const explicit = [];',
         // The redis/postgres pair falls through to the subject check and is not superseded.
         // apply: exit 0 stays green: an apply with nothing approved has nothing to skip.
-        fails: ['superseded: only its class fires', 'superseded: older file marked by newer name', 'apply: exactly one finding approved',
+        fails: ['summary: counts row and the finding heading', 'superseded: only its class fires', 'superseded: older file marked by newer name', 'apply: exactly one finding approved',
             'apply: superseded_by written to frontmatter', 'apply: index line removed, others kept', 'apply: rollback copies of memory and index',
             'apply: rollback copy holds the old bytes', 'apply: one audit line per change', 'apply twice: second run is a no-op',
             'apply: re-report is clean', 'stated: finding is reported as protected', 'stated: apply leaves the store byte-identical'],
@@ -354,7 +362,7 @@ const MUTANTS = [
         name: 'negated-marker guard off',
         anchor: "if (NEGATION.test(between) || /\\b(not|never|n't)\\s*$/i.test(before)) continue;",
         replace: '',
-        fails: ['clean: exit 0', 'clean: zero findings and zero hygiene', 'contradiction: only its class fires', 'superseded: only its class fires',
+        fails: ['summary: counts row and the finding heading', 'clean: exit 0', 'clean: zero findings and zero hygiene', 'contradiction: only its class fires', 'superseded: only its class fires',
             'superseded: older file marked by newer name', 'duplicate: only its class fires', 'stale-ref: only its class fires',
             'hygiene: class counts all zero', 'apply: exactly one finding approved', 'apply: rollback copies of memory and index',
             'apply: one audit line per change', 'apply: re-report is clean', 'stated: finding is reported as protected',
@@ -365,7 +373,7 @@ const MUTANTS = [
         name: 'adjective guard off',
         anchor: 'if (passive && !/^\\s*by\\s*$/i.test(between)) continue;',
         replace: '',
-        fails: ['clean: exit 0', 'clean: zero findings and zero hygiene', 'contradiction: only its class fires', 'superseded: only its class fires',
+        fails: ['summary: counts row and the finding heading', 'clean: exit 0', 'clean: zero findings and zero hygiene', 'contradiction: only its class fires', 'superseded: only its class fires',
             'duplicate: only its class fires', 'stale-ref: only its class fires', 'hygiene: class counts all zero',
             'apply: exactly one finding approved', 'apply: exit 0', 'apply: one audit line per change', 'apply: re-report is clean'],
     },
@@ -397,7 +405,7 @@ for (const [name, ok] of results) {
     console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`);
     if (!ok) failed++;
 }
-const EXPECTED_ASSERTIONS = 41;
+const EXPECTED_ASSERTIONS = 42;
 if (results.length !== EXPECTED_ASSERTIONS) { console.log(`FAIL population: ${results.length} assertions ran, expected ${EXPECTED_ASSERTIONS}`); failed++; }
 
 const src = fs.readFileSync(SCRIPT, 'utf8');
