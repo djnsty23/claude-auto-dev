@@ -703,6 +703,8 @@ const OVERLAY_CSS = [
     '.le[data-corner^="edge"]:not([data-peek]) .pill{width:24px;min-width:24px;min-height:48px;padding:0;justify-content:center}',
     '.le[data-corner^="edge"]:not([data-peek]) .pill .count,.le[data-corner^="edge"] .pill .eta{display:none}',
     // Placement measures the resting tab even while the words are out (data-measure is set only for that).
+    // An !important transform outranks the running slide-in without restarting it.
+    '.le[data-measure] .pill{transform:none!important}',
     '.le[data-corner^="edge"][data-measure] .pill{width:24px;min-width:24px;min-height:48px;padding:0}.le[data-corner^="edge"][data-measure] .pill .count{display:none}',
     '.le[data-corner="edge-right"] .pill{border-radius:12px 0 0 12px;border-right-width:0}.le[data-corner="edge-left"] .pill{border-radius:0 12px 12px 0;border-left-width:0}',
     '.le[data-corner="edge-right"] .panel{margin-right:12px}.le[data-corner="edge-left"] .panel{margin-left:12px}',
