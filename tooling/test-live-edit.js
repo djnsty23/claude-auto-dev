@@ -261,11 +261,14 @@ const READY = {
 
 // The smallest page the overlay can run in. The pill's rectangle is 100 px to the right for each
 // later corner, and `under` names what the page has at each corner, so a test places controls by name.
-function fakeDom({ shadow = true, observer = true } = {}) {
+function fakeDom({ shadow = true, observer = true, phone = false } = {}) {
   const dom = { nodes: [], fetches: [], intervals: [], listeners: {}, observers: [], under: {}, next: () => Promise.reject(new Error('no helper')) };
+  // At phone width the overlay tries the two edge tabs before the corners.
+  dom.spots = phone ? ['edge-right', 'edge-left', ...CORNERS] : CORNERS;
   const find = (pred) => dom.nodes.find(pred);
   dom.host = () => find((n) => n.tag === 'live-edit-overlay');
-  dom.corner = () => find((n) => n.className === 'le').attrs['data-corner'];
+  dom.wrap = () => find((n) => n.className === 'le');
+  dom.corner = () => dom.wrap().attrs['data-corner'];
   const node = (tag) => {
     const n = {
       tag, className: '', children: [], attrs: {}, listeners: {}, isConnected: false, text: '',
@@ -275,7 +278,8 @@ function fakeDom({ shadow = true, observer = true } = {}) {
       appendChild(c) { n.children.push(c); return c; },
       removeChild(c) { n.children.splice(n.children.indexOf(c), 1); return c; },
       addEventListener(type, fn) { n.listeners[type] = fn; },
-      getBoundingClientRect() { const i = CORNERS.indexOf(dom.corner()); return { left: i * 100, right: i * 100 + 40, top: 0, bottom: 30 }; },
+      // A peeking pill is wider, so it reaches into the next spot's column, unless data-measure holds the tab's shape.
+      getBoundingClientRect() { const i = dom.spots.indexOf(dom.corner()); const a = dom.wrap().attrs; const wide = a['data-peek'] !== undefined && a['data-measure'] === undefined; return { left: i * 100, right: i * 100 + (wide ? 140 : 40), top: 0, bottom: 30 }; },
       get firstChild() { return n.children[0] || null; },
       get textContent() { return n.text + n.children.map((c) => c.textContent).join(''); },
       set textContent(v) { n.text = String(v); n.children = []; },
@@ -290,7 +294,7 @@ function fakeDom({ shadow = true, observer = true } = {}) {
     documentElement,
     createElement: node,
     createTextNode: (text) => ({ textContent: String(text) }),
-    elementsFromPoint: (x) => [dom.host(), ...(dom.under[CORNERS[Math.floor(x / 100)]] || [])],
+    elementsFromPoint: (x) => [dom.host(), ...(dom.under[dom.spots[Math.floor(x / 100)]] || [])],
   };
   dom.window = {
     fetch: (url, opts) => { dom.fetches.push([url, opts]); return dom.next(); },
@@ -298,6 +302,7 @@ function fakeDom({ shadow = true, observer = true } = {}) {
     setInterval: (fn, ms) => { dom.intervals.push([fn, ms]); return 1; },
     getComputedStyle: (el) => ({ position: el.position || 'static' }),
   };
+  if (phone) dom.window.matchMedia = (q) => ({ matches: q === '(max-width:640px)' });
   if (observer) dom.window.MutationObserver = class { constructor(fn) { this.fn = fn; dom.observers.push(this); } observe(target, opts) { this.target = target; this.opts = opts; } };
   return dom;
 }
@@ -335,6 +340,11 @@ async function overlaySuite() {
   dom.under['top-right'] = [{ shadowRoot: {} }];
   await api.refresh();
   same('another tool\'s widget (a shadow host) moves it too', dom.corner(), 'top-left');
+  dom.under['top-right'] = [];
+  await api.refresh();
+  same('a better spot given up for a pinned widget is taken back once the widget is gone', dom.corner(), 'top-right');
+  dom.under['top-right'] = [{ shadowRoot: {} }];
+  await api.refresh();
   for (const c of CORNERS) dom.under[c] = [insidePinned()];
   dom.under['bottom-left'] = [control()];
   dom.listeners.resize();
@@ -412,6 +422,56 @@ const refused = (port) => new Promise((resolve) => {
   s.on('error', () => resolve(true));
 });
 const count = (text, part) => text.split(part).length - 1;
+
+// At phone width the closed pill is a slim edge tab: it fits in the page's side gutter, so it covers no text.
+async function phoneSuite() {
+  const dom = fakeDom({ phone: true });
+  dom.next = answer(READY);
+  const api = le.overlayClient(dom.window, dom.document, CONFIG);
+  await api.refresh();
+  same('at phone width the pill first takes the right edge', dom.corner(), 'edge-right');
+  dom.under['edge-right'] = [control('fixed')];
+  same('a pinned control on the right edge sends it to the left edge', api.place(true), 'edge-left');
+  dom.under['edge-left'] = [control('fixed')];
+  same('with both edges pinned it falls back to the corners', api.place(true), 'bottom-left');
+  // The cookie banner case: both edges held pinned buttons at load, and then the banner closes.
+  dom.under = {};
+  await api.refresh();
+  same('once the pinned control leaves, the pill goes back to the right edge', dom.corner(), 'edge-right');
+  dom.under['edge-right'] = [control()];
+  same('an in-flow control on the edge at load picks the next spot', api.place(true), 'edge-left');
+  // An in-flow control scrolls with the page, so a spot passed over for one is not chased on a poll.
+  dom.under['edge-right'] = [];
+  await api.refresh();
+  same('a spot passed over only for an in-flow control is not taken back on a poll', dom.corner(), 'edge-left');
+
+  // The first placement runs right after the first draw, while a new state's words are still out.
+  const peeking = fakeDom({ phone: true });
+  const peekApi = le.overlayClient(peeking.window, peeking.document, CONFIG);
+  peeking.under['edge-left'] = [control()];
+  peekApi.wrap.setAttribute('data-peek', 'true');
+  // Lifting data-peek for the measurement would restart the slide-in on every poll.
+  const lifted = [];
+  const removeAttr = peekApi.wrap.removeAttribute;
+  peekApi.wrap.removeAttribute = (k) => { lifted.push(k); removeAttr(k); };
+  same('placement measures the resting tab, not the words a new state slides out, and leaves them out', [peekApi.place(true), peekApi.wrap.getAttribute('data-peek'), peekApi.wrap.getAttribute('data-measure'), lifted.includes('data-peek')], ['edge-right', 'true', null, false]);
+  peekApi.wrap.removeAttribute = removeAttr;
+  same('the measuring rule holds the tab at 24 by 48 px while the words are out', /\.le\[data-corner\^="edge"\]\[data-measure\] \.pill\{width:24px;min-width:24px;min-height:48px;padding:0\}/.test(le.OVERLAY_CSS), true);
+
+  const bar = fakeDom({ phone: true });
+  bar.next = answer(READY);
+  const barApi = le.overlayClient(bar.window, bar.document, { ...CONFIG, variant: 'bar' });
+  await barApi.refresh();
+  same('the bar keeps its corners at phone width, since it spans the bottom', bar.corner(), 'bottom-left');
+
+  const css = le.OVERLAY_CSS;
+  same('the edge tab is 24 px wide and 48 px tall while nothing peeks', /\.le\[data-corner\^="edge"\]:not\(\[data-peek\]\) \.pill\{width:24px;min-width:24px;min-height:48px;padding:0;/.test(css), true);
+  same('the edge tab hides its words unless a state peeks', /\.le\[data-corner\^="edge"\]:not\(\[data-peek\]\) \.pill \.count,\.le\[data-corner\^="edge"\] \.pill \.eta\{display:none\}/.test(css), true);
+  same('the edge tabs sit flush with the edge, 96 px up and clear of the home bar', [/\.le\[data-corner="edge-right"\]\{right:0;bottom:calc\(96px \+ env\(safe-area-inset-bottom,0px\)\)/.test(css), /\.le\[data-corner="edge-left"\]\{left:0;bottom:calc\(96px \+ env\(safe-area-inset-bottom,0px\)\)/.test(css)], [true, true]);
+  same('the peek slides in from its own edge by transform only, and reduced motion keeps it still', [/\.le\[data-corner="edge-right"\]\[data-peek\] \.pill\{animation:le-peek-r /.test(css), /@keyframes le-peek-r\{from\{transform:translateX\(12px\)\}to\{transform:none\}\}/.test(css), /@keyframes le-peek-l\{from\{transform:translateX\(-12px\)\}to\{transform:none\}\}/.test(css), /prefers-reduced-motion:reduce\)\{[^}]*\.le \.pill\{animation:none!important\}/.test(css)], [true, true, true, true]);
+  // Both rules have the same specificity, so the one that hides the words must come later or it loses.
+  check('the edge tab\'s hide rule comes after the rule that shows an ask\'s words in every corner', css.indexOf('.le[data-corner^="edge"]:not([data-peek]) .pill .count') > css.lastIndexOf('.le[data-ask-state][data-corner]:not([data-variant="dot"]) .count') && css.indexOf('.le[data-ask-state][data-corner]:not([data-variant="dot"]) .count') > -1);
+}
 
 async function startUpstream() {
   const seen = [];
@@ -836,6 +896,7 @@ const watchdog = setTimeout(() => {
 
 (async () => {
   await overlaySuite();
+  await phoneSuite();
   console.log('the proxy');
   await proxySuite();
   console.log('serve');

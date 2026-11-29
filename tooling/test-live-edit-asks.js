@@ -713,12 +713,25 @@ async function overlaySuite() {
   feed = feedOf([{ id: 'a3', text: 'x', at: t0, state: 'failed', reason: 'the file is generated', failedAt: Date.now() }]);
   await api.pollFeed();
   same('failed says the reason', [api.pill.textContent, api.wrap.getAttribute('data-ask-state')], ['Failed: the file is generated', 'failed']);
+  // At phone width the closed pill is a slim edge tab, so a new state slides its words out for 4 s.
+  const peeks = () => dom.timeouts.filter(([, ms]) => ms === 4000);
+  const tuck = (i) => { const t = peeks()[i < 0 ? peeks().length + i : i]; if (t) t[0](); };
+  const peeksSoFar = peeks().length;
+  same('a new ask state peeks its words out, with a 4 s timer to tuck them back', [api.wrap.getAttribute('data-peek'), peeksSoFar > 1], ['true', true]);
+  api.drawPill();
+  same('the same state drawn again does not peek again', peeks().length, peeksSoFar);
+  tuck(0);
+  same('an older state\'s timer does not tuck in a newer peek', api.wrap.getAttribute('data-peek'), 'true');
   feed = feedOf([{ id: 'a4', text: 'x', at: t0, state: 'failed', failedAt: Date.now() - 60e3 }]);
   await api.pollFeed();
   same('a finished ask leaves the pill to the changes after a while', [api.drawPill(), api.pill.textContent], ['state', 'No pending changes']);
+  same('and the peek ends with the ask', api.wrap.getAttribute('data-peek'), null);
   feed = feedOf([{ id: 'a5', text: 'x', at: t0, state: 'received' }], [], { listening: false });
   await api.pollFeed();
   same('received with no session listening says so', api.pill.textContent, 'Received. No session is listening yet.');
+  same('a state after the ask ended peeks again', [api.wrap.getAttribute('data-peek'), peeks().length], ['true', peeksSoFar + 1]);
+  tuck(-1);
+  same('its own timer tucks the words back after 4 s', api.wrap.getAttribute('data-peek'), null);
   feed = feedOf([], [], { reset: true });
   await api.pollFeed();
   same('a reset log drops the drawn surfaces', [api.state().surfaces.surfaces.size, api.state().after], [0, 0]);
