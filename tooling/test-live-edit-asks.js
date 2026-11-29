@@ -732,6 +732,10 @@ async function overlaySuite() {
   same('a state after the ask ended peeks again', [api.wrap.getAttribute('data-peek'), peeks().length], ['true', peeksSoFar + 1]);
   tuck(-1);
   same('its own timer tucks the words back after 4 s', api.wrap.getAttribute('data-peek'), null);
+  feed = feedOf([{ id: 'a5', text: 'x', at: t0, state: 'received' }, { id: 'a7', text: 'y', at: t0, state: 'received' }], [], { listening: false });
+  await api.pollFeed();
+  same('a new ask with the same words as the last one still peeks', [api.pill.textContent, api.wrap.getAttribute('data-peek'), peeks().length], ['Received. No session is listening yet.', 'true', peeksSoFar + 2]);
+  tuck(-1);
   feed = feedOf([], [], { reset: true });
   await api.pollFeed();
   same('a reset log drops the drawn surfaces', [api.state().surfaces.surfaces.size, api.state().after], [0, 0]);

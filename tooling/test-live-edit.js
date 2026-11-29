@@ -456,7 +456,7 @@ async function phoneSuite() {
   peekApi.wrap.removeAttribute = (k) => { lifted.push(k); removeAttr(k); };
   same('placement measures the resting tab, not the words a new state slides out, and leaves them out', [peekApi.place(true), peekApi.wrap.getAttribute('data-peek'), peekApi.wrap.getAttribute('data-measure'), lifted.includes('data-peek')], ['edge-right', 'true', null, false]);
   peekApi.wrap.removeAttribute = removeAttr;
-  same('the measuring rule holds the tab at 24 by 48 px while the words are out', /\.le\[data-corner\^="edge"\]\[data-measure\] \.pill\{width:24px;min-width:24px;min-height:48px;padding:0\}/.test(le.OVERLAY_CSS), true);
+  same('the measuring rule holds the tab at 24 by 48 px while the words are out, and hides them', [/\.le\[data-corner\^="edge"\]\[data-measure\] \.pill\{width:24px;min-width:24px;min-height:48px;padding:0\}/.test(le.OVERLAY_CSS), /\.le\[data-corner\^="edge"\]\[data-measure\] \.pill \.count\{display:none\}/.test(le.OVERLAY_CSS)], [true, true]);
 
   const bar = fakeDom({ phone: true });
   bar.next = answer(READY);
@@ -468,7 +468,9 @@ async function phoneSuite() {
   same('the edge tab is 24 px wide and 48 px tall while nothing peeks', /\.le\[data-corner\^="edge"\]:not\(\[data-peek\]\) \.pill\{width:24px;min-width:24px;min-height:48px;padding:0;/.test(css), true);
   same('the edge tab hides its words unless a state peeks', /\.le\[data-corner\^="edge"\]:not\(\[data-peek\]\) \.pill \.count,\.le\[data-corner\^="edge"\] \.pill \.eta\{display:none\}/.test(css), true);
   same('the edge tabs sit flush with the edge, 96 px up and clear of the home bar', [/\.le\[data-corner="edge-right"\]\{right:0;bottom:calc\(96px \+ env\(safe-area-inset-bottom,0px\)\)/.test(css), /\.le\[data-corner="edge-left"\]\{left:0;bottom:calc\(96px \+ env\(safe-area-inset-bottom,0px\)\)/.test(css)], [true, true]);
-  same('the peek slides in from its own edge by transform only, and reduced motion keeps it still', [/\.le\[data-corner="edge-right"\]\[data-peek\] \.pill\{animation:le-peek-r /.test(css), /@keyframes le-peek-r\{from\{transform:translateX\(12px\)\}to\{transform:none\}\}/.test(css), /@keyframes le-peek-l\{from\{transform:translateX\(-12px\)\}to\{transform:none\}\}/.test(css), /prefers-reduced-motion:reduce\)\{[^}]*\.le \.pill\{animation:none!important\}/.test(css)], [true, true, true, true]);
+  same('the peek slides in from its own edge by transform only, and reduced motion keeps it still', [/\.le\[data-corner="edge-right"\]\{--le-peek-from:12px\}/.test(css), /\.le\[data-corner="edge-left"\]\{--le-peek-from:-12px\}/.test(css), /@keyframes le-peek\{from\{transform:translateX\(var\(--le-peek-from,0px\)\)\}to\{transform:none\}\}/.test(css), /prefers-reduced-motion:reduce\)\{[^}]*\.le \.pill\{animation:none!important\}/.test(css)], [true, true, true, true]);
+  // Placement tries other spots during a peek. An animation name that depended on the spot would restart on every poll.
+  same('the peek has one animation rule, keyed on data-peek alone', [css.split('animation:le-peek').length - 1, /\.le\[data-peek\] \.pill\{animation:le-peek \.2s ease-out\}/.test(css)], [1, true]);
   // Both rules have the same specificity, so the one that hides the words must come later or it loses.
   check('the edge tab\'s hide rule comes after the rule that shows an ask\'s words in every corner', css.indexOf('.le[data-corner^="edge"]:not([data-peek]) .pill .count') > css.lastIndexOf('.le[data-ask-state][data-corner]:not([data-variant="dot"]) .count') && css.indexOf('.le[data-ask-state][data-corner]:not([data-variant="dot"]) .count') > -1);
 }

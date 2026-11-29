@@ -703,12 +703,14 @@ const OVERLAY_CSS = [
     '.le[data-corner^="edge"]:not([data-peek]) .pill{width:24px;min-width:24px;min-height:48px;padding:0;justify-content:center}',
     '.le[data-corner^="edge"]:not([data-peek]) .pill .count,.le[data-corner^="edge"] .pill .eta{display:none}',
     // Placement measures the resting tab even while the words are out (data-measure is set only for that).
-    '.le[data-corner^="edge"][data-measure] .pill{width:24px;min-width:24px;min-height:48px;padding:0}',
+    '.le[data-corner^="edge"][data-measure] .pill{width:24px;min-width:24px;min-height:48px;padding:0}.le[data-corner^="edge"][data-measure] .pill .count{display:none}',
     '.le[data-corner="edge-right"] .pill{border-radius:12px 0 0 12px;border-right-width:0}.le[data-corner="edge-left"] .pill{border-radius:0 12px 12px 0;border-left-width:0}',
     '.le[data-corner="edge-right"] .panel{margin-right:12px}.le[data-corner="edge-left"] .panel{margin-left:12px}',
-    // The words slide in from the edge they are tucked behind. Transform only, like le-in.
-    '.le[data-corner="edge-right"][data-peek] .pill{animation:le-peek-r .2s ease-out}.le[data-corner="edge-left"][data-peek] .pill{animation:le-peek-l .2s ease-out}',
-    '@keyframes le-peek-r{from{transform:translateX(12px)}to{transform:none}}@keyframes le-peek-l{from{transform:translateX(-12px)}to{transform:none}}',
+    // The words slide in from the edge they are tucked behind. Transform only, like le-in. One animation
+    // name in every spot, so placement trying other spots during a peek never restarts it, and a corner
+    // pill's peek moves 0 px.
+    '.le[data-peek] .pill{animation:le-peek .2s ease-out}.le[data-corner="edge-right"]{--le-peek-from:12px}.le[data-corner="edge-left"]{--le-peek-from:-12px}',
+    '@keyframes le-peek{from{transform:translateX(var(--le-peek-from,0px))}to{transform:none}}',
     '.le[data-variant="dot"] .dot{width:12px;height:12px;box-shadow:0 0 0 4px color-mix(in srgb,var(--le-accent) 25%,transparent)}',
     // The ask box, the asks and the drawn choices.
     '.head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}.head .h{margin:0}',
@@ -1323,9 +1325,10 @@ function overlayClient(window, document, config, kit) {
             wrap.setAttribute('data-ask-state', latest.state);
             count.textContent = phrase(latest);
             if (stripState) stripState.textContent = count.textContent;
-            // A new state peeks out of an edge tab for four seconds, so it is read without a tap.
-            if (count.textContent !== peeked) {
-                peeked = count.textContent;
+            // A new state peeks out of an edge tab for four seconds, so it is read without a tap. A new
+            // ask counts as new even when its words match the last one's.
+            if (latest.id + '\n' + count.textContent !== peeked) {
+                peeked = latest.id + '\n' + count.textContent;
                 var mine = ++peekTurn;
                 wrap.setAttribute('data-peek', 'true');
                 later(function () { if (mine === peekTurn) wrap.removeAttribute('data-peek'); }, 4000);
