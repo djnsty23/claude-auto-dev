@@ -43,7 +43,7 @@ const CLEAN = {
     'beta-cache-lives-on-disk.md': memo('beta-cache-lives-on-disk', 'Compiled artefacts are kept in a folder below the home directory',
         '`[measured 2026-10-02]` The folder is `~/tools/cache/`. Supersedes nothing in [[alpha-gate-runs-locally]], it adds a detail.'),
     'gamma-deploy-uses-a-token.md': memo('gamma-deploy-uses-a-token', 'Production pushes authenticate with a scoped credential',
-        '`[measured 2026-10-03]` The older deployment was superseded and the dashboard shows it, see [[beta-cache-lives-on-disk]]. The helper `scripts/deploy.js` lives in another repo.'),
+        '`[measured 2026-10-03]` The older deployment was superseded and the dashboard shows it, see [[beta-cache-lives-on-disk]]. The helper `scripts/deploy.js` lives in another repo. Inside WSL its wrapper is `~/wsl-only/bin/push.sh`.'),
     'delta-notes-are-markdown.md': memo('delta-notes-are-markdown', 'Notes are plain text files holding one fact apiece',
         '`[measured 2026-10-04]` Each note holds exactly one fact, written in plain prose with a dated tag, a short paragraph explaining why it matters, a line saying how to apply it, and links to related notes so a reader can follow the trail between them.'),
 };
@@ -394,6 +394,14 @@ const MUTANTS = [
         anchor: "if (isInside(opts.rollbackDir, memDir)) return { code: 2, msg: 'refused: --rollback-dir is inside the memory folder' };",
         replace: '',
         fails: ['rollback inside memory dir: refused with exit 2'],
+    },
+    {
+        name: 'foreign-home guard off',
+        anchor: "return ctx.foreignHome ? { status: 'unresolved' } :",
+        replace: "return false ? { status: 'unresolved' } :",
+        fails: ['clean: exit 0', 'clean: zero findings and zero hygiene', 'contradiction: only its class fires', 'superseded: only its class fires',
+            'duplicate: only its class fires', 'stale-ref: only its class fires', 'stale-ref: missing path, unknown flag and PR state',
+            'hygiene: class counts all zero', 'apply: re-report is clean', 'update: exact find/replace applied'],
     },
 ];
 
