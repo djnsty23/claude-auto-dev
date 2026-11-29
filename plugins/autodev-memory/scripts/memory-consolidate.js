@@ -446,7 +446,8 @@ function resolveRef(ref, ctx) {
     if (/[*<>{}$|?]/.test(ref) || /^https?:/i.test(ref) || ref.includes('...')) return { status: 'unresolved' };
     // Runtime files exist only while something holds them.
     if (/\.(lock|pid|tmp|sock)$/i.test(ref)) return { status: 'unresolved' };
-    if (/^~[\\/]/.test(ref)) return { status: 'checked', abs: path.join(ctx.home, ref.slice(2)) };
+    // A memory about another machine (WSL, the Mac) has another home, so ~ is ambiguous there.
+    if (/^~[\\/]/.test(ref)) return ctx.foreignHome ? { status: 'unresolved' } : { status: 'checked', abs: path.join(ctx.home, ref.slice(2)) };
     if (/^[A-Za-z]:[\\/]/.test(ref)) {
         if (process.platform !== 'win32') return { status: 'unresolved' };
         // Shallow drive paths are system files, other machines' paths (a CI runner's
@@ -466,6 +467,7 @@ function resolveRef(ref, ctx) {
     return { status: 'checked', abs: hit || path.join(roots[0], ref), roots };
 }
 
+const FOREIGN_HOME = /\b(?:WSL|wsl\.exe|on the Mac|macOS)\b/i;
 const OPEN_CLAIM = /\b(?:opened|open|unmerged|not merged|awaiting merge|pending merge|still open)\b/i;
 const QUALIFIED_PR = /\b([A-Za-z0-9_.-]+)\s*(?:PR\s*)?#(\d{1,5})\b/g;
 
@@ -474,6 +476,7 @@ function detectStaleRefs(memories, ctx) {
     const pop = { paths_checked: 0, flags_checked: 0, prs_checked: 0, unresolved: 0 };
     for (const m of memories) {
         if (m.supersededBy) continue;
+        const mctx = { ...ctx, foreignHome: FOREIGN_HOME.test(m.body) };
         const lines = m.body.split(/\r?\n/);
         const bodyStart = lineOf(m.raw, m.raw.indexOf(m.body));
         lines.forEach((line, i) => {
@@ -486,7 +489,7 @@ function detectStaleRefs(memories, ctx) {
                 for (const [pi, raw] of parts.entries()) {
                     const ref = cleanRef(raw.replace(/^["']|["']$/g, ''));
                     if (!PATHISH.test(ref) || ref.startsWith('--')) continue;
-                    const r = resolveRef(ref, ctx);
+                    const r = resolveRef(ref, mctx);
                     if (r.status !== 'checked') { pop.unresolved++; continue; }
                     pop.paths_checked++;
                     if (!missing(r.abs)) {
