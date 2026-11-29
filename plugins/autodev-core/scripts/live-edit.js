@@ -678,7 +678,7 @@ const OVERLAY_CSS = [
     '@media (hover:hover){.le:not([data-ask]):hover .panel{display:block;animation:le-in .16s ease-out}}',
     // Transform only: a page in a background tab may never advance an animation, and a frozen first frame must still be readable.
     '@keyframes le-in{from{transform:translateY(4px)}to{transform:none}}',
-    '@media (prefers-reduced-motion:reduce){.le .panel,.le .dot{animation:none!important}}',
+    '@media (prefers-reduced-motion:reduce){.le .panel,.le .dot,.le .pill{animation:none!important}}',
     '.h{font-size:12px;font-weight:600;color:var(--le-muted);margin:0 0 6px}',
     '.big{font-size:20px;font-weight:650;margin:0}.sub{color:var(--le-muted);margin:2px 0 12px}',
     '.list{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:4px}.list li{overflow-wrap:anywhere}',
@@ -695,6 +695,20 @@ const OVERLAY_CSS = [
     '.le[data-ask-state][data-corner="right"]:not([data-variant="dot"]){right:12px}.le[data-ask-state][data-corner="left"]:not([data-variant="dot"]){left:12px}',
     '.le[data-ask-state][data-corner="right"]:not([data-variant="dot"]) .pill,.le[data-ask-state][data-corner="left"]:not([data-variant="dot"]) .pill{border-radius:18px;border-width:1px}',
     '.le[data-ask-state][data-corner="right"]:not([data-variant="dot"]) .panel{margin-right:0}.le[data-ask-state][data-corner="left"]:not([data-variant="dot"]) .panel{margin-left:0}',
+    // At phone width the pill is first a slim tab on the screen's edge, low enough for a thumb. It fits in
+    // the page's side gutter, so it covers no text, where a corner pill covers some at most scroll positions.
+    // A new ask state slides its words out for a moment (data-peek), then the tab tucks back.
+    '.le[data-corner="edge-right"]{right:0;bottom:calc(96px + env(safe-area-inset-bottom,0px));align-items:flex-end;flex-direction:column-reverse}',
+    '.le[data-corner="edge-left"]{left:0;bottom:calc(96px + env(safe-area-inset-bottom,0px));align-items:flex-start;flex-direction:column-reverse}',
+    '.le[data-corner^="edge"]:not([data-peek]) .pill{width:24px;min-width:24px;min-height:48px;padding:0;justify-content:center}',
+    '.le[data-corner^="edge"]:not([data-peek]) .pill .count,.le[data-corner^="edge"] .pill .eta{display:none}',
+    // Placement measures the resting tab even while the words are out (data-measure is set only for that).
+    '.le[data-corner^="edge"][data-measure] .pill{width:24px;min-width:24px;min-height:48px;padding:0}',
+    '.le[data-corner="edge-right"] .pill{border-radius:12px 0 0 12px;border-right-width:0}.le[data-corner="edge-left"] .pill{border-radius:0 12px 12px 0;border-left-width:0}',
+    '.le[data-corner="edge-right"] .panel{margin-right:12px}.le[data-corner="edge-left"] .panel{margin-left:12px}',
+    // The words slide in from the edge they are tucked behind. Transform only, like le-in.
+    '.le[data-corner="edge-right"][data-peek] .pill{animation:le-peek-r .2s ease-out}.le[data-corner="edge-left"][data-peek] .pill{animation:le-peek-l .2s ease-out}',
+    '@keyframes le-peek-r{from{transform:translateX(12px)}to{transform:none}}@keyframes le-peek-l{from{transform:translateX(-12px)}to{transform:none}}',
     '.le[data-variant="dot"] .dot{width:12px;height:12px;box-shadow:0 0 0 4px color-mix(in srgb,var(--le-accent) 25%,transparent)}',
     // The ask box, the asks and the drawn choices.
     '.head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}.head .h{margin:0}',
@@ -850,6 +864,7 @@ function overlayClient(window, document, config, kit) {
     var previews = [];
     var stripId = null, stripPos = null, stripTitle = null, stripName = null, stripState = null;
     var PHONE = '(max-width:640px)';
+    var peeked = null, peekTurn = 0;
     var reported = {};
     var beforeText = {};
     var sending = false;
@@ -1308,8 +1323,18 @@ function overlayClient(window, document, config, kit) {
             wrap.setAttribute('data-ask-state', latest.state);
             count.textContent = phrase(latest);
             if (stripState) stripState.textContent = count.textContent;
+            // A new state peeks out of an edge tab for four seconds, so it is read without a tap.
+            if (count.textContent !== peeked) {
+                peeked = count.textContent;
+                var mine = ++peekTurn;
+                wrap.setAttribute('data-peek', 'true');
+                later(function () { if (mine === peekTurn) wrap.removeAttribute('data-peek'); }, 4000);
+            }
             return 'ask';
         }
+        peeked = null;
+        peekTurn++;
+        wrap.removeAttribute('data-peek');
         wrap.removeAttribute('data-ask-state');
         count.textContent = lastState ? lastState.pill : 'Live edit';
         if (stripState) stripState.textContent = count.textContent;
@@ -1521,19 +1546,50 @@ function overlayClient(window, document, config, kit) {
         return false;
     };
 
-    // Keeps the pill where it is while nothing pinned sits under it. Otherwise the first
-    // spot that covers no control at all, then the first that covers nothing pinned.
-    var place = function (fresh) {
-        if (fresh !== true && !blocked(false)) return wrap.getAttribute('data-corner');
+    // At phone width the edge tabs come first (see the CSS). The bar spans the bottom whatever its corner.
+    var spots = function () {
+        return phone() && config.variant !== 'bar' ? ['edge-right', 'edge-left'].concat(config.corners) : config.corners;
+    };
+    // The better spots the last fresh placement passed over because something pinned sat there.
+    var passedOver = [];
+
+    // Keeps the pill where it is while nothing pinned sits under it, unless a better spot it passed
+    // over for a pinned control (a cookie banner) is free again. Otherwise the first spot that covers
+    // no control at all, then the first that covers nothing pinned.
+    var placeAt = function (fresh) {
+        if (fresh !== true) {
+            var now = wrap.getAttribute('data-corner');
+            for (var b = 0; b < passedOver.length; b++) {
+                wrap.setAttribute('data-corner', passedOver[b]);
+                if (!blocked(false)) return placeAt(true);
+            }
+            wrap.setAttribute('data-corner', now);
+            if (!blocked(false)) return now;
+        }
+        var list = spots();
+        var pinned = [];
         for (var pass = 0; pass < 2; pass++) {
-            for (var i = 0; i < config.corners.length; i++) {
-                wrap.setAttribute('data-corner', config.corners[i]);
-                if (!blocked(pass === 0)) { wrap.removeAttribute('data-blocked'); return config.corners[i]; }
+            for (var i = 0; i < list.length; i++) {
+                wrap.setAttribute('data-corner', list[i]);
+                if (!blocked(pass === 0)) {
+                    wrap.removeAttribute('data-blocked');
+                    passedOver = pinned.filter(function (c) { return list.indexOf(c) < i; });
+                    return list[i];
+                }
+                if (pass === 0 && blocked(false)) pinned.push(list[i]);
             }
         }
-        wrap.setAttribute('data-corner', config.corners[0]);
+        passedOver = [];
+        wrap.setAttribute('data-corner', list[0]);
         wrap.setAttribute('data-blocked', 'true');
         return null;
+    };
+    // Measures the resting tab, never the words a new state slides out for a moment. The first
+    // placement runs right after the first draw, while those words are still out. data-measure holds
+    // the tab's shape (see the CSS) and data-peek stays, so the slide-in does not replay on each poll.
+    var place = function (fresh) {
+        wrap.setAttribute('data-measure', 'true');
+        try { return placeAt(fresh); } finally { wrap.removeAttribute('data-measure'); }
     };
 
     var draw = function (state) {
