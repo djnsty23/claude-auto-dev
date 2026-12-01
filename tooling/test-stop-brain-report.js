@@ -72,11 +72,22 @@ function commitIn(dir, text) {
 }
 
 /** Run the hook once. Returns {out, err, status}. */
+// The notice path checks the role against the sessions dir and the desktop
+// store. Left at their defaults it reads the real profile: 13.4 s per notice
+// on a machine with a few hundred sessions, 0.25 s on an empty store
+// `[measured 2026-12-01]`, and the verdict then depends on that machine. Every
+// run gets empty ones unless its caller passes its own.
+const NO_PROFILE = (() => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sbr-noprofile-'));
+    for (const sub of ['sessions', 'store']) fs.mkdirSync(path.join(d, sub));
+    return { AUTODEV_SESSIONS_DIR: path.join(d, 'sessions'), CLAUDE_SESSION_STORE: path.join(d, 'store') };
+})();
+
 function run({ input, roleFile, stateFile, env }) {
     const r = sb.runVerdict(process.execPath, [HOOK], {
         input: typeof input === 'string' ? input : JSON.stringify(input),
         encoding: 'utf8',
-        env: Object.assign({}, process.env, {
+        env: Object.assign({}, process.env, NO_PROFILE, {
             AUTODEV_BRAIN_ROLE_FILE: roleFile,
             AUTODEV_BRAIN_REPORT_STATE: stateFile,
         }, env || {}),
