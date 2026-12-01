@@ -51,6 +51,14 @@ const FILES = {
     'tooling/test-gamma.js': "const path = require('path');\nrequire(path.join(__dirname, 'fixtures', 'gamma-fix', 'm.json'));\nconsole.log('PASS  gamma');\n",
     'tooling/fixtures/gamma-fix/m.json': JSON.stringify({ file: 'lib/far.js' }),
     'tooling/test-delta.js': "console.log('PASS  delta');\n",
+    // The runner behind `npm test` and its executor match tooling/test-*.js but are
+    // not suites: the runner runs every suite, so gate-fast's per-suite limit can only
+    // time it out. Both reach files a suite reaches. If either ever runs, it says so.
+    'lib/runner-dep.js': 'module.exports = 6;\n',
+    'tooling/test-all.js': "require('../lib/runner-dep.js');\nconsole.log('FAIL  the runner ran as a touched suite'); process.exitCode = 1;\n",
+    'tooling/test-all-pool.js': "require('../lib/leaf.js');\nconsole.log('FAIL  the pool ran as a touched suite'); process.exitCode = 1;\n",
+    // A suite that grades the runner names it, so a runner edit is still graded.
+    'tooling/test-runner-guard.js': "const path = require('path');\nconst RUNNER = path.resolve(__dirname, 'test-all.js');\nconsole.log('PASS  runner-guard', RUNNER.length > 0);\n",
 };
 
 function setup() {
@@ -98,7 +106,7 @@ try {
 
     // -- Selection, one reach rule per assertion -----------------------------------
     let r = select();
-    check('a clean tree selects nothing and still reads the population', r.code === 0 && r.names && r.names.length === 0 && r.j.suites === 4, r.out);
+    check('a clean tree selects nothing and still reads the population', r.code === 0 && r.names && r.names.length === 0 && r.j.suites === 5, r.out);
 
     touching('lib/subject.js', (x) => check('a basename named in a path.join selects that suite only', JSON.stringify(x.names) === '["tooling/test-alpha.js"]', x.out));
     touching('lib/leaf.js', (x) => check('a file three require() levels down selects the suite (require closure)', JSON.stringify(x.names) === '["tooling/test-beta.js"]', x.out));
@@ -106,6 +114,9 @@ try {
     touching('tooling/fixtures/gamma-fix/m.json', (x) => check('the fixture file itself selects its suite', JSON.stringify(x.names) === '["tooling/test-gamma.js"]', x.out));
     touching('tooling/test-delta.js', (x) => check('a suite that names nothing is selected only by its own edit', JSON.stringify(x.names) === '["tooling/test-delta.js"]', x.out));
     touching('lib/other.js', (x) => check('a file no suite reaches selects nothing', x.names && x.names.length === 0, x.out));
+    touching('lib/runner-dep.js', (x) => check('a file the runner requires selects the suite that names the runner, never the runner', JSON.stringify(x.names) === '["tooling/test-runner-guard.js"]', x.out));
+    touching('tooling/test-all.js', (x) => check('a runner edit selects the suite that names the runner, never the runner', JSON.stringify(x.names) === '["tooling/test-runner-guard.js"]', x.out));
+    touching('tooling/test-all-pool.js', (x) => check('a pool edit never selects the pool itself', x.names && !x.names.includes('tooling/test-all-pool.js'), x.out));
 
     // A staged deletion is absent from ls-files, like a committed deletion.
     g('rm', 'tooling/fixtures/gamma-fix/m.json');
@@ -130,7 +141,7 @@ try {
     let gf = gateFast();
     let rec = lastRecord();
     const head = g('rev-parse', 'HEAD');
-    check('gate-fast on a clean tree exits 0 and says no suite was selected', gf.code === 0 && /touched suites: 0 of 4 selected/.test(gf.out), gf.out);
+    check('gate-fast on a clean tree exits 0 and says no suite was selected', gf.code === 0 && /touched suites: 0 of 5 selected/.test(gf.out), gf.out);
     check('the clean run record carries the head, dirty=false and exit 0', rec && rec.kind === 'gate-fast' && rec.head === head && rec.dirty === false && rec.exit === 0 && rec.touched.evidence.length === 0, JSON.stringify(rec));
 
     const subject = fs.readFileSync(path.join(repo, 'lib', 'subject.js'), 'utf8');
@@ -143,6 +154,15 @@ try {
     const ev = rec && rec.touched && rec.touched.evidence && rec.touched.evidence[0];
     check('the red run record is dirty, exit 1, and the failed suite carries its exit and tail',
         rec && rec.dirty === true && rec.exit === 1 && ev && ev.step === 'tooling/test-alpha.js' && ev.status === 'fail' && ev.exit === 1 && /planted defect/.test(ev.tail.text), JSON.stringify(rec));
+
+    // A diff in the runner's reach: gate-fast runs the suite that grades the runner,
+    // never the runner itself, which on a real tree would hit the per-suite limit.
+    const dep = fs.readFileSync(path.join(repo, 'lib', 'runner-dep.js'), 'utf8');
+    put('lib/runner-dep.js', `${dep}// touched\n`);
+    gf = gateFast();
+    put('lib/runner-dep.js', dep);
+    check('a diff the runner requires runs the suite naming the runner and exits 0', gf.code === 0 && /PASS\s+tooling\/test-runner-guard\.js/.test(gf.out), gf.out);
+    check('the runner never runs as a touched suite', !/tooling\/test-all\.js|runner ran as a touched suite/.test(gf.out), gf.out);
 
     g('update-ref', '-d', 'refs/remotes/origin/main');
     gf = gateFast();

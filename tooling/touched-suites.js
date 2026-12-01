@@ -32,6 +32,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { isSuiteFile } = require('./coverage-receipt.js');
 
 const LITERAL = /(['"`])([^'"`\r\n]{2,240}?)\1/g;
 const REQUIRE = /require\(([^)]*)\)/g;
@@ -136,7 +137,10 @@ function reachOf(root, suite, idx) {
 function selectSuites(root, tracked, touched) {
     // Deleted inputs still belong to dependency reach; only extant suites run.
     const idx = indexTree([...new Set([...tracked, ...touched])]);
-    const suites = tracked.filter((f) => /^tooling\/test-[^/]+\.js$/.test(f)).sort();
+    // A suite is what npm test runs (isSuiteFile). The runner matches test-*.js but
+    // runs every suite, so selecting it could only time out at gate-fast's limit; a
+    // runner edit is graded by the suites that name it.
+    const suites = tracked.filter((f) => /^tooling\/[^/]+$/.test(f) && isSuiteFile(f.slice('tooling/'.length))).sort();
     const hit = [];
     const touchedSet = new Set(touched);
     for (const s of suites) {
