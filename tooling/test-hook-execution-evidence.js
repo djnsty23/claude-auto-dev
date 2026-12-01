@@ -422,7 +422,12 @@ const rawCoverageEvidence = (coverageDir, file) => {
 
 // An empty AUTODEV_HOOKCHECK_POOL is the default pool size, so the baseline
 // exercises the pooled path whatever the caller's environment says.
+const baselineStart = Date.now();
 const baseline = runChecker(false, { AUTODEV_HOOKCHECK_POOL: '' });
+// The checker's own elapsed time against the 240 s budget, so a slow drift
+// shows in the log before it becomes a timeout.
+console.log(`baseline checker: ${Math.round((Date.now() - baselineStart) / 1000)} s of a 240 s budget, `
+    + `pool width ${baseline.json?.pool?.size}, ${baseline.json?.pool?.parallel?.length} pooled`);
 check(unresolved('control: the committed hook checker has a parseable green baseline',
     baseline.result, baseline.json?.failedSuites),
     baseline.result.status === 0 && baseline.json?.wiredRows?.length > 0,
@@ -511,6 +516,30 @@ if (target && mutatedCheck) {
 check('control: the baseline ran reviewed-parallel candidates in the checker\'s pool',
     baseline.json?.pool?.size > 1 && baseline.json.pool.parallel?.length > 0 && !baseline.json.pool.note,
     `pool=${JSON.stringify(baseline.json?.pool)}`);
+// A reviewed-parallel suite edited after its pin runs serial and says nothing,
+// which is how seven of them drifted and pushed the checker past its budget.
+check('no reviewed-parallel hook suite is demoted to serial by a stale pin',
+    Array.isArray(baseline.json?.pool?.stale) && baseline.json.pool.stale.length === 0,
+    `stale=${JSON.stringify(baseline.json?.pool?.stale)}: re-review and re-pin each in suite-isolation.json`);
+
+// The stale-pin count must fire: pin the target's suite as parallel with a hash
+// no file has, in the SANDBOX manifest only, and run the narrowed checker.
+if (target) {
+    const manifestFile = path.join(SANDBOX, 'tooling', 'suite-isolation.json');
+    const doc = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    const suiteName = target.covering[0];
+    doc.suites[suiteName] = { isolation: 'parallel', reason: 'acceptance fixture: a stale pin', sha256: '0'.repeat(64) };
+    const wrote = JSON.stringify(doc, null, 2) + '\n';
+    const orig = installMutant(manifestFile, wrote);
+    let staleRun;
+    try { staleRun = runNarrowedChecker(target, 'stale-pin', false, { AUTODEV_HOOKCHECK_POOL: '' }); }
+    finally { removeMutant(manifestFile, orig, wrote); }
+    const stale = staleRun.json?.pool?.stale;
+    check('a planted stale pin is reported by name and its suite runs serial',
+        Array.isArray(stale) && stale.length === 1 && stale[0] === suiteName
+        && !(staleRun.json?.pool?.parallel || []).includes(suiteName),
+        `stale=${JSON.stringify(stale)} parallel=${JSON.stringify(staleRun.json?.pool?.parallel)}`);
+}
 
 let failedSuiteCheck = null;
 let pooledRedCheck = null;

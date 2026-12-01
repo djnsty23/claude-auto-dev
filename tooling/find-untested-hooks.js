@@ -227,9 +227,13 @@ const poolPlan = (candidates) => {
         }
         const manifest = pool.loadManifest(path.join(TOOLING, pool.MANIFEST_FILE || 'suite-isolation.json'));
         if (manifest.error) return { size: 1, parallel: [], note: manifest.error };
-        const parallel = pool.classify(candidates.map((s) => ({ label: s.replace(/\.js$/, '') })), manifest.suites, TOOLING)
-            .filter((c) => c.mode === 'parallel').map((c) => c.item.label + '.js');
-        return { size, parallel, note };
+        const classified = pool.classify(candidates.map((s) => ({ label: s.replace(/\.js$/, '') })), manifest.suites, TOOLING);
+        const parallel = classified.filter((c) => c.mode === 'parallel').map((c) => c.item.label + '.js');
+        // A suite reviewed as parallel whose bytes changed since the pin runs
+        // serial without a word, and the checker slows until it misses its
+        // budget. Seven had drifted that way by 2026-12-01. Name them.
+        const stale = classified.filter((c) => c.why === 'changed').map((c) => c.item.label + '.js');
+        return { size, parallel, stale, note };
     } catch (e) {
         return { size: 1, parallel: [], note: `test-all-pool.js is unusable (${e.message}); every candidate runs serial` };
     }
@@ -387,6 +391,10 @@ function finish(plan) {
             + `${rows.length - untested.length} EXECUTED by a suite · ${untested.length} with no execution evidence\n`);
         if (plan.parallel.length) console.log(`(${plan.parallel.length} reviewed-parallel candidate(s) ran up to ${plan.size} at a time)\n`);
         if (plan.note) console.log(`(pool: ${plan.note})\n`);
+        if (plan.stale && plan.stale.length) {
+            console.log(`(pool: ${plan.stale.length} reviewed-parallel suite(s) changed since their pin and ran serial: `
+                + `${plan.stale.join(', ')}. Re-review each and re-pin it in suite-isolation.json)\n`);
+        }
     }
     for (const w of failedSuites) console.log('  [FAIL] ' + w);
 
