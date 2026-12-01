@@ -4,8 +4,8 @@
   "suites": {
     "test-agent-browser-cleanup.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "beee9f45e8d3fec1eab6aba600cf34ebc569a58488e26bd85c0614fe42979f87"
+      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: the new tasklist shim and its log live under the sandbox home inside its mkdtemp root; HOME, USERPROFILE and PATH are set only in the child env",
+      "sha256": "b3cb7fe5a677da6a762b03797b501ce955fce50db4dbb8bdafb8a6b6c9e60c63"
     },
     "test-archive-keeplist-prose.js": {
       "isolation": "parallel",
@@ -167,13 +167,17 @@
     },
     "test-context-depth-nudge.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "72e6313ebfc5501fa23ea72c774bdc7d5f88dfc7a131b74c7c884c23e537d18c"
+      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: the new settings.json is written into a sandbox() box under os.tmpdir() mkdtemp; no profile, git or port",
+      "sha256": "c24628e491fbe736d09be6f1c7db43e2c582016f7136e737429600bf525cf1ea"
     },
     "test-coordinator-write-guard.js": {
-      "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am (a fixture repo is initialised; every call must target it); npm: spawns npm. Ambiguous or shared side effects run alone",
-      "sha256": "2075ca8b71b93d4209b5d313c57bf3dfa57ff46b1995a1cb4913f6f7fb4ff443"
+      "isolation": "parallel",
+      "reason": "reviewed 2026-12-01: every real git call (init, config, checkout) targets hooked/ or bare-push/ under its own mkdtemp fixture; every other git and npm command is a string inside a hook payload, never run; each child gets CLAUDE_CONFIG_DIR, TEMP and TMP inside the fixture and its own role file; the hook writes nothing",
+      "accepted": [
+        "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am (a fixture repo is initialised; every call must target it)",
+        "npm: spawns npm"
+      ],
+      "sha256": "c8b009ae1fefc79a2f3e0fd110e528e095f3cf46aad3f32adc05d0cacb936c0b"
     },
     "test-cpu-telemetry.js": {
       "isolation": "parallel",
@@ -593,8 +597,8 @@
     },
     "test-prd-container-class.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "226214a9d1ea644c9172024be8d54d4687631275304edc2bba90db1b59b0a419"
+      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: the change only narrows a stub module and adds an assertion; writes stay under its own mkdtemp fixtures",
+      "sha256": "d40a954e972c65e6396c9fd422af8346c81ac2f944d6f4a75c6a8a5700ceabac"
     },
     "test-prd-mark-needs-setup.js": {
       "isolation": "serial",
@@ -728,13 +732,17 @@
     },
     "test-session-start-compact.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "3693ad1d7046f510146c36a6fcd82a35d6358f8583c4ab42dae085318f67ea1b"
+      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: the change only rewords assertions; writes stay under its own mkdtemp fixtures",
+      "sha256": "ed69a1d6ec7c2ba1d07f8132a89ac801df950b338916c7f610894b19268fb980"
     },
     "test-session-start-hook.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "dc78aeef869c7ea7a2835e762ec67061945fc4202861d500966c7cf76c7f7d8a"
+      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: git init runs only in TMP/ungated under its mkdtemp root, with HOME, USERPROFILE and CLAUDE_CONFIG_DIR pointed into TMP; the npm signal is an \"npm run build\" string inside a fixture package.json, nothing spawns npm",
+      "sha256": "baa240680f9ce2a31b2301aeaab6600eacec9b5772624160e98881210a41d011",
+      "accepted": [
+        "git-write: git init (a fixture repo is initialised; every call must target it)",
+        "npm: spawns npm"
+      ]
     },
     "test-session-sweep.js": {
       "isolation": "serial",
@@ -798,8 +806,11 @@
     },
     "test-stop-auto-check.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "f929992d040f78d2192f5d2611dfeb0e4542f5f29aca6da0ecab8aa32b9a7b52"
+      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: cpSync only copies plugin hooks and scripts OUT of the repo into TMP/lat-plant under its mkdtemp root; nothing is written to the repo",
+      "sha256": "bf3830997c6962b6728561370bfc0befb9f89cf813e4cdbe20151eef6377f655",
+      "accepted": [
+        "repo-write: cpSync on a path built from the repo root"
+      ]
     },
     "test-stop-brain-report.js": {
       "isolation": "serial",
@@ -822,9 +833,12 @@
       "sha256": "2d6ab162c4cd07f066cfc6a9a1133b00afbaafbeb2f48a75f183211da7f544fd"
     },
     "test-stop-typecheck.js": {
-      "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "42778b43fb97a31e2f5e67c897425700d78f5b232b7512a9df07b67dec015de9"
+      "isolation": "parallel",
+      "reason": "reviewed 2026-12-01: every fixture project, layout and shim lives under its own mkdtemp TMP and each hook runs with cwd and payload cwd inside it; stop-typecheck and post-tool-typecheck write only <project>/.claude under TMP and read nothing from the profile; the typecheck command runs in the fixture project",
+      "accepted": [
+        "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
+      ],
+      "sha256": "c26da853bfbb4079ead5a60cbb4d448c75ce85699c817aa519a983490f7e59a5"
     },
     "test-stop-workflow-wall-note.js": {
       "isolation": "serial",
@@ -892,8 +906,11 @@
       "sha256": "b84a54fa3997b1f794baa93cff9375aef545fa734f9b953bd5569f113d336890"
     },
     "test-untrusted-fence.js": {
-      "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "isolation": "parallel",
+      "reason": "reviewed 2026-12-01: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); session-start and memory-session-start only read the profile and run read-only git in TMP; no port, lock or profile write",
+      "accepted": [
+        "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
+      ],
       "sha256": "0bd83fec0b0050c496616a9fb24c19a2d2c808682135005727b03e866429cca1"
     },
     "test-vacuity-exit.js": {

@@ -427,6 +427,14 @@ check(unresolved('control: the committed hook checker has a parseable green base
     baseline.result, baseline.json?.failedSuites),
     baseline.result.status === 0 && baseline.json?.wiredRows?.length > 0,
     detail(baseline.result));
+// The default width follows the machine: half its cores, between 4 and 8.
+// The bounds are literals here so a change to the checker's constants shows.
+{
+    const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    const want = Math.min(8, Math.max(4, Math.floor(cores / 2)));
+    check(`control: the default pool width is ${want} on ${cores} cores`,
+        baseline.json?.pool?.size === want, `pool.size ${baseline.json?.pool?.size}`);
+}
 
 // Pick a one-to-one row dynamically. Keeping the hook basename out of this
 // suite's source prevents the source-reference detector from treating this

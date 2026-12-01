@@ -197,16 +197,23 @@ const whyFailed = (r) => {
 // a worker that dies before reporting is a failed producer (exit 2), never a
 // silent pass.
 //
-// AUTODEV_HOOKCHECK_POOL sets how many run at once: default 4, at most 8, and
-// 0 or 1 means every candidate runs serially. An unreadable manifest or a
-// broken test-all-pool.js also means serial, and the reason is reported in the
-// JSON `pool.note`: the verdict is the same either way, only slower.
+// AUTODEV_HOOKCHECK_POOL sets how many run at once, at most 8, and 0 or 1
+// means every candidate runs serially. Unset, the width is half the machine's
+// available parallelism, never below 4 and never above 8: a 2 to 4 core runner
+// keeps the old fixed 4, and only a machine with 16 or more cores runs 8.
+// An unreadable manifest or a broken test-all-pool.js also means serial, and
+// the reason is reported in the JSON `pool.note`: the verdict is the same
+// either way, only slower.
 const POOL_ENV = 'AUTODEV_HOOKCHECK_POOL';
-const POOL_DEFAULT = 4;
+const POOL_FLOOR = 4;
 const POOL_MAX = 8;
+const poolDefault = () => {
+    const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    return Math.min(POOL_MAX, Math.max(POOL_FLOOR, Math.floor(cores / 2)));
+};
 const poolPlan = (candidates) => {
     const raw = process.env[POOL_ENV];
-    let size = POOL_DEFAULT;
+    let size = poolDefault();
     let note = null;
     if (raw !== undefined && raw !== '') {
         if (/^\d+$/.test(String(raw).trim())) size = Math.min(POOL_MAX, Number(String(raw).trim()));
