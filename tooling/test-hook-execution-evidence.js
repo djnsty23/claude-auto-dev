@@ -536,9 +536,10 @@ if (target) {
     finally { removeMutant(manifestFile, orig, wrote); }
     const stale = staleRun.json?.pool?.stale;
     check('a planted stale pin is reported by name and its suite runs serial',
-        Array.isArray(stale) && stale.length === 1 && stale[0] === suiteName
+        staleRun.result.status === 0
+        && Array.isArray(stale) && stale.length === 1 && stale[0] === suiteName
         && !(staleRun.json?.pool?.parallel || []).includes(suiteName),
-        `stale=${JSON.stringify(stale)} parallel=${JSON.stringify(staleRun.json?.pool?.parallel)}`);
+        `exit=${staleRun.result.status} stale=${JSON.stringify(stale)} parallel=${JSON.stringify(staleRun.json?.pool?.parallel)}`);
 }
 
 let failedSuiteCheck = null;
