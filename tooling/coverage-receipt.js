@@ -97,10 +97,11 @@ function treeIdentity(root) {
 // The suites test-all.js runs, in its order. One definition, read by the
 // runner and by the gate, so the two cannot disagree about what "every suite"
 // means. The optional pool module is not a suite.
+// The one definition of a suite: a tooling/test-*.js file that is not the runner
+// or its executor. touched-suites.js selects from the same set.
+const isSuiteFile = (f) => /^test-.*\.js$/.test(f) && f !== RUNNER_FILE && f !== POOL_FILE;
 function discoverSuites(toolingDir) {
-    return fs.readdirSync(toolingDir)
-        .filter((f) => /^test-.*\.js$/.test(f) && f !== RUNNER_FILE && f !== POOL_FILE)
-        .sort();
+    return fs.readdirSync(toolingDir).filter(isSuiteFile).sort();
 }
 const expectedLabels = (toolingDir) => discoverSuites(toolingDir).map((f) => f.replace(/\.js$/, '')).concat('validate');
 
@@ -419,7 +420,7 @@ function check(root, env) {
 
 module.exports = {
     SCHEMA, RECEIPT, POOL_FILE, sha256, canonicalRoot, storeDir, nodeIdentity, treeIdentity,
-    discoverSuites, expectedLabels, sourceHashes, attribution, foldDump, foldDir, mergeReduced,
+    discoverSuites, isSuiteFile, expectedLabels, sourceHashes, attribution, foldDump, foldDir, mergeReduced,
     renameRetry, beginRun, reduceSuite, refoldLate, publish, abandon, check, OWNER_FILE,
 };
 
