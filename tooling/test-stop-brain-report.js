@@ -80,6 +80,7 @@ function commitIn(dir, text) {
 const NO_PROFILE = (() => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sbr-noprofile-'));
     for (const sub of ['sessions', 'store']) fs.mkdirSync(path.join(d, sub));
+    process.on('exit', () => { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } });
     return { AUTODEV_SESSIONS_DIR: path.join(d, 'sessions'), CLAUDE_SESSION_STORE: path.join(d, 'store') };
 })();
 
