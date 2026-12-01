@@ -82,6 +82,27 @@ check('another repo\'s entry does not match here', ids(LOGS.families, 'demo-app'
 check('it matches in its own repo', ids(LOGS.families, 'other-app') === 'other-repo-flake', ids(LOGS.families, 'other-app'));
 check('repo "*" matches in any repo', ids(LOGS.slow, 'demo-app') === 'old-entry' && ids(LOGS.slow, 'other-app') === 'old-entry');
 
+// Entries store suite paths with forward slashes, Playwright on Windows prints
+// them with backslashes. A separate list keeps the population counts above fixed.
+console.log('suite paths match across slash styles');
+const PATH_ENTRIES = [
+  { id: 'e2e-foo-timeout', repo: '*', suite: 'tests/e2e/foo.spec.ts', signature: 'Timeout 5000ms exceeded', cause: 'slow first paint', rerun: 'npx playwright test tests/e2e/foo.spec.ts', added: '2026-11-05', evidence: 'rerun passed' },
+  { id: 'e2e-win-written', repo: '*', suite: 'tests\\e2e\\bar.spec.ts', signature: 'Timeout 5000ms exceeded', cause: 'slow first paint', rerun: 'npx playwright test tests/e2e/bar.spec.ts', added: '2026-11-05', evidence: 'rerun passed' },
+];
+const pathIds = (text) => kf.matchLog(text, PATH_ENTRIES, 'demo-app').map((e) => e.id).join(',');
+const winLog = '  1) [chromium] > tests\\e2e\\foo.spec.ts:12:5 > loads\n    Error: Timeout 5000ms exceeded.';
+const posixLog = '  1) [chromium] > tests/e2e/foo.spec.ts:12:5 > loads\n    Error: Timeout 5000ms exceeded.';
+const otherLog = '  1) [chromium] > tests\\e2e\\baz.spec.ts:12:5 > loads\n    Error: Timeout 5000ms exceeded.';
+const barPosixLog = '  1) [chromium] > tests/e2e/bar.spec.ts:3:1 > opens\n    Error: Timeout 5000ms exceeded.';
+check('a Windows backslash log matches a forward-slash entry', pathIds(winLog) === 'e2e-foo-timeout', pathIds(winLog));
+check('a forward-slash log still matches', pathIds(posixLog) === 'e2e-foo-timeout', pathIds(posixLog));
+check('a different suite path with backslashes matches nothing', pathIds(otherLog) === '', pathIds(otherLog));
+check('a backslash entry matches a forward-slash log', pathIds(barPosixLog) === 'e2e-win-written', pathIds(barPosixLog));
+const sigEntry = [{ ...PATH_ENTRIES[0], id: 'sig-backslash', signature: 'at C:\\\\tmp\\\\x' }];
+check('the signature still runs on the original log text',
+  kf.matchLog('tests\\e2e\\foo.spec.ts at C:\\tmp\\x', sigEntry, 'demo-app').length === 1 &&
+  kf.matchLog('tests/e2e/foo.spec.ts at C:/tmp/x', sigEntry, 'demo-app').length === 0);
+
 console.log('a note is advice, never a verdict');
 const notes = kf.annotate(LOGS.b12, list, 'demo-app', Date.parse('2026-11-05T12:00:00Z'));
 check('the note names the id, the rerun and that a second red is real',

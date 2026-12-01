@@ -100,10 +100,18 @@ function forRepo(entries, repo) {
   return entries.filter((e) => e.repo === '*' || !repo || e.repo.toLowerCase() === String(repo).toLowerCase());
 }
 
-/** Known flakes whose suite and signature both appear in the log text. */
+const slashes = (s) => String(s).replace(/\\/g, '/');
+
+/**
+ * Known flakes whose suite and signature both appear in the log text. The suite
+ * is compared with every backslash read as a forward slash on both sides, since
+ * an entry written as tests/e2e/a.spec.ts is printed as tests\e2e\a.spec.ts
+ * by a Windows runner. The signature runs on the log as printed.
+ */
 function matchLog(text, entries, repo) {
   const log = String(text || '');
-  return forRepo(entries, repo).filter((e) => log.includes(e.suite) && new RegExp(e.signature, 'm').test(log));
+  const flat = slashes(log);
+  return forRepo(entries, repo).filter((e) => flat.includes(slashes(e.suite)) && new RegExp(e.signature, 'm').test(log));
 }
 
 function ageDays(added, now) {
