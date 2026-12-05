@@ -268,6 +268,21 @@ if (!gitOk) {
             sh(path.join(sub, '.git', 'hooks', 'post-index-change'), mk);
             const t = new Date(Date.now() + 5000); fs.utimesSync(path.join(sub, 'a.txt'), t, t);
         }],
+        // The same submodule, with a committed .gitmodules asking status to
+        // look inside it. That outranks any -c setting, so only a command-line
+        // flag keeps git out of the submodule's own config.
+        ['submodule with ignore=none in .gitmodules', ({ d, s, mk }) => {
+            const sub = path.join(d, 'sub'); fs.mkdirSync(sub); g(sub, 'init', '-q');
+            fs.writeFileSync(path.join(sub, 'a.txt'), 'a\n'); g(sub, 'add', 'a.txt');
+            g(sub, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 's');
+            g(d, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', './sub', 'sub');
+            g(d, 'config', '-f', '.gitmodules', 'submodule.sub.ignore', 'none');
+            g(d, 'add', '.gitmodules');
+            g(d, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'sm');
+            fs.writeFileSync(path.join(sub, '.gitattributes'), '* filter=sv\n'); g(sub, 'config', 'filter.sv.clean', s);
+            sh(path.join(sub, '.git', 'hooks', 'post-index-change'), mk);
+            const t = new Date(Date.now() + 5000); fs.utimesSync(path.join(sub, 'a.txt'), t, t);
+        }],
     ];
     let live = 0;
     const dead = [];

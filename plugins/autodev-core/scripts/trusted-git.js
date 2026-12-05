@@ -100,7 +100,9 @@ const BASE_ARGS = [
     '-c', 'log.showSignature=false',
     '-c', `core.hooksPath=${NO_HOOKS}`,
     // A submodule is a repository with config of its own, which the filter
-    // list above never reads: never descend into one.
+    // list above never reads: never descend into one. A committed .gitmodules
+    // outranks this setting, so the commands in SUBMODULE_FLAG also get
+    // --ignore-submodules=all on their own command line, which nothing outranks.
     '-c', 'diff.ignoreSubmodules=all',
     '-c', 'submodule.recurse=false',
     '-c', 'status.submoduleSummary=false',
@@ -176,6 +178,8 @@ function filterOff(git, repoDir) {
 
 // Commands that re-hash working-tree files, and so can reach a filter driver.
 const CONTENT_COMMANDS = new Set(['status', 'diff', 'diff-files', 'diff-index', 'add', 'stash', 'checkout', 'restore', 'reset']);
+// Commands that take --ignore-submodules.
+const SUBMODULE_FLAG = new Set(['status', 'diff', 'diff-files', 'diff-index']);
 const resolved = new Map();
 
 // No git qualified. The code is ENOENT, what a spawn of a missing program
@@ -206,7 +210,8 @@ function prepare(git, repoDir, args, plain) {
     if (plain) return { argv: ['-C', repoDir, '--no-pager', ...args], pairs: [] };
     const pairs = CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir) : [];
     if (!pairs) return null;
-    return { argv: ['-C', repoDir, ...BASE_ARGS, ...args], pairs };
+    const cmd = SUBMODULE_FLAG.has(args[0]) ? [args[0], '--ignore-submodules=all', ...args.slice(1)] : args;
+    return { argv: ['-C', repoDir, ...BASE_ARGS, ...cmd], pairs };
 }
 
 // Run `git <args>` on repoDir with a trusted git. Throws when there is none or
