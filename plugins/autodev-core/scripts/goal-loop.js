@@ -74,6 +74,7 @@ function save(g) {
     const file = fileOf(g.id);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     g.updated_at = iso();
+    g.rev = (Number(g.rev) || 0) + 1;
     const tmp = file + '.' + process.pid + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(g, null, 1) + '\n');
     fs.renameSync(tmp, file);
@@ -99,7 +100,21 @@ function loopConfigFile() { return path.join(goalsDir(), 'loop.json'); }
 function loopConfig() { try { return JSON.parse(fs.readFileSync(loopConfigFile(), 'utf8')) || {}; } catch { return {}; } }
 function saveLoopConfig(c) {
     fs.mkdirSync(goalsDir(), { recursive: true });
-    fs.writeFileSync(loopConfigFile(), JSON.stringify(c, null, 1) + '\n');
+    const tmp = loopConfigFile() + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(c, null, 1) + '\n');
+    fs.renameSync(tmp, loopConfigFile());
+}
+
+/**
+ * Write back a goal a long check worked on, unless someone changed its file meanwhile
+ * (a drop, a manual close, a new condition). Their write wins, and the next pass re-checks.
+ */
+function saveIfUnchanged(g) {
+    let cur;
+    try { cur = load(g.id); } catch { return false; }
+    if ((Number(cur.rev) || 0) !== (Number(g.rev) || 0)) return false;
+    save(g);
+    return true;
 }
 
 // ---------- external reads ----------
@@ -158,6 +173,11 @@ function evaluate(c) {
         }
         if (c.kind === 'judge') {
             const v = c.verdict;
+            if (v && v.result === 'met') {
+                let text;
+                try { text = fs.readFileSync(expand(c.source), 'utf8'); } catch { return { result: 'unmet', evidence: `judged source ${c.source} is gone` }; }
+                if (crypto.createHash('sha256').update(text).digest('hex') !== v.sha256) return { result: 'unmet', evidence: `${c.source} changed since it was judged ${v.at}` };
+            }
             return v && v.result === 'met' ? { result: 'met', evidence: `judged met ${v.at} on ${v.source} sha256 ${v.sha256.slice(0, 12)}` }
                 : { result: 'unmet', evidence: v ? `judged unmet ${v.at}` : 'no verdict yet' };
         }
@@ -310,7 +330,7 @@ function stalledGoals(goals, ms = nowMs()) {
         if (!isOpen(g)) continue;
         if (g.state === 'waiting' && g.waiting && Date.parse(g.waiting.until || '') > ms) continue;
         const unmet = g.done_when.filter((c) => !c.last || c.last.result !== 'met');
-        if (g.done_when.length && !unmet.length) continue;
+        if (g.done_when.length && !unmet.length && hasQuality(g)) continue;
         const win = g.stale_after_hours || DEFAULT_STALE_HOURS;
         const idle = hoursSince(g.last_progress_at || g.created_at, ms);
         if (idle < win) continue;
@@ -334,6 +354,7 @@ function signoffLine(signoff) {
 
 function nextAction(s) {
     const g = s.goal;
+    if (!s.unmet.length) return `add a quality condition, or it never closes: goal-loop.js condition ${g.id} add --spec '{..."quality":true}'`;
     if (g.next) return clip(g.next, 160);
     if (g.state === 'waiting') return `waiting on ${g.waiting && g.waiting.on} expired: chase them or re-date it`;
     if (s.unmet.length && s.unmet.every((c) => c.kind === 'manual')) return `ask the owner to close it: goal-loop.js condition ${g.id} close <cid> --by-owner`;
@@ -344,7 +365,7 @@ function stalledLines(s) {
     const g = s.goal;
     return [
         `- goal | ${g.id} | stalled ${s.idleHours}h, ${s.owner} | ${clip(g.title, 80)}`,
-        `- goal | ${g.id} | unmet | ${s.unmet.map((c) => `${c.id} ${describe(c)}`).join('; ')}`,
+        `- goal | ${g.id} | unmet | ${s.unmet.length ? s.unmet.map((c) => `${c.id} ${describe(c)}`).join('; ') : 'every condition met, but none is a quality condition'}`,
         `- goal | ${g.id} | next | ${nextAction(s)}`,
     ];
 }
@@ -418,6 +439,7 @@ Goals live in ${goalsDir()}. Exit codes: 0 ok, 1 unmet or refused, 2 could not t
 function cmdAdd(args) {
     const id = args.shift();
     if (!ID_RE.test(String(id || ''))) throw new Usage(`add needs an id matching ${ID_RE}`);
+    if (id === 'loop') throw new Usage('loop is reserved for the loop switch file');
     if (fs.existsSync(fileOf(id))) throw new Usage(`goal ${id} already exists`);
     const title = takeFlag(args, 'title');
     if (!title) throw new Usage('add needs --title');
@@ -513,6 +535,7 @@ function cmdJudge(args) {
     const c = g.done_when.find((x) => x.id === cid);
     if (!c || c.kind !== 'judge') throw new Usage(`${cid} is not a judge condition of ${g.id}`);
     if (!['met', 'unmet'].includes(verdict) || !read) throw new Usage('judge needs --verdict met|unmet and --read <file>');
+    if (path.resolve(expand(read)) !== path.resolve(expand(c.source))) throw new Usage(`${cid} is judged on ${c.source}: --read must name that file`);
     let text;
     try { text = fs.readFileSync(expand(read), 'utf8'); } catch { throw new Usage(`cannot read ${read}`); }
     c.verdict = { at: iso(), result: verdict, source: read, sha256: crypto.createHash('sha256').update(text).digest('hex'), excerpt: clip(text, 600) };
@@ -528,7 +551,7 @@ function cmdCheck(args) {
     if (id) {
         const g = load(id);
         const res = checkGoal(g);
-        save(g);
+        if (!saveIfUnchanged(g)) { console.log(`${g.id} changed while it was checked: run check again`); return 2; }
         for (const c of g.done_when) console.log(`${c.last.result.padEnd(7)} ${c.id} ${c.kind}: ${describe(c)} | ${c.last.evidence}`);
         if (!g.done_when.length) { console.log(`${g.id}: no conditions, so nothing can be met`); return 1; }
         if (res.unknown.length) return 2;
@@ -540,7 +563,7 @@ function cmdCheck(args) {
         if (!isOpen(g)) continue;
         const res = checkGoal(g);
         const closed = closeIfMet(g, res, 'check');
-        save(g);
+        if (!saveIfUnchanged(g)) continue;
         for (const c of res.unknown) { console.log(`- goal | ${g.id} | error | ${c.id}: ${c.last.evidence}`); code = 2; }
         if (closed) console.log(`- goal | ${g.id} | done | every condition met: ${clip(g.title, 80)}`);
         else for (const c of res.flipped) console.log(`- goal | ${g.id} | met | ${c.id} ${describe(c)}`);
@@ -625,23 +648,38 @@ function cmdTick(args) {
         if (!isOpen(g)) continue;
         const res = checkGoal(g);
         const closed = closeIfMet(g, res, 'tick');
+        const out = [];
+        g.last_errors = g.last_errors && typeof g.last_errors === 'object' ? g.last_errors : {};
         for (const c of res.unknown) {
-            const key = `${c.id}:${c.last.evidence}`;
-            if (g.last_error_key !== key || hoursSince(g.last_error_at, ms) >= 24) {
-                lines.push(`- goal | ${g.id} | error | ${c.id}: ${c.last.evidence}`);
-                g.last_error_key = key; g.last_error_at = iso(ms); code = 2;
+            const prev = g.last_errors[c.id];
+            if (!prev || prev.key !== c.last.evidence || hoursSince(prev.at, ms) >= 24) {
+                out.push(`- goal | ${g.id} | error | ${c.id}: ${c.last.evidence}`);
+                g.last_errors[c.id] = { key: c.last.evidence, at: iso(ms) };
             }
         }
-        if (closed) lines.push(`- goal | ${g.id} | done | every condition met: ${clip(g.title, 80)}`);
+        if (closed) out.push(`- goal | ${g.id} | done | every condition met: ${clip(g.title, 80)}`);
+        const parked = g.state === 'waiting' && g.waiting && Date.parse(g.waiting.until || '') > ms;
         for (const c of g.done_when) {
-            if (c.kind === 'judge' && !(c.verdict && hoursSince(c.verdict.at, ms) < 24) && !closed) {
-                lines.push(`- goal | ${g.id} | judge | ${c.id} ${clip(c.text, 80)} | read ${c.source}, then: goal-loop.js judge ${g.id} ${c.id} --verdict met|unmet --read ${c.source}`);
+            if (c.kind === 'judge' && !closed && !parked && c.last.result !== 'met' && hoursSince(c.prompted_at, ms) >= 24) {
+                out.push(`- goal | ${g.id} | judge | ${c.id} ${clip(c.text, 80)} | read ${c.source}, then: goal-loop.js judge ${g.id} ${c.id} --verdict met|unmet --read ${c.source}`);
+                c.prompted_at = iso(ms);
             }
         }
-        save(g);
+        // Someone changed the goal while it was checked: their write wins and nothing is reported.
+        if (!saveIfUnchanged(g)) continue;
+        if (res.unknown.length && out.some((l) => l.includes(' | error | '))) code = 2;
+        lines.push(...out);
     }
     const { stalled, errors } = stalledGoals(listGoals(), ms);
-    for (const e of errors) if (!lines.some((l) => l.startsWith(`- goal | ${e.id} | error`))) { lines.push(`- goal | ${e.id} | error | ${e.error}`); code = 2; }
+    for (const e of errors) {
+        if (lines.some((l) => l.startsWith(`- goal | ${e.id} | error`))) continue;
+        let g = null;
+        try { g = load(e.id); } catch { /* corrupt: report every time */ }
+        const prev = g && g.last_errors && g.last_errors.owner;
+        if (prev && prev.key === e.error && hoursSince(prev.at, ms) < 24) continue;
+        if (g) { g.last_errors = { ...(g.last_errors || {}), owner: { key: e.error, at: iso(ms) } }; save(g); }
+        lines.push(`- goal | ${e.id} | error | ${e.error}`); code = 2;
+    }
     const { active, signoff } = splitSignoff(stalled);
     if (signoff.length && hoursSince(cfg.last_signoff_at, ms) >= 24) {
         lines.push(signoffLine(signoff));
