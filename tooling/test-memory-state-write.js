@@ -309,6 +309,21 @@ if (!memDB.isAvailable()) {
         check('P6: the inside file is unchanged too', fs.readFileSync(path.join(dot, 'state.txt'), 'utf8') === 'inside\n');
     }
 
+    // Identity is compared as BigInt. An NTFS file id is 64 bits and a double
+    // is exact only to 2^53, so two ids past that can round to one number and
+    // compare equal. The walk's ids must therefore be BigInt, and the size it
+    // reports a plain number for its callers.
+    {
+        const proj = project('bigint-id');
+        fs.mkdirSync(path.join(proj, '.claude'));
+        fs.writeFileSync(path.join(proj, '.claude', 'state.txt'), 'abc\n');
+        const r = ws.resolveFile(proj, ['.claude', 'state.txt']);
+        check('identity: the walk records dev and ino as BigInt',
+            !!r && typeof r.id.ino === 'bigint' && typeof r.id.dev === 'bigint' && typeof r.dirId.ino === 'bigint');
+        check('identity: the size stays a number', !!r && r.size === 4);
+        check('identity: a BigInt-identified file still takes an append', ws.appendLine(proj, ['.claude', 'state.txt'], 'x') === true);
+    }
+
     // P6, the replaced file: the vetted state file is swapped for a different
     // file at the same path before the open and left there. The parent and the
     // path both check out after the open, so only the dev/ino comparison with
