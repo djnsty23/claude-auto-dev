@@ -22,7 +22,7 @@ const REPO_SCRIPTS = path.resolve(__dirname, '..', 'plugins', 'autodev-memory', 
 
 // The cap this suite holds every brief line to. memory-capture.js states the
 // same number; a longer line fails here rather than being trusted.
-const LINE_CAP = 160;
+const LINE_CAP = 140;
 
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memfence-')));
 process.env.HOME = TMP;
@@ -70,6 +70,14 @@ if (!memDB.isAvailable()) {
         sessionId: sid, projectPath: PROJ, type: 'bugfix',
         title: 'fixed the long one', concept: 'it was long',
         sourceFiles: [`${LONG}/sub/b.js`],
+    });
+    // Area 3: NEL (U+0085), which some readers treat as a line break, in a
+    // directory name and a stored title.
+    const nelDir = `nel\u0085${INJECT}`;
+    memDB.saveObservation({
+        sessionId: sid, projectPath: PROJ, type: 'decision',
+        title: `nel title\u0085${INJECT}`, concept: 'plain',
+        sourceFiles: [`${nelDir}/sub/c.js`],
     });
 
     const edit = (rel, session) => spawnSync(process.execPath, [HOOK], {
@@ -125,6 +133,12 @@ if (!memDB.isAvailable()) {
     check(`every brief line is at most ${LINE_CAP} characters`,
         c2 !== '' && c2.split('\n').every((l) => l.length <= LINE_CAP));
     check('the long area is truncated, not dropped', c2.includes('ddd') && !c2.includes(LONG));
+
+    // ---- NEL and the Unicode line separators ----
+    const r3 = edit(`${nelDir}/sub/c.js`, 'fence-sess-3');
+    const c3 = ctx(r3);
+    check('control: a brief is emitted for the NEL area', c3.includes('nel title'));
+    check('no NEL, U+2028 or U+2029 survives in the brief', c3 !== '' && !/[\u0085\u2028\u2029]/.test(c3));
 
     let failed = 0;
     for (const [label, ok] of cases) {
