@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+// Tests for the goal loop (plugins/autodev-core/scripts/goal-loop.js).
+//
+// The defect it closes: a goal outlived the session working on it, and nothing
+// kept asking whether it was done, so its backlog was forgotten. Every case
+// drives the real CLI as a child process in a private goals directory, with a
+// private session store, missions directory, fixed clock and a `gh` shim, so no
+// case reads or writes the operator's state or the network.
+//
+// Run: node tooling/test-goal-loop.js
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const SCRIPT = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'goal-loop.js');
+const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'goal-loop-test-')));
+const GOALS = path.join(TMP, 'goals');
+const STORE = path.join(TMP, 'store');
+const ORG = path.join(STORE, 'acct-1', 'org-1');
+const MISSIONS = path.join(TMP, 'missions');
+const GH = path.join(TMP, 'gh-shim.js');
+const PR_FILE = path.join(TMP, 'pr-state.json');
+fs.mkdirSync(ORG, { recursive: true });
+fs.mkdirSync(MISSIONS, { recursive: true });
+
+// The shim answers `gh pr view N --repo R --json ...` from a file the test controls.
+fs.writeFileSync(GH, [
+    "const fs = require('fs');",
+    `const map = JSON.parse(fs.readFileSync(${JSON.stringify(PR_FILE)}, 'utf8'));`,
+    "const a = process.argv.slice(2); const key = a[a.indexOf('--repo') + 1] + '#' + a[2];",
+    "if (!map[key]) { process.stderr.write('no such pr'); process.exit(1); }",
+    'process.stdout.write(JSON.stringify(map[key]));',
+].join('\n'));
+fs.writeFileSync(PR_FILE, '{}');
+
+const NOW = '2026-06-10T12:00:00.000Z';
+const HOUR = 3600e3;
+const at = (hoursAgo) => new Date(Date.parse(NOW) - hoursAgo * HOUR).toISOString();
+
+let passed = 0;
+let failed = 0;
+function check(name, ok, detail) {
+    if (ok) { passed++; console.log(`ok ${name}`); } else { failed++; console.log(`FAIL ${name}${detail ? ' | ' + detail : ''}`); }
+    return ok;
+}
+
+function run(args, now = NOW) {
+    const env = {
+        ...process.env, AUTODEV_GOALS_DIR: GOALS, CLAUDE_SESSION_STORE: STORE, AUTODEV_MISSIONS_DIR: MISSIONS,
+        GOAL_LOOP_GH: GH, GOAL_LOOP_NOW: now,
+    };
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
+}
+const goal = (id) => JSON.parse(fs.readFileSync(path.join(GOALS, id + '.json'), 'utf8'));
+function setGoal(id, patch) {
+    const g = goal(id);
+    Object.assign(g, patch);
+    fs.writeFileSync(path.join(GOALS, id + '.json'), JSON.stringify(g));
+}
+function addGoal(id, conds, extra = []) {
+    const r = run(['add', id, '--title', `Fixture goal ${id}`, '--stale-hours', '24', ...extra]);
+    if (r.code !== 0) throw new Error(`add ${id}: ${r.err}`);
+    for (const c of conds) {
+        const x = run(['condition', id, 'add', '--spec', JSON.stringify(c)]);
+        if (x.code !== 0) throw new Error(`condition ${id}: ${x.err}`);
+    }
+}
+const node = (code) => ({ kind: 'command', argv: ['node', '-e', code], expect: { exit: 0 } });
+const MET_CMD = { kind: 'command', argv: ['node', '-e', "console.log('READY')"], expect: { exit: 0, line: 'READY' }, quality: true };
+const UNMET_CMD = node('process.exit(3)');
+
+try {
+    // 1. A met command condition and an unmet one, judged from the exit code and the exact line.
+    addGoal('alpha', [MET_CMD, UNMET_CMD]);
+    let r = run(['check', 'alpha']);
+    let g = goal('alpha');
+    check('met-command', g.done_when[0].last.result === 'met', JSON.stringify(g.done_when[0].last));
+    check('unmet-command', g.done_when[1].last.result === 'unmet' && /exit 3/.test(g.done_when[1].last.evidence), JSON.stringify(g.done_when[1].last));
+    check('check-id-exit-1-when-unmet', r.code === 1, `exit ${r.code}`);
+    // The expected line must be a whole line, not a substring: "NOT READY" is not READY.
+    addGoal('alpha-line', [{ kind: 'command', argv: ['node', '-e', "console.log('NOT READY')"], expect: { exit: 0, line: 'READY' } }]);
+    r = run(['check', 'alpha-line']);
+    check('line-must-match-whole-line', r.code === 1 && goal('alpha-line').done_when[0].last.result === 'unmet', r.out);
+    // A command that cannot run is "could not tell", never met.
+    addGoal('alpha-missing', [{ kind: 'command', argv: [path.join(TMP, 'no-such-binary.exe')] }]);
+    r = run(['check', 'alpha-missing']);
+    check('unrunnable-command-is-unknown', r.code === 2 && goal('alpha-missing').done_when[0].last.result === 'unknown', `exit ${r.code} ${r.out}`);
+    run(['drop', 'alpha-line', '--by-owner', '--note', 'fixture']);
+    run(['drop', 'alpha-missing', '--by-owner', '--note', 'fixture']);
+
+    // 2. A manual condition that check never closes, even with every machine condition met.
+    addGoal('bravo', [MET_CMD, { kind: 'manual', text: 'the owner signs off' }]);
+    r = run(['check']);
+    g = goal('bravo');
+    check('manual-never-closed-by-check', g.state === 'open' && g.done_when[1].last.result === 'unmet', `${g.state} ${JSON.stringify(g.done_when[1].last)}`);
+    r = run(['condition', 'bravo', 'close', 'c2']);
+    check('manual-close-needs-owner', r.code === 1 && /--by-owner/.test(r.err) && !goal('bravo').done_when[1].closed_by_owner, r.err);
+    r = run(['condition', 'bravo', 'close', 'c1', '--by-owner', '--note', 'x']);
+    check('only-manual-closes-by-hand', r.code === 1 && /only a manual/.test(r.err), r.err);
+    run(['condition', 'bravo', 'close', 'c2', '--by-owner', '--note', 'owner approved in chat']);
+    r = run(['check']);
+    check('manual-closed-by-owner-then-done', goal('bravo').state === 'done' && /bravo \| done/.test(r.out), r.out);
+
+    // 3. A planted false "done": the worker says done while a condition is unmet. Refused.
+    r = run(['done', 'alpha']);
+    g = goal('alpha');
+    check('false-done-refused', r.code === 1 && g.state === 'open' && /refused: c2/.test(r.out) && !/GOAL-DONE/.test(r.out), `exit ${r.code} ${r.out}`);
+    check('false-done-logged', g.log.some((e) => e.event === 'done-refused'), JSON.stringify(g.log.slice(-2)));
+    // Stored evidence is never trusted: a hand-edited "met" is re-run and still refused.
+    g.done_when[1].last = { at: NOW, result: 'met', evidence: 'forged' };
+    fs.writeFileSync(path.join(GOALS, 'alpha.json'), JSON.stringify(g));
+    r = run(['done', 'alpha']);
+    check('forged-evidence-refused', r.code === 1 && goal('alpha').state === 'open', `exit ${r.code} ${r.out}`);
+    // Removing the unmet condition to pass it needs the owner.
+    r = run(['condition', 'alpha', 'remove', 'c2']);
+    check('remove-needs-owner', r.code === 1 && goal('alpha').done_when.length === 2, r.err);
+    // A real done: every condition met.
+    addGoal('charlie', [MET_CMD]);
+    r = run(['done', 'charlie']);
+    check('true-done-prints-contract-line', r.code === 0 && r.out.trim() === 'GOAL-DONE charlie' && goal('charlie').state === 'done', `exit ${r.code} ${r.out}`);
+    r = run(['drop', 'alpha']);
+    check('drop-needs-owner', r.code === 1 && goal('alpha').state === 'open', r.err);
+
+    // 4. stalled: silent while a live owner works on the goal, firing once it is past the stale window.
+    // alpha has an unmet condition. Make its last progress 30h old, past its 24h window.
+    setGoal('alpha', { last_progress_at: at(30) });
+    const sid = 'local_11111111-2222-4333-8444-555555555555';
+    const rec = (hoursAgo, archived = false) => fs.writeFileSync(path.join(ORG, sid + '.json'),
+        JSON.stringify({ sessionId: sid, isArchived: archived, lastActivityAt: Date.parse(NOW) - hoursAgo * HOUR }));
+    rec(1);
+    run(['assign', 'alpha', '--session', sid]);
+    setGoal('alpha', { last_progress_at: at(30) });
+    r = run(['stalled']);
+    check('stalled-silent-with-live-session', r.code === 0 && r.out === '' && r.err === '', JSON.stringify(r));
+    // An open PR updated recently also counts as a live owner.
+    fs.writeFileSync(PR_FILE, JSON.stringify({ 'acme/widgets#7': { state: 'OPEN', updatedAt: at(2) } }));
+    rec(40);
+    run(['assign', 'alpha', '--clear', '--pr', 'acme/widgets#7']);
+    setGoal('alpha', { last_progress_at: at(30) });
+    r = run(['stalled']);
+    check('stalled-silent-with-live-pr', r.code === 0 && r.out === '' && r.err === '', JSON.stringify(r));
+    // The session went idle 40h ago and the PR merged: nobody is on it, so it fires.
+    fs.writeFileSync(PR_FILE, JSON.stringify({ 'acme/widgets#7': { state: 'MERGED', updatedAt: at(28) } }));
+    run(['assign', 'alpha', '--session', sid]);
+    setGoal('alpha', { last_progress_at: at(30) });
+    r = run(['stalled']);
+    const lines = r.out.trim().split('\n');
+    check('stalled-fires-past-window', r.code === 0 && lines.length === 3 && /alpha \| stalled 30h/.test(lines[0]), r.out);
+    check('stalled-names-unmet-and-next', /alpha \| unmet \| c2/.test(lines[1]) && /alpha \| next \| dispatch a worker/.test(lines[2]), r.out);
+    // Inside the window it stays silent even with no owner.
+    setGoal('alpha', { last_progress_at: at(10) });
+    r = run(['stalled']);
+    check('stalled-silent-inside-window', r.out === '' && r.err === '', r.out);
+    // A PR whose state cannot be read is "could not tell", printed, never silent.
+    fs.writeFileSync(PR_FILE, '{}');
+    run(['assign', 'alpha', '--clear', '--pr', 'acme/widgets#8']);
+    setGoal('alpha', { last_progress_at: at(30) });
+    r = run(['stalled']);
+    check('stalled-unknown-owner-prints', r.code === 2 && /alpha \| error/.test(r.out), JSON.stringify(r));
+    run(['assign', 'alpha', '--clear']);
+    setGoal('alpha', { last_progress_at: at(30) });
+    // A waiting goal is quiet until its date.
+    run(['wait', 'alpha', '--on', 'a reviewer', '--until', at(-5)]);
+    r = run(['stalled']);
+    check('waiting-goal-quiet', r.out === '', r.out);
+    r = run(['stalled'], at(-6));
+    check('waiting-goal-fires-after-date', /alpha \| next \| waiting on a reviewer expired/.test(r.out), r.out);
+    run(['wait', 'alpha', '--clear']);
+    setGoal('alpha', { last_progress_at: at(30) });
+
+    // 5. Pointer conditions: prd.json and a mission queue, read through their own modules.
+    const prd = path.join(TMP, 'prd.json');
+    fs.writeFileSync(prd, JSON.stringify({ stories: { s1: { passes: true }, s2: { passes: 'needs-setup' } } }));
+    const mcwd = path.join(TMP, 'proj');
+    fs.mkdirSync(mcwd);
+    addGoal('delta', [{ kind: 'prd', path: prd, quality: true }, { kind: 'mission', cwd: mcwd, item: 'ship' }]);
+    run(['check', 'delta']);
+    g = goal('delta');
+    check('prd-needs-setup-is-unmet', g.done_when[0].last.result === 'unmet', g.done_when[0].last.evidence);
+    check('mission-absent-is-unmet', g.done_when[1].last.result === 'unmet', g.done_when[1].last.evidence);
+    fs.writeFileSync(prd, JSON.stringify({ stories: { s1: { passes: true }, s2: { passes: 'deferred' } } }));
+    const mq = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'mission-queue.js');
+    const menv = { ...process.env, AUTODEV_MISSIONS_DIR: MISSIONS };
+    spawnSync(process.execPath, [mq, 'start', '--mission', 'fixture', '--cwd', mcwd], { env: menv, windowsHide: true });
+    spawnSync(process.execPath, [mq, 'set', 'ship', 'done', '--note', 'merged', '--cwd', mcwd], { env: menv, windowsHide: true });
+    r = run(['check', 'delta']);
+    check('prd-and-mission-met', r.code === 0, r.out);
+
+    // 6. A file condition needs content, not bare existence.
+    const pick = path.join(TMP, 'PICK.md');
+    fs.writeFileSync(pick, '');
+    addGoal('echo', [{ kind: 'file', path: pick, min_bytes: 20, line: 'Decision:', quality: true }]);
+    run(['check', 'echo']);
+    check('empty-file-unmet', goal('echo').done_when[0].last.result === 'unmet', goal('echo').done_when[0].last.evidence);
+    fs.writeFileSync(pick, '# Pick\n\nDecision: build the fixture tool\n');
+    r = run(['check', 'echo']);
+    check('file-with-content-met', r.code === 0, r.out);
+
+    // 7. A judge condition is closed only by a recorded verdict, with the text it read.
+    const summary = path.join(TMP, 'SUMMARY.md');
+    fs.writeFileSync(summary, 'The summary answers the question.');
+    addGoal('foxtrot', [{ kind: 'judge', text: 'the summary answers the question', source: summary, quality: true }]);
+    r = run(['check', 'foxtrot']);
+    check('judge-unmet-without-verdict', r.code === 1, r.out);
+    run(['judge', 'foxtrot', 'c1', '--verdict', 'met', '--read', summary]);
+    g = goal('foxtrot');
+    check('judge-records-text', g.done_when[0].verdict.excerpt.includes('answers the question') && g.done_when[0].verdict.sha256.length === 64, JSON.stringify(g.done_when[0].verdict));
+    r = run(['check', 'foxtrot']);
+    check('judge-met-after-verdict', r.code === 0, r.out);
+
+    // 7b. Working is not done. A goal with no quality condition never closes, even with every condition met.
+    addGoal('juliet', [node('process.exit(0)')]);
+    r = run(['done', 'juliet']);
+    check('no-quality-condition-refused', r.code === 1 && /no quality condition/.test(r.out) && goal('juliet').state === 'open', r.out);
+    // Functional conditions met, the quality condition unmet: it stays open and stays in stalled.
+    addGoal('hotel', [node('process.exit(0)'), { ...node('process.exit(1)'), text: 'layout check passes', quality: true }]);
+    run(['check']);
+    setGoal('hotel', { last_progress_at: at(30) });
+    run(['check']);
+    r = run(['stalled']);
+    check('quality-unmet-stays-open', goal('hotel').state === 'open' && goal('hotel').done_when[0].last.result === 'met', goal('hotel').state);
+    check('quality-unmet-still-stalled', /hotel \| unmet \| c2 layout check passes/.test(r.out), r.out);
+    // A goal whose only unmet condition is manual waits on a person: one batched line, once a day.
+    addGoal('india', [MET_CMD, { kind: 'manual', text: 'client accepted it' }]);
+    run(['check']);
+    setGoal('india', { last_progress_at: at(30) });
+    setGoal('juliet', { last_progress_at: at(1) });
+
+    // 8. The tick: silent when not enabled, and silent on the quiet path.
+    r = run(['tick']);
+    check('tick-silent-when-disabled', r.code === 0 && r.out === '' && r.err === '' && !fs.existsSync(path.join(GOALS, 'loop.json')), JSON.stringify(r));
+    run(['enable']);
+    r = run(['tick']);
+    check('tick-reports-stalled-once', /alpha \| stalled/.test(r.out) && /hotel \| stalled/.test(r.out), r.out);
+    check('no-quality-never-auto-closes', goal('juliet').state === 'open' && goal('juliet').done_when[0].last.result === 'met', goal('juliet').state);
+    check('check-closed-met-goals', ['delta', 'echo', 'foxtrot'].every((id) => goal(id).state === 'done'), ['delta', 'echo', 'foxtrot'].map((id) => goal(id).state).join());
+    check('signoff-batched-one-line', /- goal \| sign-off \| 1 goal\(s\) .*india \(client accepted it\)/.test(r.out) && !/india \| stalled/.test(r.out), r.out);
+    r = run(['tick'], at(-0.5));
+    check('tick-respects-hourly-cadence', r.out === '' && r.err === '', r.out);
+    r = run(['tick'], at(-2));
+    check('quiet-path-zero-output', r.code === 0 && r.out === '' && r.err === '', JSON.stringify(r));
+    r = run(['tick'], at(-25));
+    check('tick-renotifies-after-window', /alpha \| stalled/.test(r.out), r.out);
+    check('signoff-again-next-day', /sign-off \| .*india/.test(r.out), r.out);
+    check('no-retry-cap-closes-a-goal', goal('hotel').state === 'open' && goal('alpha').state === 'open', `${goal('hotel').state} ${goal('alpha').state}`);
+
+    // 9. A corrupt goal file is reported, never skipped.
+    fs.writeFileSync(path.join(GOALS, 'golf.json'), '{ not json');
+    r = run(['check']);
+    check('corrupt-goal-reported', r.code === 2 && /golf \| error/.test(r.out), r.out);
+    fs.unlinkSync(path.join(GOALS, 'golf.json'));
+
+    // 10. The worker contract block names the done command and the rule.
+    r = run(['brief', 'alpha']);
+    check('brief-carries-contract', /Print GOAL-DONE alpha only after/.test(r.out) && /done alpha/.test(r.out) && /Never edit or remove a condition/.test(r.out), r.out);
+
+    // Population floor: the status listing saw every goal this suite made.
+    r = run(['status', '--json']);
+    const ids = JSON.parse(r.out).map((x) => x.id).sort().join(',');
+    check('population', ids === 'alpha,alpha-line,alpha-missing,bravo,charlie,delta,echo,foxtrot,hotel,india,juliet', ids);
+} catch (e) {
+    failed++;
+    console.log(`FAIL crashed | ${e.stack}`);
+} finally {
+    try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* best effort */ }
+}
+
+console.log(`\ngoal-loop: ${passed} passed, ${failed} failed`);
+process.exitCode = failed ? 1 : 0;
