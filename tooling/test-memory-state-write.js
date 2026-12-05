@@ -309,6 +309,24 @@ if (!memDB.isAvailable()) {
         check('P6: the inside file is unchanged too', fs.readFileSync(path.join(dot, 'state.txt'), 'utf8') === 'inside\n');
     }
 
+    // P6, the replaced file: the vetted state file is swapped for a different
+    // file at the same path before the open and left there. The parent and the
+    // path both check out after the open, so only the dev/ino comparison with
+    // the walk refuses it: a write goes to the file the walk vetted or nowhere.
+    {
+        const proj = project('p6-replaced');
+        const dot = path.join(proj, '.claude');
+        fs.mkdirSync(dot);
+        const file = path.join(dot, 'state.txt');
+        fs.writeFileSync(file, 'vetted\n');
+        const wrote = aroundOpen(
+            () => { fs.unlinkSync(file); fs.writeFileSync(file, 'replacement\n'); },
+            null,
+            () => ws.appendLine(proj, ['.claude', 'state.txt'], 'PLANTED'));
+        check('P6: state file replaced before the open and left there: appendLine refuses', wrote === false);
+        check('P6: the replacement file is unchanged', fs.readFileSync(file, 'utf8') === 'replacement\n');
+    }
+
     // U4: a state file that does NOT exist yet. .claude becomes a junction just
     // before the exclusive create and stays one, so the create lands outside.
     // The parent re-check after the open refuses it and removes what it made.
