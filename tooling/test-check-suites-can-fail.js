@@ -27,6 +27,14 @@
 //     exit code must be exactly what they were before this evidence existed, and
 //     the children's own last lines must reach the sweep's output, bounded.
 //
+// A third pair proves THE OUTPUT CEILING of the runner canary, whose child is
+// all of test-all.js. `[measured 2026-12-05]` main's npm test step printed
+// 1,044,657 bytes on ubuntu against spawnSync's 1 MiB default, which caps both
+// streams together, and two PR heads died there as ENOBUFS. So a planted
+// test-all.js prints 1,600,000 bytes across both streams and must be verified
+// able to fail with no conflict, and one printing past the ceiling must come out
+// INDETERMINATE with a conflict that names the bytes, the limit and the fix.
+//
 // Every expected string below is a literal this file planted. None is read from
 // the sweep's own source, so narrowing what the sweep prints cannot narrow what
 // this suite demands in the same edit.
@@ -107,6 +115,22 @@ const GREEN_VALIDATE = [
 
 // Writes to stderr only, so an empty stdout is part of what is reported.
 const RED_VALIDATE = "console.error('V-RED-ERR-1.'); console.error('V-RED-ERR-2.'); process.exit(1);\n";
+
+// A runner that runs every other planted suite and fails when one fails, so the
+// sweep's runner canary can be verified. It first prints OUT bytes on stdout
+// and ERR on stderr, which is the only thing that differs between fixtures.
+const plantedRunner = (out, err) => [
+    "const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');",
+    `process.stdout.write('O'.repeat(${out})); process.stderr.write('E'.repeat(${err}));`,
+    'let bad = 0;',
+    'for (const f of fs.readdirSync(__dirname)) {',
+    "    if (!f.startsWith('test-') || !f.endsWith('.js') || f === 'test-all.js' || f === 'test-all-pool.js') continue;",
+    "    if (spawnSync(process.execPath, [path.join(__dirname, f)], { stdio: 'ignore' }).status !== 0) bad++;",
+    '}',
+    "console.log('RUNNER-DONE ' + bad);",
+    'process.exitCode = bad ? 1 : 0;',
+    '',
+].join('\n');
 
 function makeRepo(label, files) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suites-red-evidence-' + label + '-'));
@@ -311,6 +335,42 @@ try {
             && suiteEvidence.stdout.includes('x'.repeat(20000)) && suiteEvidence.stderr.includes('R-ERR-3.'));
         check('red: validator owns a separate evidence record',
             validatorEvidence && validatorEvidence.status === 1 && validatorEvidence.stderr.includes('V-RED-ERR-1.'));
+    }
+
+    // ---- RUNNER: the output ceiling of the runner canary --------------------
+    // OUTPUT CEILING. 1,000,000 on stdout plus 600,000 on stderr: each stream is
+    // under 1 MiB, the sum is over it, which is CI's real shape.
+    const roomy = makeRepo('runner-big', {
+        'VERSION': '1.0.0\n', 'tooling/validate.js': GREEN_VALIDATE,
+        'plugins/demo/subject.js': SUBJECT, 'tooling/test-planted-green.js': GREEN_SUITE,
+        'tooling/test-all.js': plantedRunner(1000000, 600000),
+    });
+    dirs.push(roomy);
+    const big = runSweep(roomy, true);
+    if (big) {
+        check('runner: a canary run printing 1,600,000 bytes across both streams raises no conflict',
+            !big.all.includes('[CONFLICT]') && !big.all.includes('ENOBUFS'), big.all.slice(-1200));
+        check('runner: and test-all.js is verified able to fail',
+            /✓ test-all\.js\s+ok\s/.test(big.all), big.all.slice(-1200));
+        check('runner: and the sweep exits 0', big.code === 0, 'exit ' + big.code);
+    }
+    const flood = makeRepo('runner-over', {
+        'VERSION': '1.0.0\n', 'tooling/validate.js': GREEN_VALIDATE,
+        'plugins/demo/subject.js': SUBJECT, 'tooling/test-planted-green.js': GREEN_SUITE,
+        'tooling/test-all.js': plantedRunner(34000000, 100),
+    });
+    dirs.push(flood);
+    const over = runSweep(flood, true);
+    if (over) {
+        check('runner: a canary run past the ceiling is INDETERMINATE, exit 2, never a pass',
+            over.code === 2 && over.all.includes('INDETERMINATE') && !/✓ test-all\.js/.test(over.all),
+            'exit ' + over.code + ' ' + over.all.slice(-800));
+        const line = over.all.split('\n').find((l) => l.includes('[CONFLICT] test-all.js (runner canary run)')) || '';
+        check('runner: the conflict names the 33554432-byte limit, both streams and stdout as the bulk',
+            line.includes('33554432-byte maxBuffer') && line.includes('stdout and stderr combined')
+                && line.includes('most of it on stdout'), line || over.all.slice(-800));
+        check('runner: and it names the fix', line.includes('raise SUITE_MAX_BUFFER in tooling/suite-tmp.js'),
+            line || over.all.slice(-800));
     }
 
     // Plant contention only at the sweep's status boundary. Other git operations

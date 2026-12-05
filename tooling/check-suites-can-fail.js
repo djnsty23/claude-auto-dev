@@ -348,8 +348,19 @@ function removeOwn(rel) {
 // produced nine such conflicts and not one located cause between them, because
 // the evidence was thrown away nine times. Every suite here prints its
 // assertions as it goes, so the last lines name what was in flight.
+//
+// AN OUTPUT OVERFLOW SAYS SO IN FULL. `[measured 2026-12-05]` the runner canary
+// child is all of test-all.js, and two CI runs reported only "did not run
+// (ENOBUFS)": the code, with no stream, no limit and no way to act on it.
+// spawnSuiteSync sets r.overflow and a message naming the bytes per stream, the
+// limit and the fix, and that message is printed in place of the bare code. It
+// is still a conflict and still no verdict, exactly as before.
 function completed(r, what) {
-    if (r.error) { conflict(`${what} did not run (${r.error.code || r.error.message}) — ${sb.lastWords(r)}`); return false; }
+    if (r.error) {
+        const why = r.overflow ? r.error.message : (r.error.code || r.error.message);
+        conflict(`${what} did not run (${why}) — ${sb.lastWords(r)}`);
+        return false;
+    }
     if (r.signal) { conflict(`${what} was killed by ${r.signal} before completing — ${sb.lastWords(r)}`); return false; }
     if (r.status === 2) {
         // Exit 2 is this repo's refusal/indeterminate convention (dirty-tree
