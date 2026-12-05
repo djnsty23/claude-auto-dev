@@ -424,6 +424,19 @@ try {
     run7(['tick', '--budget-s', '0'], at(-2));
     check('tick-budget-carries-over', ['bb-one', 'bb-two'].every((id) => goal7(id).last_check_at), ['bb-one', 'bb-two'].map((id) => goal7(id).last_check_at).join());
 
+    // The budget reserves each goal's worst case, and a skipped goal is not judged stalled on old results.
+    const G8 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals8') };
+    const run8 = (args, now = NOW) => run(args, now, G8);
+    const goal8 = (id) => JSON.parse(fs.readFileSync(path.join(G8.AUTODEV_GOALS_DIR, id + '.json'), 'utf8'));
+    run8(['add', 'cc-one', '--title', 'Fixture goal cc-one']);
+    run8(['condition', 'cc-one', 'add', '--spec', JSON.stringify(UNMET_CMD)]);
+    run8(['add', 'cc-two', '--title', 'Fixture goal cc-two']);
+    run8(['condition', 'cc-two', 'add', '--spec', JSON.stringify({ ...UNMET_CMD, timeout_s: 120 })]);
+    run8(['enable']);
+    r = run8(['tick', '--budget-s', '100'], at(-30));
+    check('tick-budget-reserves-worst-case', goal8('cc-one').last_check_at && !goal8('cc-two').last_check_at, r.out);
+    check('skipped-goal-not-stalled', /cc-one \| stalled/.test(r.out) && !/cc-two \| stalled/.test(r.out), r.out);
+
     // Population floor: the status listing saw every goal this suite made.
     r = run(['status', '--json']);
     const ids = JSON.parse(r.out).map((x) => x.id).sort().join(',');
