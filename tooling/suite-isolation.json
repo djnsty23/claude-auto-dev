@@ -907,11 +907,11 @@
     },
     "test-untrusted-fence.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-12-05: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); session-start and memory-session-start only read the profile and run read-only git in TMP; the memory copy is now read from scripts/untrusted-fence.js as text; no port, lock or profile write",
+      "reason": "re-reviewed 2026-12-05 after the surrogate and worktree-branch cases: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); the new linked-worktree fixture is git init, add, commit (identity passed with -c) and worktree add, every call given -C a path inside TMP, so its worktree record and HEAD file stay in the fixture repo; session-start and memory-session-start only read the profile, and their git runs in TMP; the other new cases are pure string checks; the memory copy is read from scripts/untrusted-fence.js as text; no port, lock, global git config or profile write",
       "accepted": [
         "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
       ],
-      "sha256": "d4439d6a33582b72599ab02c8d426b3210f17ea3a45cd1e8f795f40281bff426"
+      "sha256": "ee93f999552d0a9dbb6eb28f13cada29be9c1d5360b3bb1b4ba601895704d804"
     },
     "test-vacuity-exit.js": {
       "isolation": "serial",
