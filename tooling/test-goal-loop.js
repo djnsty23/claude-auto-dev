@@ -257,6 +257,13 @@ try {
     r = run(['brief', 'alpha']);
     check('brief-carries-contract', /Print GOAL-DONE alpha only after/.test(r.out) && /done alpha/.test(r.out) && /Never edit or remove a condition/.test(r.out), r.out);
 
+    // 11. With no AUTODEV_GOALS_DIR the ledger lives under the config dir's autodev/goals.
+    const CFG = path.join(TMP, 'config');
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: CFG, GOAL_LOOP_NOW: NOW };
+    delete env.AUTODEV_GOALS_DIR;
+    const d = spawnSync(process.execPath, [SCRIPT, 'add', 'kilo', '--title', 'Fixture goal kilo'], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    check('default-dir-under-config', d.status === 0 && fs.existsSync(path.join(CFG, 'autodev', 'goals', 'kilo.json')), `${d.status} ${d.stderr}`);
+
     // Population floor: the status listing saw every goal this suite made.
     r = run(['status', '--json']);
     const ids = JSON.parse(r.out).map((x) => x.id).sort().join(',');
