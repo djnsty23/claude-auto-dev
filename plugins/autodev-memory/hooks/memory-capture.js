@@ -139,18 +139,34 @@ try {
                 // One small append is atomic. The file is bounded by starting
                 // over once it passes SURFACED_CAP_BYTES, before it is read: the
                 // whole cost is one repeat brief per session and area.
-                const surfacedFile = path.join(cwd, '.claude', 'knowledge-surfaced');
+                //
+                // NEVER THROUGH A LINK. The project is a cloned repository and
+                // decides what .claude is. Every read, reset and append below
+                // goes through workspace-state.js, which refuses a symlink or
+                // junction anywhere on the path and any real path outside the
+                // project. A refused state path skips the brief altogether:
+                // without a throttle it would repeat on every edit, and the
+                // refusal itself is not something to tell the user.
+                const ws = require(path.join(PLUGIN_ROOT, 'scripts', 'workspace-state.js'));
+                const STATE = ['.claude', 'knowledge-surfaced'];
                 const SURFACED_CAP_BYTES = 64 * 1024;
-                try {
-                    if (fs.statSync(surfacedFile).size > SURFACED_CAP_BYTES) fs.unlinkSync(surfacedFile);
-                } catch { /* no state file yet */ }
-                const marker = `${sessionId}\t${area}`;
+                let state = ws.resolveFile(cwd, STATE);
+                if (state && state.exists && state.size > SURFACED_CAP_BYTES) {
+                    ws.removeFile(cwd, STATE);
+                    state = ws.resolveFile(cwd, STATE);
+                }
+                // One record per line, two fields per record: a tab or line
+                // break inside the area (a directory name can hold both) would
+                // otherwise forge a second record.
+                const field = (s) => String(s).replace(/[\t\r\n\u2028\u2029]+/g, ' ');
+                const marker = `${field(sessionId)}\t${field(area)}`;
                 let already = false;
-                try {
-                    already = fs.readFileSync(surfacedFile, 'utf8').split('\n').includes(marker);
-                } catch { /* no state file yet */ }
+                if (state && state.exists) {
+                    const text = ws.readFile(cwd, STATE);
+                    already = text !== null && text.split('\n').includes(marker);
+                }
 
-                if (!already) {
+                if (state && !already) {
                     const memDB = require(memDbPath);
                     if (memDB.isAvailable()) {
                         const brief = memDB.knowledge(cwd, area, 500);
@@ -191,12 +207,7 @@ try {
                         // recorded so an empty area is not recomputed every edit this
                         // session; but a transient DB failure / broken circuit
                         // (brief === null) is NOT recorded, so the next edit can retry.
-                        if (brief !== null) {
-                            try {
-                                fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
-                                fs.appendFileSync(surfacedFile, marker + '\n');
-                            } catch { /* non-critical */ }
-                        }
+                        if (brief !== null) ws.appendLine(cwd, STATE, marker);
                     }
                 }
             }
@@ -206,4 +217,6 @@ try {
     process.stderr.write(`[Memory] capture hook error: ${err.message}\n`);
 }
 
-process.exit(0);
+// exitCode, not exit(): exit() can cut off the stdout write above when stdout
+// is a pipe, and the brief would then never reach the model.
+process.exitCode = 0;
