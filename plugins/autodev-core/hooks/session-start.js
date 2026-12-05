@@ -12,14 +12,19 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-// execFileSync, not execSync: execSync routes through cmd.exe on Windows, which
-// (a) creates a console window unless windowsHide is set — Node defaults it to
-// false, and Claude Desktop has no console to inherit — and (b) treats `^` as an
-// escape character, silently corrupting any git ref that contains one. This call
-// needs no shell features, so the shell is pure downside.
-const { execFileSync } = require('child_process');
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '..');
+
+// Every git call goes through trusted-git.js: the session's folder is untrusted,
+// and `git` by bare name with it as cwd runs a git.exe committed to its root on
+// Windows. The module picks a git outside every repository and package, runs it
+// from the plugin's own folder, and turns off the config routes that start a
+// program. It spawns without a shell (cmd.exe would read `^` in a ref as an
+// escape) and hides the window. Loaded lazily, so a missing file costs the git
+// lines, not the banner.
+function runGit(dir, args, opts) {
+    return require(path.join(PLUGIN_ROOT, 'scripts', 'trusted-git.js')).runGit(dir, args, opts);
+}
 
 // ---------------------------------------------------------------------------
 // Untrusted file content
@@ -300,12 +305,7 @@ try {
 
     // ---- Working tree ----
     try {
-        const gitStatus = execFileSync('git', ['status', '--short'], {
-            cwd,
-            timeout: 5000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        }).toString().trim();
+        const gitStatus = runGit(cwd, ['status', '--short'], { timeout: 5000 }).toString().trim();
 
         if (gitStatus) {
             const changes = gitStatus.split('\n').length;
@@ -330,12 +330,7 @@ try {
     // no count. The commands that ARE authoritative are named so the reader can
     // run them when the answer matters.
     try {
-        const git = (args) => execFileSync('git', args, {
-            cwd,
-            timeout: 5000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        }).toString();
+        const git = (args) => runGit(cwd, args, { timeout: 5000 }).toString();
 
         // Compare worktree ROOTS, not cwd — a session's shell is often deeper
         // in the tree. realpathSync because macOS reports /var and
@@ -399,9 +394,7 @@ try {
     // so a large repository costs this hook one file listing and a few reads.
     // Not a repository, or unreadable: nothing is added.
     try {
-        const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-            cwd, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-        }).toString().trim();
+        const repoRoot = runGit(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 }).toString().trim();
         const script = path.join(PLUGIN_ROOT, 'scripts', 'check-ungated-apps.js');
         const { assess, hookLine } = require(script);
         const line = hookLine(assess(repoRoot, { history: false, deadlineMs: 1500 }), script, stripUntrusted);
@@ -423,9 +416,8 @@ try {
         if (Number.isFinite(max) && max >= 0) {
             let repoRoot = cwd;
             try {
-                const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-                    cwd, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-                }).toString().trim();
+                const common = runGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { timeout: 5000 })
+                    .toString().trim();
                 if (path.basename(common) === '.git') repoRoot = path.dirname(common);
             } catch { /* not a git repo: the cwd is the only root there is */ }
 

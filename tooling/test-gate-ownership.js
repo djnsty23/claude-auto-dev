@@ -58,7 +58,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const SCRIPTS = path.join(__dirname, '..', 'plugins', 'autodev-core', 'scripts');
 const SUBJECT = path.join(SCRIPTS, 'full-gate-queue.js');
-const LIBS = ['full-gate-queue.js', 'gate-identity.js', 'gate-records.js', 'capacity.js'];
+const LIBS = ['full-gate-queue.js', 'gate-identity.js', 'gate-records.js', 'capacity.js', 'trusted-git.js'];
 const ident = require(path.join(SCRIPTS, 'gate-identity.js'));
 const records = require(path.join(SCRIPTS, 'gate-records.js'));
 const WIN = process.platform === 'win32';
