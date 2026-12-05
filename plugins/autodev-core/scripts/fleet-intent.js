@@ -88,7 +88,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const claudePaths = require('./claude-paths.js');
-const { spawnSync } = require('child_process');
+// The working directory is untrusted: git runs through trusted-git.js.
+const { spawnGit } = require('./trusted-git.js');
 
 
 /** Where records live. Overridable so a suite never touches the real fleet. */
@@ -158,7 +159,7 @@ function recordPath(repo, branch, dir) {
 
 function git(cwd, args) {
     try {
-        const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
+        const r = spawnGit(cwd, args, { encoding: 'utf8', timeout: 3000 });
         if (r.status !== 0) return null;
         return (r.stdout || '').trim();
     } catch {
@@ -220,8 +221,7 @@ function observe(cwd) {
     let on_trunk = null;
     if (trunk) {
         try {
-            const r = spawnSync('git', ['merge-base', '--is-ancestor', 'HEAD', trunk],
-                { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
+            const r = spawnGit(cwd, ['merge-base', '--is-ancestor', 'HEAD', trunk], { encoding: 'utf8', timeout: 3000 });
             if (r.status === 0) on_trunk = true;
             else if (r.status === 1) on_trunk = false;
         } catch { /* stays null */ }
