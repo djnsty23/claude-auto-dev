@@ -24,6 +24,12 @@
 //   7. The async spawnSuite resolves only after the child closed AND its root
 //      is gone, keeps spawnSync's result shape (status, ETIMEDOUT, a spawn
 //      error), and does not hang on a grandchild that holds its pipes.
+//   8. THE OUTPUT CEILING. A buffered child that prints more than spawnSync's
+//      1 MiB default, split across both streams the way the runner canary's
+//      test-all.js child does, completes whole. A child past the ceiling, or
+//      past a caller's own maxBuffer, still ends as ENOBUFS, and the message
+//      names the bytes per stream, the limit and the fix. Every expected
+//      number is a literal written here, never read from the helper.
 //
 // Run: node tooling/test-suite-tmp.js
 
@@ -212,6 +218,46 @@ for (const f of RUNNERS) {
     const src = fs.readFileSync(path.join(TOOLING, f), 'utf8');
     check(`${f} requires suite-tmp.js and starts suites with spawnSuiteSync or spawnSuite`,
         /require\('\.\/suite-tmp\.js'\)/.test(src) && /spawnSuite(Sync)?\(/.test(src));
+}
+
+// --- 8. the output ceiling ---------------------------------------------------
+// `[measured 2026-12-05]` spawnSync's maxBuffer caps stdout and stderr TOGETHER,
+// so 700,000 bytes on each (1,400,000 combined, each under 1 MiB) overflows the
+// default and must not overflow the ceiling.
+{
+    const parent = mk('buf-parent');
+    const print = (out, err) => `process.stdout.write('o'.repeat(${out})); process.stderr.write('e'.repeat(${err}));`;
+    const big = st.spawnSuiteSync(process.execPath, ['-e', print(700000, 700000)],
+        { encoding: 'utf8' }, { label: 'buf-big', parent });
+    check('a child printing 1,400,000 bytes across both streams completes under the ceiling',
+        !big.error && big.status === 0 && big.signal === null,
+        `error=${big.error && big.error.code} status=${big.status} signal=${big.signal}`);
+    check('  and nothing is truncated: 700,000 bytes on each stream',
+        String(big.stdout).length === 700000 && String(big.stderr).length === 700000,
+        `stdout=${String(big.stdout).length} stderr=${String(big.stderr).length}`);
+    check('the ceiling is 32 MiB (33,554,432 bytes)', st.SUITE_MAX_BUFFER === 33554432, String(st.SUITE_MAX_BUFFER));
+
+    // Past the ceiling: killed, ENOBUFS, and a message a reader can act on.
+    const over = st.spawnSuiteSync(process.execPath, ['-e', print(34000000, 0)],
+        { encoding: 'utf8' }, { label: 'buf-over', parent });
+    const msg = over.error ? over.error.message : '';
+    check('a child printing 34,000,000 bytes is stopped as ENOBUFS, never a pass',
+        Boolean(over.error) && over.error.code === 'ENOBUFS' && over.status !== 0,
+        `error=${over.error && over.error.code} status=${over.status}`);
+    check('  and the message names the 33554432-byte limit, stdout, and the fix',
+        msg.includes('33554432-byte maxBuffer') && msg.includes('most of it on stdout')
+            && msg.includes('SUITE_MAX_BUFFER in tooling/suite-tmp.js'), msg);
+    check('  and its root is still removed', over.tmpRemoved === true, `tmpRemoved=${over.tmpRemoved}`);
+
+    // A caller's own maxBuffer wins over the ceiling, and stderr is named when it
+    // carries most of the output.
+    const own = st.spawnSuiteSync(process.execPath, ['-e', print(1000, 100000)],
+        { encoding: 'utf8', maxBuffer: 65536 }, { label: 'buf-own', parent });
+    const ownMsg = own.error ? own.error.message : '';
+    check("a caller's maxBuffer of 65,536 is kept, not raised to the ceiling",
+        Boolean(own.error) && own.error.code === 'ENOBUFS' && ownMsg.includes('65536-byte maxBuffer'), ownMsg || 'no error');
+    check('  and stderr is named when it carried most of the output',
+        ownMsg.includes('most of it on stderr') && ownMsg.includes('1000 bytes on stdout'), ownMsg);
 }
 
 // --- 7. the async spawnSuite ------------------------------------------------

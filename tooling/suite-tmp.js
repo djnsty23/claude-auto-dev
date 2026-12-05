@@ -50,6 +50,22 @@ const { trackTree } = require('./suite-process-tree.js');
 const PREFIX = 'adsuite';
 const TMP_KEYS = ['TEMP', 'TMP', 'TMPDIR'];
 
+// THE OUTPUT CEILING OF A BUFFERED SUITE CHILD. spawnSync defaults maxBuffer to
+// 1 MiB, and `[measured 2026-12-05]` Node 24 applies it to stdout and stderr
+// COMBINED, not to each: two 520 KiB streams overflow it, two 400 KiB streams do
+// not. check-suites-can-fail.js runs the WHOLE of test-all.js through here as
+// its runner canary, and the npm test step of main 3a40ae82 printed 1,044,657
+// bytes on ubuntu, 3,919 under that default, and a full test-all.js run of the
+// same commit on Windows printed 1,040,990 on stdout and 471 on stderr, 7,115
+// under it. Two PR heads the same day printed
+// 1,048,108 and 1,052,213, and both canary runs died with ENOBUFS, reported as
+// an INDETERMINATE sweep while main passed. 32 MiB is about 30 times main's
+// output, and it is the ceiling the sweep's own git status read already uses.
+// A caller that passes maxBuffer keeps its own. Past the ceiling the child is
+// still killed and the result still carries ENOBUFS: describeOverflow() below
+// turns that into a message, and the caller's verdict logic is unchanged.
+const SUITE_MAX_BUFFER = 32 * 1024 * 1024;
+
 function createSuiteTmp(parent) {
     return fs.mkdtempSync(path.join(parent || os.tmpdir(), PREFIX));
 }
@@ -84,7 +100,10 @@ function removeSuiteTmp(dir, rm) {
 
 // spawnSync with a private temp root. Returns spawnSync's own result, with
 // `tmpRoot` (null when none could be made) and `tmpRemoved` added. Nothing else
-// about the result changes, so every caller keeps its own verdict logic.
+// about the result changes, so every caller keeps its own verdict logic, except
+// that maxBuffer defaults to SUITE_MAX_BUFFER and an ENOBUFS error's message is
+// replaced by describeOverflow(), which names the streams, the limit and the fix.
+// The code stays ENOBUFS, so a caller that branches on it still sees it.
 //
 // opts.label names the suite in the one-line reports; opts.parent overrides
 // where the root is made; opts.log receives those lines (default stderr);
@@ -108,7 +127,12 @@ function spawnSuiteSync(file, args, options, opts) {
     let res;
     let removed = null;
     try {
-        res = spawnSync(file, a, Object.assign({}, options, { env }));
+        const limit = options && options.maxBuffer !== undefined ? options.maxBuffer : SUITE_MAX_BUFFER;
+        res = spawnSync(file, a, Object.assign({}, options, { env, maxBuffer: limit }));
+        if (res.error && res.error.code === 'ENOBUFS') {
+            res.overflow = overflowOf(res, limit);
+            res.error.message = describeOverflow(res.overflow);
+        }
     } finally {
         if (dir) {
             const r = removeSuiteTmp(dir, o.rm);
@@ -119,6 +143,25 @@ function spawnSuiteSync(file, args, options, opts) {
     res.tmpRoot = dir;
     res.tmpRemoved = removed;
     return res;
+}
+
+// What filled the buffer. Bytes, not characters: maxBuffer counts bytes, and
+// with an encoding set the streams arrive as strings. Both are reported because
+// the limit covers both, and the larger one is named as the stream to look at.
+function streamBytes(v) {
+    if (v === null || v === undefined) return 0;
+    return Buffer.isBuffer(v) ? v.length : Buffer.byteLength(String(v), 'utf8');
+}
+function overflowOf(res, limit) {
+    const stdout = streamBytes(res.stdout);
+    const stderr = streamBytes(res.stderr);
+    return { limit, stdout, stderr, stream: stderr > stdout ? 'stderr' : 'stdout' };
+}
+function describeOverflow(o) {
+    return `ENOBUFS: output passed the ${o.limit}-byte maxBuffer (stdout and stderr combined)`
+        + ` with ${o.stdout} bytes on stdout and ${o.stderr} on stderr, most of it on ${o.stream};`
+        + ' the child was killed, so this is no verdict. Fix: make the child print less, or raise'
+        + ' SUITE_MAX_BUFFER in tooling/suite-tmp.js (or pass a larger maxBuffer to spawnSuiteSync)';
 }
 
 // The async twin of spawnSuiteSync, for a runner that reads the child's output
@@ -244,7 +287,7 @@ function spawnSuite(file, args, options, opts) {
     });
 }
 
-module.exports = { PREFIX, TMP_KEYS, createSuiteTmp, envWithTmp, removeSuiteTmp, spawnSuiteSync, spawnSuite };
+module.exports = { PREFIX, TMP_KEYS, SUITE_MAX_BUFFER, createSuiteTmp, envWithTmp, removeSuiteTmp, spawnSuiteSync, spawnSuite, describeOverflow };
 
 // --- CLI -------------------------------------------------------------------
 // This file lives in tooling/ and is not a test-*.js, so check-entrypoints
