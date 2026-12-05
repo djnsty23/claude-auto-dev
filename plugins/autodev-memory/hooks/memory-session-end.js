@@ -17,7 +17,9 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '.
 function readPayload() {
     try {
         if (process.stdin.isTTY) return {};
-        return JSON.parse(fs.readFileSync(0, 'utf8'));
+        const v = JSON.parse(fs.readFileSync(0, 'utf8'));
+        // Valid JSON that is not an object (null, a number, a list) is no payload.
+        return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
     } catch {
         return {};
     }

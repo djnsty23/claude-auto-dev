@@ -85,7 +85,7 @@ if (!memDB.isAvailable()) {
             tool_name: 'Edit', tool_input: { file_path: path.join(PROJ, rel) },
             tool_response: 'ok', session_id: session, cwd: PROJ,
         }),
-        encoding: 'utf8', cwd: PROJ,
+        encoding: 'utf8', cwd: PROJ, windowsHide: true,
         env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, HOME: TMP, USERPROFILE: TMP },
     });
 
@@ -139,6 +139,19 @@ if (!memDB.isAvailable()) {
     const c3 = ctx(r3);
     check('control: a brief is emitted for the NEL area', c3.includes('nel title'));
     check('no NEL, U+2028 or U+2029 survives in the brief', c3 !== '' && !/[\u0085\u2028\u2029]/.test(c3));
+
+    // ---- a payload that parses but is not an object ----
+    // Every memory hook must stay silent and exit 0 on it, like on bad JSON.
+    const HOOKS_DIR = path.dirname(HOOK);
+    for (const hook of ['memory-capture.js', 'memory-session-start.js', 'memory-session-end.js']) {
+        for (const payload of ['null', '5', '[]', '"text"']) {
+            const r = spawnSync(process.execPath, [path.join(HOOKS_DIR, hook)], {
+                input: payload, encoding: 'utf8', cwd: PROJ, windowsHide: true,
+                env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, HOME: TMP, USERPROFILE: TMP },
+            });
+            check(`${hook} on payload ${payload}: exit 0 with no output`, r.status === 0 && r.stdout === '' && r.stderr === '');
+        }
+    }
 
     let failed = 0;
     for (const [label, ok] of cases) {

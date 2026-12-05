@@ -18,6 +18,8 @@ try {
 } catch {
     process.exit(0);
 }
+// Valid JSON that is not an object (null, a number, a list) is no payload either.
+if (!data || typeof data !== 'object' || Array.isArray(data)) process.exit(0);
 
 // Both come from the hook payload. process.cwd() is the shell that spawned the
 // hook, which is not guaranteed to be the project Claude is working in.
