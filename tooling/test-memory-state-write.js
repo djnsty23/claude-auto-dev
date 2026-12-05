@@ -193,6 +193,84 @@ if (!memDB.isAvailable()) {
             fs.readdirSync(outB).length === 0);
     }
 
+    // ------------------------------------------------------------------
+    // F1f: knowledge-surfaced is a HARD link to an outside file. lstat sees a
+    // regular file, so only the link count shows the second name.
+    // ------------------------------------------------------------------
+    {
+        const out = outside('outside-f', 'target.txt', 'HARD LINKED\n');
+        const proj = project('hardlinked-file');
+        fs.mkdirSync(path.join(proj, '.claude'));
+        let made = false;
+        try { fs.linkSync(path.join(out, 'target.txt'), path.join(proj, '.claude', 'knowledge-surfaced')); made = true; } catch (e) {
+            skip('F1f: hard-linked state file', `this file system refused a hard link (${e.code})`);
+        }
+        if (made) {
+            const before = snapshot(out);
+            const r = edit(proj, 'src/x/y.js');
+            check('F1f: hard-linked state file: hook exits 0', r.status === 0);
+            check('F1f: hard-linked state file: outside file is byte-identical', snapshot(out) === before);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // F1g and F1h swap a path in the window between workspace-state's check
+    // and its use. The module is loaded in this process from the plugin copy,
+    // and fs.lstatSync is wrapped so the swap happens straight after the lstat
+    // of one chosen path: a race made deterministic.
+    // ------------------------------------------------------------------
+    const ws = require(path.join(PLUGIN_ROOT, 'scripts', 'workspace-state.js'));
+    function afterLstatOf(target, swap, fn) {
+        const real = fs.lstatSync;
+        let done = false;
+        fs.lstatSync = function (p, ...rest) {
+            const st = real.call(fs, p, ...rest);
+            if (!done && path.resolve(String(p)) === target) { done = true; swap(); }
+            return st;
+        };
+        try { return fn(); } finally { fs.lstatSync = real; }
+    }
+
+    // F1g: .claude passes its lstat as a directory, then becomes a junction to
+    // an outside directory. The lstat walk has already passed it, so only the
+    // real-path check can refuse the write.
+    {
+        const out = outside('outside-g', 'state.txt', 'OUTSIDE STATE\n');
+        const before = snapshot(out);
+        const proj = project('swapped-claude');
+        const dot = path.join(proj, '.claude');
+        fs.mkdirSync(dot);
+        const swap = () => { fs.renameSync(dot, dot + '-was'); dirLink(out, dot); };
+        const wrote = afterLstatOf(dot, swap, () => ws.writeFile(proj, ['.claude', 'state.txt'], 'PLANTED\n'));
+        check('F1g: .claude swapped for a junction after its lstat: writeFile refuses', wrote === false);
+        check('F1g: .claude swapped for a junction after its lstat: outside directory is byte-identical', snapshot(out) === before);
+        fs.rmSync(dot, { recursive: false, force: true });
+        fs.renameSync(dot + '-was', dot);
+        const read = afterLstatOf(dot, swap, () => ws.readFile(proj, ['.claude', 'state.txt']));
+        check('F1g: .claude swapped for a junction after its lstat: readFile refuses', read === null);
+    }
+
+    // F1h: the state file passes its lstat as a singly linked file, then is
+    // replaced by a hard link to an outside file. Opening with O_TRUNC empties
+    // the outside file before any check on the opened handle can refuse it.
+    {
+        const out = outside('outside-h', 'target.txt', 'MUST SURVIVE\n');
+        const before = snapshot(out);
+        const proj = project('swapped-file');
+        fs.mkdirSync(path.join(proj, '.claude'));
+        const file = path.join(proj, '.claude', 'state.txt');
+        fs.writeFileSync(file, 'old\n');
+        const swap = () => { fs.unlinkSync(file); fs.linkSync(path.join(out, 'target.txt'), file); };
+        const wrote = afterLstatOf(file, swap, () => ws.writeFile(proj, ['.claude', 'state.txt'], 'PLANTED\n'));
+        check('F1h: state file swapped for a hard link after its lstat: writeFile refuses', wrote === false);
+        check('F1h: state file swapped for a hard link after its lstat: outside file is not truncated or changed', snapshot(out) === before);
+        const plain = project('rewrite-plain');
+        check('control: writeFile replaces a plain state file',
+            ws.writeFile(plain, ['.claude', 'state.txt'], 'first line that is longer\n')
+            && ws.writeFile(plain, ['.claude', 'state.txt'], 'second\n')
+            && fs.readFileSync(path.join(plain, '.claude', 'state.txt'), 'utf8') === 'second\n');
+    }
+
     let failed = 0;
     for (const [label, ok] of cases) {
         console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`);
