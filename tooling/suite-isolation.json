@@ -911,7 +911,7 @@
       "accepted": [
         "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
       ],
-      "sha256": "53a9207bd4a31954159e45f0ce11a3393303e29a3d41130436a64ce26d969dbf"
+      "sha256": "ec7b68c23473fcc3bfffa008aa417de0393968d663fbf6d64b4ee34178680c26"
     },
     "test-vacuity-exit.js": {
       "isolation": "serial",
