@@ -272,8 +272,10 @@ function gateFileClause(hit) {
     const hooks = BYPASS_SUBCOMMANDS[hit.sub];
     let here = '';
     try {
-        const r = require('child_process').spawnSync('git', ['-C', hit.dir, 'rev-parse', '--git-path', 'hooks'],
-            { encoding: 'utf8', timeout: 3000, windowsHide: true });
+        // A trusted git, never `git` by bare name in an untrusted folder.
+        // plain: the hardened call overrides core.hooksPath, the setting read here.
+        const r = require('./trusted-git.js').spawnGit(hit.dir, ['rev-parse', '--git-path', 'hooks'],
+            { encoding: 'utf8', timeout: 3000, plain: true });
         if (r.status === 0 && r.stdout.trim()) {
             const hooksDir = path.resolve(hit.dir, r.stdout.trim());
             const found = [];

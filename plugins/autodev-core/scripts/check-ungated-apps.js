@@ -59,7 +59,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+// The scanned repository is untrusted: git runs through trusted-git.js.
+const { runGit } = require('./trusted-git.js');
 
 const HELP = 'usage: check-ungated-apps.js [root] [--json] [--strict] [--walk] [--no-history] [--selftest]\n'
     + 'Lists every app in the repository (a package.json with a build, start or dev\n'
@@ -116,8 +117,8 @@ function skippedSegment(rel, mode) {
 }
 
 function gitFiles(root) {
-    const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-        cwd: root, timeout: 20000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    const out = runGit(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+        timeout: 20000, maxBuffer: 256 * 1024 * 1024,
     }).toString('utf8');
     return out.split('\0').filter(Boolean);
 }
@@ -430,9 +431,7 @@ function riskOf(appAbs, pkg, owned, deadline) {
 
 function commitsOf(root, rel) {
     try {
-        const n = execFileSync('git', ['rev-list', '--count', 'HEAD', '--', rel || '.'], {
-            cwd: root, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-        }).toString().trim();
+        const n = runGit(root, ['rev-list', '--count', 'HEAD', '--', rel || '.'], { timeout: 10000 }).toString().trim();
         return /^\d+$/.test(n) ? Number(n) : null;
     } catch { return null; }
 }
