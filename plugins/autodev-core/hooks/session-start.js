@@ -66,7 +66,10 @@ const stripUntrusted = (v) => {
     //    variant harmless, so the line-break replace must run first.
     let s = String(v == null ? '' : v)
         .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ')
-        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '');
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '')
+        // Invisible characters outside the BMP set above: the tag block
+        // (U+E0000 to U+E007F), the Arabic letter mark and the soft hyphen.
+        .replace(/[\u{E0000}-\u{E007F}\u061C\u00AD]/gu, '');
     // 2. TAGS TO A FIXED POINT, not once. Removing the inner tag from
     //    `</untrusted-file-dat</untrusted-file-data>a>` joins the outer halves
     //    into a valid delimiter, so one pass reconstitutes exactly what it just
