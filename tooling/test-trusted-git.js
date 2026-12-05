@@ -95,6 +95,19 @@ const only = (dir) => ({ [PATH_KEY]: dir });
     check('which git: a sibling whose slug only shares a prefix is not refused',
         tg.resolveGit({ env: only(projBin), slugs: [tg.slugOf(proj) + 'x'] }) === projCand);
 
+    // A refused entry is skipped, not the end of the search. The layout is
+    // inferred, not measured on a Mac: Homebrew on Apple Silicon keeps its own
+    // repository at /opt/homebrew, so /opt/homebrew/bin has a .git above it and
+    // is refused, and the system git in /usr/bin (the Xcode Command Line Tools,
+    // which Homebrew requires) is the next PATH entry.
+    const brewBin = path.join(TMP, 'opt-homebrew', 'bin');
+    fs.mkdirSync(path.join(TMP, 'opt-homebrew', '.git'), { recursive: true });
+    fakeGitDir(brewBin);
+    const usrBin = path.join(TMP, 'usr-bin');
+    const usrCand = fakeGitDir(usrBin);
+    check('which git: past a refused Homebrew-shaped entry, the next PATH entry is used',
+        tg.resolveGit({ env: { [PATH_KEY]: brewBin + path.delimiter + usrBin } }) === usrCand);
+
     check('which git: a relative PATH entry is never used', tg.resolveGit({ env: { [PATH_KEY]: '.' } }) === null);
     check('which git: an empty PATH resolves nothing', tg.resolveGit({ env: { [PATH_KEY]: '' } }) === null);
     if (WIN) {
