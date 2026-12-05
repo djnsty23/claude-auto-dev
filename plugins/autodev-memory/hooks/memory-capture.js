@@ -158,7 +158,7 @@ try {
                 // One record per line, two fields per record: a tab or line
                 // break inside the area (a directory name can hold both) would
                 // otherwise forge a second record.
-                const field = (s) => String(s).replace(/[\t\r\n\u2028\u2029]+/g, ' ');
+                const field = (s) => String(s).replace(/[\t\r\n\u2028\u2029\u0085]+/g, ' ');
                 const marker = `${field(sessionId)}\t${field(area)}`;
                 let already = false;
                 if (state && state.exists) {
