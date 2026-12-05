@@ -1,0 +1,1531 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * red-blue-sweep.js - a scheduled red team and blue team over the targets the
+ * operator owns, and only those. It finds and judges defects. It changes no
+ * code: there is no fix step.
+ *
+ * WHAT IT DOES.
+ *   red <target>    finds candidate defects: the security gate's static rules,
+ *                   advisories from OSV for the packages in the lockfile, a
+ *                   model's read of the target's attack surface, and read-only
+ *                   live probes. Every finding carries a reproduction that code
+ *                   can run.
+ *   blue <finding>  a fresh pass that receives only the finding and its
+ *                   reproduction, never red's reasoning. It runs the
+ *                   reproduction itself, rejects what does not reproduce, and
+ *                   asks its own model to confirm or reject what does.
+ *   score           opened, confirmed, rejected, open, false positive rate and
+ *                   spend, per target and per model.
+ *   scan            the front door: red then blue over every target, one table.
+ *   add <name>      the other front door: adds a target after proof of ownership.
+ *   targets         lists the allowlist.
+ *
+ * THE SAFETY RULES LIVE IN CODE, NOT IN A PROMPT.
+ *   - This script starts no child process. It never runs git, npm, a model CLI
+ *     or anything a target holds. The surface is its own walk of the target
+ *     folder, the owner check parses .git/config, the static layer calls the
+ *     security gate's scanFiles() in process after runControl() proves the
+ *     rules fire, and dependency advisories come from OSV.
+ *   - A target that is not on the allowlist is refused with exit 3.
+ *   - In red and blue the model runs no command and sends no request. It
+ *     proposes probes as data, and probe() sends them only to the target's own
+ *     hosts, only GET or HEAD, with no credentials, no redirect followed, rate
+ *     limited, never to a cron path, never with a % or a backslash in the path.
+ *   - The walk skips the deny list (.git, node_modules, .next, dist, build,
+ *     out, coverage, .turbo, .vercel, .claude, in any case), everything a
+ *     .gitignore names (negations are ignored, so it over-excludes), every link
+ *     and hard link, and never reads a never-send type (.env*, keys,
+ *     certificates, credentials, logs, databases: see NEVER_SEND).
+ *   - Every payload bound for a model passes through send(). The raw files are
+ *     scanned before any transform, then a flattened copy with comment marks,
+ *     quotes, commas and brackets removed, then any long base64 run decoded.
+ *     A secret in any of them blocks the send. Personal data and high-entropy
+ *     runs are redacted in place, and the rest of the file is sent.
+ *   - Spend. A run budget (budgetUsd, default 1) and a weekly ceiling
+ *     (weeklyCeilingUsd, default 7) are required finite numbers. Before each
+ *     call the worst case (every byte an input token, plus maxOutputTokens) is
+ *     checked against both and written to the ledger as a reserve line. After
+ *     the call, or after it fails, a charge line records the larger of the
+ *     reserve and the reported usage. A reserve with no charge counts in full.
+ *     An answer over maxOutputTokens, or a charge above its reserve, stops the
+ *     run with exit 4. One run at a time holds run.lock in the home folder.
+ *   - Egress. Only three places are contacted: the provider base URL and the
+ *     intel feed URLs, both from config.json or the defaults below, and the
+ *     target's own hosts. Each is https, or plain http to 127.0.0.1 or
+ *     localhost only. No redirect is followed anywhere: a 3xx is an error.
+ *     The provider key is read from the env variable keyEnv names, never from
+ *     config.json, and never appears in argv, the ledger, an error or output.
+ *   - A host is proven by DNS or a well-known file, never by attestation.
+ *   - Findings live in the operator's private reports folder, never in a repo.
+ *   - Nothing here writes to a target, pushes, opens a PR, deploys or writes
+ *     to a database.
+ *
+ * RESIDUALS, STATED.
+ *   - Package names and versions from the lockfile go to OSV (and CVE ids to
+ *     EPSS). That is public data, but it says what the target ships.
+ *   - A secret with a low entropy and no known shape, a secret split across
+ *     variables, or an encrypted value can still reach the provider. So can a
+ *     random key in a run under 24 characters. Measured on 5,000 keys per
+ *     shape, bare or glued to a path or a name, a random key is missed up to
+ *     13 percent of the time at 20 characters, 6 percent at 24 and 1 percent
+ *     at 32 or more.
+ *   - The walk reads .gitignore files only: the global excludes file and
+ *     .git/info/exclude are not read, so untracked output they hide can be
+ *     sent, after the scans above.
+ *   - The security gate module holds a git lookup for its own command line.
+ *     This script never calls it, and the planted-program test proves that.
+ *   - GLM reasoning tokens against max_tokens are unmeasured until the first
+ *     approved paid call.
+ *
+ * WHERE STATE LIVES. $RED_BLUE_HOME, default <claude dir>/autodev/reports/red-blue:
+ *   targets.json   the allowlist: { owners: [...], targets: [...] }
+ *   config.json    provider, prices, budget, ceiling: see DEFAULT_CONFIG
+ *   findings/      one JSON file per finding
+ *   ledger.jsonl   one event per line, the scoreboard's only source
+ *   run.lock       the pid of the run in progress
+ *
+ * PROVIDERS are configuration: `anthropic` or `openai`, an HTTP endpoint that
+ * speaks that shape (GLM 5.4 is one), with prices in dollars per million
+ * tokens and the key in the env variable keyEnv names.
+ *
+ * EXIT. 0 done, 2 usage or indeterminate (a layer or feed failed), 3 refused
+ * (allowlist, ownership, outbound scan, probe guard, config, lock, a run that
+ * sent 0 files, a scan that refused a target), 4 the budget, the weekly
+ * ceiling or the output cap stopped the run.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const dns = require('dns');
+
+const C = require(path.join(__dirname, 'security-checks.js'));
+const gate = require(path.join(__dirname, 'security-gate.js'));
+const paths = require(path.join(__dirname, 'claude-paths.js'));
+
+const HELP = `red-blue-sweep.js - scheduled red team / blue team over an allowlist of owned targets
+
+Usage:
+  node red-blue-sweep.js scan [--dry-run] [--budget-usd N] [--json] [--no-model] [--no-intel]
+  node red-blue-sweep.js add <name> (--repo <path> | --url <https://host>) [--api /p,/q]
+                               [--include dirA,dirB] [--proof dns|well-known|attested]
+                               (attested covers a repo with no readable origin, never a host)
+  node red-blue-sweep.js targets
+  node red-blue-sweep.js red <target> [--dry-run] [--budget-usd N] [--no-model] [--no-deps] [--no-intel]
+  node red-blue-sweep.js intel [--dry-run] [--json]   Hacker News exploit leads naming our stack
+  node red-blue-sweep.js blue <finding-id> [--dry-run] [--budget-usd N]
+  node red-blue-sweep.js score [--json]
+
+--no-deps and --no-intel both skip the OSV layer.
+State: $RED_BLUE_HOME (default <claude dir>/autodev/reports/red-blue). Private, never a repo.
+Provider: config.json "provider" names an entry in "providers" (kind anthropic or openai).
+Exit: 0 done, 2 usage or indeterminate, 3 refused, 4 budget, ceiling or output cap.`;
+
+const EXIT = { ok: 0, usage: 2, refused: 3, budget: 4 };
+
+class Refused extends Error { constructor(msg) { super(msg); this.code = EXIT.refused; } }
+/** The outbound scan found a secret: nothing was sent. */
+class OutboundBlocked extends Refused {}
+class BudgetStop extends Error { constructor(msg) { super(msg); this.code = EXIT.budget; } }
+
+// ------------------------------------------------------------------ config
+
+const DEFAULT_CONFIG = {
+  provider: 'glm',
+  budgetUsd: 1.0,
+  weeklyCeilingUsd: 7.0,
+  maxPayloadBytes: 120000,
+  maxOutputTokens: 4000,
+  probeIntervalMs: 1000,
+  probeTimeoutMs: 10000,
+  providers: {
+    glm: { kind: 'anthropic', baseUrl: 'https://api.z.ai/api/anthropic', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
+    'glm-openai': { kind: 'openai', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
+  },
+  // Public exploit feeds, read without a key. Only public package names,
+  // versions and CVE ids leave the machine, and still through the outbound scan.
+  intel: {
+    osv: 'https://api.osv.dev',
+    kev: 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+    epss: 'https://api.first.org/data/v1/epss',
+    hn: 'https://hn.algolia.com/api/v1/search_by_date',
+    hnQueries: ['0day', 'exploit', 'CVE', 'RCE', 'supply chain', 'malicious package'],
+    hnMinPoints: 20,
+    stack: ['next.js', 'nextjs', 'react', 'node.js', 'nodejs', 'npm', 'supabase', 'vercel', 'stripe', 'postgres', 'claude code', 'mcp'],
+    cacheHours: 24,
+    timeoutMs: 20000,
+  },
+};
+
+const PROVIDER_KINDS = new Set(['anthropic', 'openai']);
+
+// Rules from the security gate that describe performance or hygiene, not a
+// door an outsider can open. Red leaves them to the gate.
+const NOT_SECURITY = new Set(['select-star', 'sql-fk-unindexed', 'sql-policy-initplan', 'cron-fetch-no-timeout', 'backup-unbounded-read', 'uncached-stripe-list', 'supabase-types-stale', 'esm-inline-require']);
+
+// Paths a probe must never reach, and paths it may reach only as an
+// unauthenticated deny check. Both are enforced in probe(), whatever asks.
+const NEVER_PROBE = /(^|\/)(api\/)?crons?(\/|$)|cron/i;
+const DENY_CHECK_ONLY = /stripe-webhook|support-escalate|admin-delete-user/i;
+
+// The walk never enters these folders, in any case, whatever an include list says.
+const DENY_DIRS = ['.git', 'node_modules', '.next', 'dist', 'build', 'out', 'coverage', '.turbo', '.vercel', '.claude'];
+
+// File names that are never read into a payload, matched on the name, in any case.
+const NEVER_SEND = [
+  '.env*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', 'id_rsa*', '.npmrc', '.netrc', '*.tfvars',
+  'credentials*', 'secrets.*', '*serviceAccount*.json', '*.p8', '*.keystore', '*.mobileprovision',
+  '*.har', '*.log', '*.sqlite', '*.db',
+];
+
+const nameGlob = (g) => new RegExp(`^${g.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
+const NEVER_SEND_RE = NEVER_SEND.map(nameGlob);
+const isNeverSend = (name) => NEVER_SEND_RE.some((re) => re.test(name));
+const isDenyDir = (name) => DENY_DIRS.includes(name.toLowerCase());
+
+// What the gate reads as text, and its size cap. Copied: the gate does not export them.
+const GATE_TEXT = /\.(?:[cm]?[jt]sx?|json|sql|html?|toml|ya?ml|env(?:\..*)?|md|txt|conf|ini|properties|pem|key|sh|ps1|py)$|(^|\/)\.env[^/]*$|(^|\/)_headers$/i;
+const GATE_MAX_BYTES = 1024 * 1024;
+
+function home() {
+  if (process.env.RED_BLUE_HOME) return process.env.RED_BLUE_HOME;
+  const dir = paths.configDir ? paths.configDir() : null;
+  return path.join(dir || path.join(os.homedir(), '.claude'), 'autodev', 'reports', 'red-blue');
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+function loadConfig() {
+  const own = readJson(path.join(home(), 'config.json'), {});
+  return { ...DEFAULT_CONFIG, ...own, providers: { ...DEFAULT_CONFIG.providers, ...(own.providers || {}) }, intel: { ...DEFAULT_CONFIG.intel, ...(own.intel || {}) } };
+}
+
+function loadTargets() {
+  const t = readJson(path.join(home(), 'targets.json'), null);
+  return t && Array.isArray(t.targets) ? t : { owners: [], targets: [] };
+}
+
+/**
+ * The origin url from the repo's own .git/config, read as a file. A .git that
+ * is a file (a worktree or a submodule) points elsewhere, so it has no
+ * readable origin here.
+ */
+function originOf(dir) {
+  let st;
+  try { st = fs.lstatSync(path.join(dir, '.git')); } catch { return { url: null, gitFile: false }; }
+  if (!st.isDirectory()) return { url: null, gitFile: true };
+  const text = readInside(dir, '.git/config');
+  if (text === null) return { url: null, gitFile: false };
+  let inOrigin = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const sec = /^\[\s*remote\s+"([^"]*)"\s*\]$/i.exec(line);
+    if (sec) { inOrigin = sec[1] === 'origin'; continue; }
+    if (/^\[/.test(line)) { inOrigin = false; continue; }
+    const kv = /^url\s*=\s*(.+)$/i.exec(line);
+    if (inOrigin && kv) return { url: kv[1].trim().replace(/^"|"$/g, ''), gitFile: false };
+  }
+  return { url: null, gitFile: false };
+}
+
+/** The allowlist check. Anything not listed, or listed without proof, is refused. */
+function requireTarget(name) {
+  const t = loadTargets().targets.find((x) => x.name === name);
+  if (!t) throw new Refused(`refused: "${name}" is not on the allowlist (${path.join(home(), 'targets.json')}). Add it with: red-blue-sweep.js add ${name} --repo <path> | --url <url>`);
+  if (t.kind === 'repo' && !(t.proof && t.proof.kind)) throw new Refused(`refused: "${name}" has no proof of ownership recorded`);
+  if (t.url && !(t.hostProof && t.hostProof.kind)) throw new Refused(`refused: "${name}" has no proof of ownership for its host yet`);
+  if (t.kind === 'repo') {
+    const { url } = originOf(t.path);
+    if (url && /bitbucket\.org/i.test(url)) throw new Refused(`refused: "${name}" has a bitbucket remote, which marks client work`);
+  }
+  return t;
+}
+
+function appendLedger(event) {
+  const file = path.join(home(), 'ledger.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+}
+
+function readLedger() {
+  let text = '';
+  try { text = fs.readFileSync(path.join(home(), 'ledger.jsonl'), 'utf8'); } catch { return []; }
+  return text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+
+// ------------------------------------------------------------------ lock
+
+const lockFile = () => path.join(home(), 'run.lock');
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+/** One run per home. A live holder is refused, a dead one is reclaimed with a ledger note. */
+function takeLock() {
+  const file = lockFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, start: new Date().toISOString() }), { flag: 'wx' });
+      return file;
+    } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    const held = readJson(file, null);
+    let alive;
+    if (held && Number.isInteger(held.pid)) alive = pidAlive(held.pid);
+    else {
+      // Half written or unreadable: live while it is fresh.
+      let age = Infinity;
+      try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { /* gone */ }
+      alive = age < 60000;
+    }
+    if (alive) throw new Refused(`refused: another run holds ${file} (pid ${held && held.pid}). One run per home at a time`);
+    fs.rmSync(file, { force: true });
+    appendLedger({ kind: 'lock-reclaimed', pid: held ? held.pid : null, start: held ? held.start : null });
+  }
+  throw new Refused(`refused: another run took ${file} first`);
+}
+
+function releaseLock(file) {
+  const held = readJson(file, null);
+  if (held && held.pid === process.pid) fs.rmSync(file, { force: true });
+}
+
+// ------------------------------------------------------------ outbound scan
+
+// Secrets block the send outright. Personal data and high-entropy runs are
+// redacted in place, because fixture emails, seed UUIDs and hashes are common
+// in code and are not the point.
+const BLOCK_RULES = [
+  ['jwt', /\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{16,}/g],
+  // No leading word boundary, so STRIPE_SECRET and aws_secret_access_key match.
+  ['assigned-secret', /(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)[\w-]*\s*[:=]\s*['"`][^'"`\s]{16,}['"`]/gi],
+  ['bearer', /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/g],
+  ['pgp-private-key', /-----BEGIN PGP PRIVATE KEY BLOCK-----/g],
+];
+const REDACT_RULES = [
+  ['email', /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g],
+  ['ipv4', /\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g],
+  ['phone', /(?<![\w.])\+\d{1,3}[\s-]?\(?\d{2,4}\)?(?:[\s-]?\d{2,4}){2,4}(?![\w.])/g],
+  ['uuid', /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi],
+];
+const PLACEHOLDER = /EXAMPLE|(?:x|X|0|\*){6}|123456|abcdef|your[_-]|<[^>]+>|process\.env/;
+const HIGH_ENTROPY = '[REDACTED-HIGH-ENTROPY]';
+const ENTROPY_RUN = /[A-Za-z0-9+/_=-]{24,}/g;
+const BASE64_RUN = /[A-Za-z0-9+/]{40,}={0,2}/g;
+
+function blockHits(text) {
+  const hits = [];
+  const real = C.checkSecrets('payload', text);
+  if (real.length) hits.push(['live-format-credential', real.length]);
+  for (const [rule, re] of BLOCK_RULES) {
+    const n = [...text.matchAll(re)].filter((m) => !PLACEHOLDER.test(m[0])).length;
+    if (n) hits.push([rule, n]);
+  }
+  return hits;
+}
+
+/** Each line without a leading comment mark, then without quotes, commas and brackets: joins a key cut into commented or quoted lines. */
+function flatten(text) {
+  return text.split('\n').map((l) => l.replace(/^\s*(?:\/\/+|#+|\/?\*+\/?)\s?/, '').replace(/['"`,[\]{}()]/g, '').trim()).join('\n');
+}
+
+/** A base64 run decoded, when it decodes to mostly printable text. */
+function decodeRun(run) {
+  const buf = Buffer.from(run, 'base64');
+  if (buf.length < 24) return null;
+  let printable = 0;
+  for (const b of buf) if (b === 9 || b === 10 || b === 13 || (b >= 32 && b < 127)) printable += 1;
+  return printable / buf.length >= 0.9 ? buf.toString('latin1') : null;
+}
+
+function entropy(s) {
+  const counts = new Map();
+  for (const ch of s) counts.set(ch, (counts.get(ch) || 0) + 1);
+  let h = 0;
+  for (const n of counts.values()) { const p = n / s.length; h -= p * Math.log2(p); }
+  return h;
+}
+
+const charClass = (ch) => (/[a-z]/.test(ch) ? 0 : /[A-Z]/.test(ch) ? 1 : /\d/.test(ch) ? 2 : 3);
+
+/** How often the class (lower, upper, digit, symbol) changes from one character to the next. Words and paths change rarely, random keys often. */
+function switchRate(s) {
+  let n = 0;
+  for (let i = 1; i < s.length; i += 1) if (charClass(s[i]) !== charClass(s[i - 1])) n += 1;
+  return n / (s.length - 1);
+}
+
+/**
+ * A path or an identifier: words of four or more letters cover 35 percent of
+ * the run and it holds two separators, or they cover 60 percent in three or
+ * more words. Measured on 100,000 random keys per length (24 to 64, base64 and
+ * base64url), at most 0.5 percent pass as wordy.
+ */
+function isWordy(run) {
+  const words = run.match(/[A-Z]?[a-z]{4,}/g) || [];
+  const share = words.reduce((n, w) => n + w.length, 0) / run.length;
+  const seps = (run.match(/[/_.=-]/g) || []).length;
+  return (share >= 0.35 && seps >= 2) || (share >= 0.6 && words.length >= 3);
+}
+
+/**
+ * What is left of a run once its words (three or more letters, at least one
+ * outside a to f) and separators are removed. A random key glued to a path or
+ * a name keeps most of its characters here, an ordinary name keeps few.
+ */
+function isRandomResidue(run) {
+  const rest = run.replace(/[A-Z]?[a-z]{3,}/g, (w) => (/[g-z]/i.test(w) ? '' : w)).replace(/[/_.=-]/g, '');
+  if (/^[0-9a-fA-F]+$/.test(rest)) return rest.length >= 20 && entropy(rest) >= 3.0;
+  return rest.length >= 12 && /[A-Za-z]/.test(rest) && /\d/.test(rest) && entropy(rest) >= 3.3 && switchRate(rest) >= 0.4;
+}
+
+/**
+ * A run that looks random: hex of 32 or more at 3.0 bits per character, or a
+ * run holding letters and digits, not wordy, at 4.0 bits per character whose
+ * character class changes on at least 40 percent of its steps, or a run whose
+ * residue looks random. Runs are never split on a slash, so an import path is
+ * judged whole.
+ */
+function isHighEntropy(run) {
+  if (/^[0-9a-fA-F]+$/.test(run)) return run.length >= 32 && entropy(run) >= 3.0;
+  if (/[A-Za-z]/.test(run) && /\d/.test(run) && !isWordy(run) && entropy(run) >= 4.0 && switchRate(run) >= 0.4) return true;
+  return isRandomResidue(run);
+}
+
+/**
+ * Returns { blocked: [{rule, count}], redacted: [{rule, count}], text }. Never
+ * returns a match. Block rules read the raw text, a flattened copy, and every
+ * long base64 run decoded, all before any redaction.
+ */
+function scanOutbound(text) {
+  const found = new Map();
+  const add = (hits) => { for (const [rule, n] of hits) found.set(rule, Math.max(found.get(rule) || 0, n)); };
+  add(blockHits(text));
+  add(blockHits(flatten(text)));
+  for (const m of text.matchAll(BASE64_RUN)) {
+    const decoded = decodeRun(m[0]);
+    if (decoded) { add(blockHits(decoded)); add(blockHits(flatten(decoded))); }
+  }
+  const blocked = [...found].map(([rule, count]) => ({ rule, count }));
+  const redacted = [];
+  let out = text;
+  for (const [rule, re] of REDACT_RULES) {
+    let n = 0;
+    out = out.replace(re, () => { n += 1; return `[redacted-${rule}]`; });
+    if (n) redacted.push({ rule, count: n });
+  }
+  let e = 0;
+  out = out.replace(ENTROPY_RUN, (m) => (isHighEntropy(m) ? (e += 1, HIGH_ENTROPY) : m));
+  if (e) redacted.push({ rule: 'high-entropy', count: e });
+  return { blocked, redacted, text: out };
+}
+
+// ------------------------------------------------------------ egress
+
+const LOOPBACK = /^(127\.0\.0\.1|localhost)$/i;
+
+/** https, or plain http to this machine only. Returns the URL or throws the given error type. */
+function egressUrl(raw, what, Err = Error) {
+  let u;
+  try { u = new URL(raw); } catch { throw new Err(`refused: the ${what} URL is not a URL`); }
+  if (u.protocol === 'https:') return u;
+  if (u.protocol === 'http:' && LOOPBACK.test(u.hostname)) return u;
+  throw new Err(`refused: the ${what} URL must be https (plain http only to 127.0.0.1 or localhost), not ${u.protocol}//${u.host}`);
+}
+
+// ------------------------------------------------------------ providers
+
+function priceOf(p, inTok, outTok) {
+  return ((inTok * (p.priceIn || 0)) + (outTok * (p.priceOut || 0))) / 1e6;
+}
+
+const finiteAtLeastZero = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const tokenCount = (n) => (finiteAtLeastZero(n) ? n : 0);
+
+/** A provider is priced when both prices are numbers and one is above zero. */
+function isPriced(p) {
+  return finiteAtLeastZero(p.priceIn) && finiteAtLeastZero(p.priceOut) && (p.priceIn > 0 || p.priceOut > 0);
+}
+
+async function callHttp(p, req, key) {
+  const anthropic = p.kind === 'anthropic';
+  const url = `${p.baseUrl.replace(/\/$/, '')}${anthropic ? '/v1/messages' : '/chat/completions'}`;
+  const body = anthropic
+    ? { model: p.model, max_tokens: req.maxTokens, system: req.system, messages: [{ role: 'user', content: req.prompt }] }
+    : { model: p.model, max_tokens: req.maxTokens, messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.prompt }] };
+  const headers = anthropic
+    ? { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' }
+    : { 'content-type': 'application/json', authorization: `Bearer ${key}` };
+  let res;
+  try {
+    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(p.timeoutMs || 600000) });
+  } catch (e) { throw new Error(`provider unreachable: ${e.name}`); }
+  if (res.status >= 300 && res.status < 400) throw new Error(`provider answered a redirect (HTTP ${res.status}), which is not followed`);
+  if (!res.ok) throw new Error(`provider answered HTTP ${res.status}`);
+  let j;
+  try { j = await res.json(); } catch { throw new Error('provider answered without JSON'); }
+  const u = j.usage || null;
+  if (anthropic) {
+    const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+    return { text, usage: u && { input: u.input_tokens, output: u.output_tokens } };
+  }
+  const text = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+  return { text, usage: u && { input: u.prompt_tokens, output: u.completion_tokens } };
+}
+
+/** Sum of max(reserve, charge) per call over the last 7 days, from the ledger. */
+function weekSpentUsd(now = Date.now()) {
+  const per = new Map();
+  for (const e of readLedger()) {
+    if ((e.kind !== 'reserve' && e.kind !== 'charge') || !e.call) continue;
+    if (now - Date.parse(e.ts) > 7 * 86400000) continue;
+    per.set(e.call, Math.max(per.get(e.call) || 0, finiteAtLeastZero(e.usd) ? e.usd : 0));
+  }
+  let sum = 0;
+  for (const v of per.values()) sum += v;
+  return sum;
+}
+
+/**
+ * The one door out of this machine to a model. Order matters:
+ *   1. Every raw source the prompt was built from is scanned before any
+ *      transform (line numbers split a multi-line key), then the final
+ *      outbound text. A secret in either blocks the send.
+ *   2. A dry run stops here and still shows what the scan and budget say.
+ *   3. The worst case is reserved: every payload byte as an input token plus
+ *      maxOutputTokens. A call that does not fit the run budget or the weekly
+ *      ceiling is not made. The reserve line is written before the call.
+ *   4. After the call, or after it fails, the charge line records the larger
+ *      of the reservation and the reported usage. Missing, negative or
+ *      non-finite usage is charged as the full reservation. An answer over
+ *      maxOutputTokens, or a charge above the reserve, stops the run.
+ */
+async function send(run, role, system, prompt, sources = [], meta = {}) {
+  const blocked = [];
+  for (const raw of sources) for (const b of scanOutbound(raw).blocked) blocked.push(b);
+  const scan = scanOutbound(`${system}\n${prompt}`);
+  blocked.push(...scan.blocked);
+  const scannedPrompt = scan.blocked.length ? '' : scanOutbound(prompt).text;
+  const reservation = priceOf(run.provider, Buffer.byteLength(`${system}\n${prompt}`, 'utf8'), run.config.maxOutputTokens);
+  run.sends.push({ role, bytes: scannedPrompt.length, blocked, redacted: scan.redacted, reservedUsd: round(reservation), dryRun: run.dryRun });
+  if (blocked.length) {
+    throw new OutboundBlocked(`refused: the ${role} payload holds ${blocked.map((b) => `${b.count} ${b.rule}`).join(', ')}, so nothing was sent`);
+  }
+  const pop = run.population;
+  const countSent = () => { pop.sent += meta.files || 0; pop.bytes += scannedPrompt.length; for (const r of scan.redacted) pop.redactions += r.count; };
+  if (run.dryRun) { countSent(); return null; }
+  if (run.spentUsd + reservation > run.budgetUsd) {
+    throw new BudgetStop(`budget: this ${role} call reserves $${reservation.toFixed(4)} at worst and $${run.spentUsd.toFixed(4)} of $${run.budgetUsd} is charged, so the run stops`);
+  }
+  const week = weekSpentUsd();
+  if (week + reservation > run.weeklyCeilingUsd) {
+    throw new BudgetStop(`budget: the weekly ceiling of $${run.weeklyCeilingUsd} would be crossed: $${week.toFixed(4)} spent in 7 days and this ${role} call reserves $${reservation.toFixed(4)}, so the run stops`);
+  }
+  const p = run.provider;
+  const key = process.env[p.keyEnv];
+  if (!key) throw new Error(`no key: set ${p.keyEnv} in the environment (doppler run --)`);
+  const call = crypto.randomBytes(6).toString('hex');
+  appendLedger({ kind: 'reserve', call, run: run.id, role, target: meta.target || null, model: run.model, usd: round8(reservation) });
+  pop.calls += 1;
+  pop.reservedUsd += reservation;
+  countSent();
+  const req = { role, system, prompt: scannedPrompt, maxTokens: run.config.maxOutputTokens };
+  let out = null;
+  let charged = reservation;
+  try {
+    out = await callHttp(p, req, key);
+  } finally {
+    // Charged whether the call answered or failed after it went out.
+    const u = out && out.usage;
+    const counted = u && finiteAtLeastZero(u.input) && finiteAtLeastZero(u.output) ? priceOf(p, u.input, u.output) : 0;
+    charged = Math.max(reservation, counted);
+    run.spentUsd += charged;
+    pop.chargedUsd += charged;
+    if (u) { run.tokens.input += tokenCount(u.input); run.tokens.output += tokenCount(u.output); }
+    appendLedger({ kind: 'charge', call, run: run.id, role, target: meta.target || null, model: run.model, usd: round8(charged), tokens: u ? { input: tokenCount(u.input), output: tokenCount(u.output) } : null });
+  }
+  const outTok = out.usage && finiteAtLeastZero(out.usage.output) ? out.usage.output : 0;
+  if (outTok > run.config.maxOutputTokens || charged > reservation + 1e-12) {
+    throw new BudgetStop(`budget: the ${role} answer used ${outTok} output tokens against a cap of ${run.config.maxOutputTokens} and was charged $${charged.toFixed(4)} against a reserve of $${reservation.toFixed(4)}, so the run stops`);
+  }
+  return out.text;
+}
+
+const emptyPopulation = () => ({
+  walked: 0,
+  excluded: { ignore: 0, denyDir: 0, neverSend: 0, extension: 0, size: 0, link: 0, notSurface: 0 },
+  excludedPaths: { ignore: [], denyDir: [], neverSend: [], extension: [], size: [], link: [], notSurface: [] },
+  sent: 0, bytes: 0, redactions: 0, redactedFiles: [], blockedFiles: [],
+  calls: 0, reservedUsd: 0, chargedUsd: 0,
+});
+
+function newRun(opts) {
+  const config = loadConfig();
+  const name = opts.provider || config.provider;
+  const provider = config.providers[name];
+  if (!provider) throw new Refused(`refused: provider "${name}" is not in config.json`);
+  if (!PROVIDER_KINDS.has(provider.kind)) throw new Refused(`refused: provider "${name}" is kind ${JSON.stringify(provider.kind)}, but only anthropic and openai kinds are supported`);
+  if ('free' in provider) throw new Refused(`refused: provider "${name}" sets "free", but every provider bills dollars and needs priceIn and priceOut`);
+  if ('apiKey' in provider || 'key' in provider) throw new Refused(`refused: provider "${name}" holds a key in config.json, but the key comes only from the env variable keyEnv names`);
+  if (typeof provider.keyEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(provider.keyEnv)) throw new Refused(`refused: provider "${name}" needs keyEnv, the name of the env variable that holds its key`);
+  egressUrl(provider.baseUrl, `provider "${name}" base`, Refused);
+  if (!isPriced(provider)) throw new Refused(`refused: provider "${name}" has no price: set priceIn and priceOut in dollars per million tokens`);
+  const budgetUsd = opts.budgetUsd !== undefined ? opts.budgetUsd : config.budgetUsd;
+  if (!finiteAtLeastZero(budgetUsd)) throw new Refused(`refused: the budget must be a finite number of dollars, 0 or more, not ${JSON.stringify(budgetUsd)}`);
+  const weeklyCeilingUsd = config.weeklyCeilingUsd;
+  if (!finiteAtLeastZero(weeklyCeilingUsd)) throw new Refused(`refused: weeklyCeilingUsd must be a finite number of dollars, 0 or more, not ${JSON.stringify(weeklyCeilingUsd)}`);
+  if (!Number.isInteger(config.maxOutputTokens) || config.maxOutputTokens <= 0) throw new Refused(`refused: maxOutputTokens must be a whole number above 0, not ${JSON.stringify(config.maxOutputTokens)}`);
+  return {
+    id: `${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${crypto.randomBytes(3).toString('hex')}`,
+    config, provider: { name, ...provider }, model: `${name}:${provider.model || 'default'}`,
+    dryRun: !!opts.dryRun, budgetUsd, weeklyCeilingUsd,
+    spentUsd: 0, tokens: { input: 0, output: 0 }, sends: [], lastProbeAt: 0, population: emptyPopulation(),
+  };
+}
+
+const round = (n) => Math.round(n * 1e4) / 1e4;
+const round8 = (n) => Math.round(n * 1e8) / 1e8;
+
+function populationOut(p) {
+  return { ...p, reservedUsd: round(p.reservedUsd), chargedUsd: round(p.chargedUsd) };
+}
+
+function populationLine(p) {
+  const ex = Object.entries(p.excluded).map(([k, n]) => `${n} ${k}`).join(', ');
+  return `POPULATION: ${p.walked} files walked, excluded (${ex}), ${p.sent} sent, ${p.bytes} bytes, ${p.redactions} redactions, ${p.calls} calls, $${round(p.reservedUsd)} reserved, $${round(p.chargedUsd)} charged`;
+}
+
+/** Pulls the first JSON value out of a model answer, fenced or not. */
+function parseJsonAnswer(text) {
+  if (!text) return null;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
+  const body = fenced ? fenced[1] : text;
+  const start = body.search(/[[{]/);
+  if (start < 0) return null;
+  for (let end = body.length; end > start; end -= 1) {
+    const ch = body[end - 1];
+    if (ch !== ']' && ch !== '}') continue;
+    try { return JSON.parse(body.slice(start, end)); } catch { /* shorter */ }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------ probes
+
+/** The only code that sends a request to a target. The model never does. */
+async function probe(run, target, req) {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') throw new Refused(`refused probe: ${method} is not read-only`);
+  const raw = String(req.url || req.path || '');
+  if (raw.includes('%')) throw new Refused('refused probe: a % in a probe path is not allowed');
+  if (raw.includes('\\')) throw new Refused('refused probe: a \\ in a probe path is not allowed');
+  let url;
+  try { url = new URL(raw, target.url); } catch { throw new Refused('refused probe: not a URL'); }
+  const hosts = (target.hosts && target.hosts.length ? target.hosts : [new URL(target.url).host]).map((h) => h.toLowerCase());
+  if (!hosts.includes(url.host.toLowerCase())) throw new Refused(`refused probe: ${url.host} is not one of the target's hosts`);
+  if (url.protocol !== 'https:' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(url.host)) throw new Refused('refused probe: https only');
+  let decoded = url.pathname;
+  try { decoded = decodeURIComponent(url.pathname); } catch { /* the raw check above already refused any % */ }
+  if (NEVER_PROBE.test(url.pathname) || NEVER_PROBE.test(decoded)) throw new Refused(`refused probe: ${url.pathname} is a cron path`);
+  if (req.headers && Object.keys(req.headers).length && DENY_CHECK_ONLY.test(url.pathname)) throw new Refused('refused probe: that path takes only an unauthenticated deny check');
+  if (run.dryRun) return { status: null, dryRun: true, url: url.href };
+  const wait = run.lastProbeAt + run.config.probeIntervalMs - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  run.lastProbeAt = Date.now();
+  try {
+    const res = await fetch(url, { method, redirect: 'manual', signal: AbortSignal.timeout(run.config.probeTimeoutMs) });
+    const body = method === 'GET' ? (await res.text()).slice(0, 2000) : '';
+    return { status: res.status, bytes: body.length, url: url.href };
+  } catch (e) {
+    return { status: 0, error: e.name, url: url.href };
+  }
+}
+
+// ------------------------------------------------------------ files
+
+const realOrNull = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+
+/** True when `p` lies strictly inside `root`. Both are real paths. */
+function isInside(root, p) {
+  const rel = path.relative(root, p);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Reads a file of a target only when it is no link and its real path lies
+ * inside the target's real root, so a symlink or junction never carries an
+ * outside file into a payload.
+ */
+function readInside(root, rel) {
+  const realRoot = realOrNull(root);
+  if (!realRoot) return null;
+  const full = path.join(root, rel);
+  try {
+    const st = fs.lstatSync(full);
+    // A hard link has no outside path to resolve, so any file with a second name is refused.
+    if (st.isSymbolicLink() || st.nlink > 1) return null;
+    const real = fs.realpathSync(full);
+    if (!isInside(realRoot, real)) return null;
+    return fs.readFileSync(real, 'utf8');
+  } catch { return null; }
+}
+
+/** A .gitignore glob as a regex over a slash path: *, **, ?, [set]. */
+function ignoreRe(g) {
+  let re = '';
+  for (let i = 0; i < g.length;) {
+    if (g.startsWith('**/', i)) { re += '(?:.*/)?'; i += 3; continue; }
+    if (g.startsWith('/**', i) && i + 3 === g.length) { re += '/.*'; i += 3; continue; }
+    if (g.startsWith('**', i)) { re += '.*'; i += 2; continue; }
+    const ch = g[i];
+    if (ch === '*') re += '[^/]*';
+    else if (ch === '?') re += '[^/]';
+    else if (ch === '[' && g.indexOf(']', i + 2) > i) {
+      const end = g.indexOf(']', i + 2);
+      re += `[${g.slice(i + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`;
+      i = end + 1;
+      continue;
+    } else if (ch === '\\' && i + 1 < g.length) { re += g[i + 1].replace(/[.+?^${}()|[\]\\*]/g, '\\$&'); i += 2; continue; } else re += ch.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+    i += 1;
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/**
+ * The patterns of one .gitignore. Every pattern excludes. A negation is
+ * dropped, so a file it would bring back stays out: the walk over-excludes.
+ */
+function parseIgnore(text, base) {
+  const rules = [];
+  for (const raw of text.split(/\r?\n/)) {
+    let p = raw.replace(/\s+$/, '');
+    if (!p || p.startsWith('#') || p.startsWith('!')) continue;
+    const dirOnly = p.endsWith('/');
+    if (dirOnly) p = p.replace(/\/+$/, '');
+    const anchored = p.includes('/');
+    p = p.replace(/^\/+/, '');
+    if (!p) continue;
+    try { rules.push({ base, dirOnly, anchored, re: ignoreRe(p) }); } catch { /* a pattern that does not compile excludes nothing */ }
+  }
+  return rules;
+}
+
+function isIgnored(rules, rel, isDir) {
+  for (const r of rules) {
+    if (r.dirOnly && !isDir) continue;
+    let sub = rel;
+    if (r.base) {
+      if (!rel.startsWith(`${r.base}/`)) continue;
+      sub = rel.slice(r.base.length + 1);
+    }
+    if (r.anchored ? r.re.test(sub) : r.re.test(sub.slice(sub.lastIndexOf('/') + 1))) return true;
+  }
+  return false;
+}
+
+const PATH_CAP = 200;
+
+/**
+ * The sweep's own walk of a target. Order per entry: deny dir, never-send
+ * type, ignore file, link. Returns the files it may read, with their sizes,
+ * and counts every exclusion in the run population.
+ */
+function walkTarget(root, pop) {
+  const files = [];
+  const exclude = (rule, rel) => { pop.excluded[rule] += 1; if (pop.excludedPaths[rule].length < PATH_CAP) pop.excludedPaths[rule].push(rel); };
+  const visit = (relDir, rules) => {
+    const abs = relDir ? path.join(root, relDir) : root;
+    let names;
+    try { names = fs.readdirSync(abs).sort(); } catch { return; }
+    let here = rules;
+    if (names.includes('.gitignore')) {
+      const text = readInside(root, relDir ? `${relDir}/.gitignore` : '.gitignore');
+      if (text !== null) here = rules.concat(parseIgnore(text, relDir));
+    }
+    for (const name of names) {
+      const rel = relDir ? `${relDir}/${name}` : name;
+      pop.walked += 1;
+      let st;
+      try { st = fs.lstatSync(path.join(root, rel)); } catch { exclude('link', rel); continue; }
+      const isDir = st.isDirectory();
+      if (isDir && isDenyDir(name)) { exclude('denyDir', rel); continue; }
+      if (!isDir && isNeverSend(name)) { exclude('neverSend', rel); files.push({ rel, size: st.size, neverSend: true, ignored: isIgnored(here, rel, false) }); continue; }
+      if (isIgnored(here, rel, isDir)) { exclude('ignore', rel); continue; }
+      if (st.isSymbolicLink() || (!isDir && !st.isFile()) || (!isDir && st.nlink > 1)) { exclude('link', rel); continue; }
+      if (isDir) { visit(rel, here); continue; }
+      files.push({ rel, size: st.size });
+    }
+  };
+  if (realOrNull(root)) visit('', []);
+  return files;
+}
+
+const SURFACE_EXT = /\.(?:[cm]?[jt]sx?|sql|json|toml)$/i;
+const LOCKFILE = /lock\.(json|yaml)$|\.lock$/i;
+
+/** The files a model reads: the target's surface, never secrets, capped in bytes. */
+function collectSurface(target, maxBytes, pop, walked) {
+  const exclude = (rule, rel) => { pop.excluded[rule] += 1; if (pop.excludedPaths[rule].length < PATH_CAP) pop.excludedPaths[rule].push(rel); };
+  const include = (target.include || []).map((s) => s.replace(/\\/g, '/').replace(/\/$/, ''));
+  const out = [];
+  let bytes = 0;
+  for (const f of walked) {
+    if (f.neverSend) continue;
+    if (!SURFACE_EXT.test(f.rel) || LOCKFILE.test(f.rel)) { exclude('extension', f.rel); continue; }
+    const surface = include.length
+      ? include.some((p) => f.rel === p || f.rel.startsWith(`${p}/`))
+      : C.isRoute(f.rel) || /(^|\/)(middleware|proxy)\.[cm]?[jt]s$/.test(f.rel) || /(^|\/)supabase\/migrations\/.+\.sql$/.test(f.rel) || /(^|\/)(vercel\.json|next\.config\.[cm]?[jt]s)$/.test(f.rel);
+    if (!surface) { exclude('notSurface', f.rel); continue; }
+    if (f.size > 60000 || bytes + f.size > maxBytes) { exclude('size', f.rel); continue; }
+    const text = readInside(target.path, f.rel);
+    if (text === null) { exclude('link', f.rel); continue; }
+    if (text.length > 60000 || bytes + text.length > maxBytes) { exclude('size', f.rel); continue; }
+    const s = scanOutbound(text);
+    if (s.blocked.length) pop.blockedFiles.push({ path: f.rel, rules: s.blocked.map((b) => b.rule) });
+    const count = s.redacted.reduce((n, r) => n + r.count, 0);
+    if (count && pop.redactedFiles.length < PATH_CAP) pop.redactedFiles.push({ path: f.rel, count, rules: s.redacted.map((r) => r.rule) });
+    bytes += text.length;
+    out.push({ path: f.rel, text, redactedText: s.text });
+  }
+  return { files: out, bytes, walked };
+}
+
+// ------------------------------------------------------------ static, in process
+
+/** Every walked file the gate would read, as the map scanFiles() takes. Ignored files are left out, as git would. */
+function gateMap(root, walked) {
+  const files = new Map();
+  for (const f of walked) {
+    if (f.ignored) continue;
+    let text = null;
+    if (GATE_TEXT.test(f.rel) && f.size <= GATE_MAX_BYTES) text = readInside(root, f.rel);
+    files.set(f.rel, text);
+  }
+  return files;
+}
+
+/** The gate's waivers: inline `security-ok:` and .security-gate.json entries that give a reason. */
+function gateAllow(root) {
+  let j = null;
+  try { j = JSON.parse(readInside(root, '.security-gate.json')); } catch { /* none */ }
+  return ((j && j.allow) || []).filter((a) => a && typeof a.rule === 'string' && typeof a.path === 'string' && typeof a.reason === 'string' && a.reason.trim().length >= 3);
+}
+
+/** Runs the gate's static rules in process. Refuses to trust them unless the control proves they fire. */
+function gateScan(root, walked) {
+  const control = gate.runControl();
+  if (!control || !control.ok) return { error: 'gate control failed: the static rules are not proven to fire' };
+  const files = gateMap(root, walked);
+  const { findings } = gate.scanFiles(files);
+  return { findings: gate.applyWaivers(findings, files, gateAllow(root)).kept };
+}
+
+function staticFindings(target, walked) {
+  const g = gateScan(target.path, walked);
+  if (g.error) throw new Error(g.error);
+  const out = [];
+  for (const f of g.findings) {
+    if (NOT_SECURITY.has(f.rule)) continue;
+    out.push({ class: f.rule, severity: f.severity === 'error' ? 'high' : 'medium', path: f.path, line: f.line, claim: f.message, source: 'static', reproduction: { kind: 'gate-rule', rule: f.rule, path: f.path } });
+  }
+  return { findings: out, note: null };
+}
+
+// ------------------------------------------------------------ intel
+
+/**
+ * Public feed reads. A dry run reads nothing, the body is scanned like a model
+ * payload, a redirect is an error, and a feed answer is cached on disk so a
+ * day of runs costs one read.
+ */
+async function intelFetch(run, url, opts = {}) {
+  if (run.dryRun) return null;
+  const u = egressUrl(url, 'intel');
+  if (opts.body) {
+    const s = scanOutbound(opts.body);
+    if (s.blocked.length) throw new Refused(`refused: an intel request holds ${s.blocked.map((b) => b.rule).join(', ')}, so nothing was sent`);
+  }
+  const t = run.config.intel.timeoutMs;
+  const res = await fetch(u, { method: opts.body ? 'POST' : 'GET', headers: opts.body ? { 'content-type': 'application/json' } : {}, body: opts.body, redirect: 'manual', signal: AbortSignal.timeout(t) });
+  if (res.status >= 300 && res.status < 400) throw new Error(`intel ${u.host} answered a redirect (HTTP ${res.status}), which is not followed`);
+  if (!res.ok) throw new Error(`intel ${u.host} answered HTTP ${res.status}`);
+  return res.json();
+}
+
+async function cached(run, name, maxHours, load) {
+  const file = path.join(home(), 'intel', `${name}.json`);
+  try {
+    const st = fs.statSync(file);
+    if ((Date.now() - st.mtimeMs) / 3600000 < maxHours) return readJson(file, null);
+  } catch { /* not cached yet */ }
+  const v = await load();
+  if (v !== null && !run.dryRun) writeJson(file, v);
+  return v;
+}
+
+/** Every installed package and version, from lockfile v2/v3 or v1. */
+function lockPackages(dir) {
+  let lock = null;
+  try { lock = JSON.parse(readInside(dir, 'package-lock.json')); } catch { /* none, a link, or outside */ }
+  if (!lock) return [];
+  const seen = new Map();
+  if (lock.packages) {
+    for (const [k, v] of Object.entries(lock.packages)) {
+      if (!k || !v || !v.version || v.link) continue;
+      const name = v.name || k.slice(k.lastIndexOf('node_modules/') + 13);
+      seen.set(`${name}@${v.version}`, { name, version: v.version, dev: !!v.dev });
+    }
+  } else if (lock.dependencies) {
+    const walk = (deps) => { for (const [name, v] of Object.entries(deps || {})) { if (v.version) seen.set(`${name}@${v.version}`, { name, version: v.version, dev: !!v.dev }); walk(v.dependencies); } };
+    walk(lock.dependencies);
+  }
+  return [...seen.values()];
+}
+
+async function osvHits(run, pkgs) {
+  const base = run.config.intel.osv;
+  const hits = [];
+  for (let i = 0; i < pkgs.length; i += 1000) {
+    const batch = pkgs.slice(i, i + 1000);
+    const body = JSON.stringify({ queries: batch.map((p) => ({ package: { name: p.name, ecosystem: 'npm' }, version: p.version })) });
+    const r = await intelFetch(run, `${base}/v1/querybatch`, { body });
+    if (!r) return null;
+    (r.results || []).forEach((res, j) => { for (const v of (res && res.vulns) || []) hits.push({ pkg: batch[j], id: v.id }); });
+  }
+  return hits;
+}
+
+async function osvVuln(run, id) {
+  if (!/^[A-Za-z0-9._:-]{3,80}$/.test(id)) return null;
+  return cached(run, `osv-${id.replace(/[^A-Za-z0-9._-]/g, '_')}`, 24 * 30, () => intelFetch(run, `${run.config.intel.osv}/v1/vulns/${encodeURIComponent(id)}`));
+}
+
+async function kevSet(run) {
+  const kev = await cached(run, 'kev', run.config.intel.cacheHours, () => intelFetch(run, run.config.intel.kev));
+  return new Set(((kev && kev.vulnerabilities) || []).map((v) => v.cveID));
+}
+
+async function epssScores(run, cves) {
+  if (!cves.length) return {};
+  const out = {};
+  for (let i = 0; i < cves.length; i += 50) {
+    const r = await intelFetch(run, `${run.config.intel.epss}?cve=${cves.slice(i, i + 50).join(',')}`);
+    for (const d of (r && r.data) || []) out[d.cve] = Number(d.epss) || 0;
+  }
+  return out;
+}
+
+const SEV_RANK = { low: 1, moderate: 2, medium: 2, high: 3, critical: 4 };
+
+/**
+ * Severity from the advisory, raised by evidence of real exploitation: a
+ * malicious-package record or a CISA KEV entry is critical, an EPSS above 0.1
+ * lifts a medium to high. Dev-only packages drop one step: they do not ship.
+ */
+function intelSeverity(v, kev, epss, dev) {
+  if (/^MAL-/.test(v.id)) return 'critical';
+  const cves = [v.id, ...(v.aliases || [])].filter((a) => /^CVE-/.test(a));
+  if (cves.some((c) => kev.has(c))) return 'critical';
+  let s = String((v.database_specific && v.database_specific.severity) || 'medium').toLowerCase();
+  if (s === 'moderate') s = 'medium';
+  if (s === 'medium' && cves.some((c) => (epss[c] || 0) > 0.1)) s = 'high';
+  if (dev) s = ({ critical: 'high', high: 'medium', medium: 'low' })[s] || 'low';
+  return s;
+}
+
+/** Numeric dotted compare, so 15.0.0 sorts after 9.9.9. Pre-release tags sort as text. */
+function versionCompare(a, b) {
+  const pa = String(a).split(/[.-]/);
+  const pb = String(b).split(/[.-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const x = pa[i] || '0';
+    const y = pb[i] || '0';
+    const nx = Number(x);
+    const ny = Number(y);
+    if (!Number.isNaN(nx) && !Number.isNaN(ny)) { if (nx !== ny) return nx - ny; } else if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+function fixedVersion(v, name) {
+  for (const a of v.affected || []) {
+    if (!a.package || a.package.name !== name) continue;
+    for (const r of a.ranges || []) for (const e of r.events || []) if (e.fixed) return e.fixed;
+  }
+  return null;
+}
+
+async function intelFindings(run, target) {
+  const pkgs = lockPackages(target.path);
+  if (!pkgs.length) return { findings: [], note: 'no package-lock.json packages to check' };
+  const hits = await osvHits(run, pkgs);
+  if (hits === null) return { findings: [], note: `dry run: ${pkgs.length} packages not sent to OSV` };
+  const kev = await kevSet(run);
+  const vulns = [];
+  for (const h of hits) { const v = await osvVuln(run, h.id); if (v) vulns.push({ h, v }); }
+  const cves = [...new Set(vulns.flatMap(({ v }) => [v.id, ...(v.aliases || [])]).filter((a) => /^CVE-/.test(a)))];
+  const epss = await epssScores(run, cves);
+  // One finding per installed package: its worst advisory leads, the rest are counted.
+  const byPkg = new Map();
+  for (const { h, v } of vulns) {
+    const severity = intelSeverity(v, kev, epss, h.pkg.dev);
+    if (SEV_RANK[severity] < SEV_RANK.high) continue;
+    const key = `${h.pkg.name}@${h.pkg.version}`;
+    const cve = [v.id, ...(v.aliases || [])].find((a) => /^CVE-/.test(a)) || null;
+    const rank = SEV_RANK[severity] * 10 + (/^MAL-/.test(v.id) || (cve && kev.has(cve)) ? 5 : 0) + (cve ? epss[cve] || 0 : 0);
+    const g = byPkg.get(key) || { h, list: [] };
+    g.list.push({ v, severity, cve, rank });
+    byPkg.set(key, g);
+  }
+  const out = [];
+  for (const { h, list } of byPkg.values()) {
+    list.sort((a, b) => b.rank - a.rank);
+    const { v, severity, cve } = list[0];
+    const fixed = list.map((x) => fixedVersion(x.v, h.pkg.name)).filter(Boolean).sort(versionCompare).pop();
+    const flags = [cve && kev.has(cve) ? 'exploited in the wild (CISA KEV)' : null, cve && epss[cve] !== undefined ? `EPSS ${epss[cve].toFixed(3)}` : null, list.length > 1 ? `${list.length - 1} more high or worse` : null].filter(Boolean).join(', ');
+    out.push({
+      class: /^MAL-/.test(v.id) ? 'malicious-package' : 'dependency-advisory', severity, path: 'package-lock.json', line: 0,
+      claim: `${h.pkg.name}@${h.pkg.version} matches ${v.id}${cve && cve !== v.id ? ` (${cve})` : ''}: ${String(v.summary || '').slice(0, 160)}${fixed ? `, fixed in ${fixed} or later` : ''}${flags ? `, ${flags}` : ''}`,
+      source: 'intel:osv', reproduction: { kind: 'osv', package: h.pkg.name, version: h.pkg.version, vuln: v.id },
+    });
+  }
+  return { findings: out, note: `${pkgs.length} packages checked, ${hits.length} advisory match(es), ${out.length} high or worse` };
+}
+
+/**
+ * Hacker News leads: fresh stories about exploits that name our stack or a
+ * package we ship. A lead is not a finding: it waits for a package match or a
+ * person. Titles are matched in code, no model.
+ */
+async function intelLeads(opts) {
+  const run = newRun(opts);
+  const cfg = run.config.intel;
+  const t = loadTargets();
+  const names = new Set();
+  for (const x of t.targets) {
+    if (x.kind !== 'repo' || x.paused) continue;
+    let pj = {};
+    try { pj = JSON.parse(readInside(x.path, 'package.json')) || {}; } catch { /* none, a link, or outside */ }
+    for (const n of Object.keys({ ...(pj.dependencies || {}), ...(pj.devDependencies || {}) })) if (n.replace(/^@[^/]+\//, '').length >= 4) names.add(n.toLowerCase());
+  }
+  const stack = cfg.stack.map((s) => s.toLowerCase());
+  const stateFile = path.join(home(), 'intel', 'hn-state.json');
+  const since = readJson(stateFile, { since: Math.floor(Date.now() / 1000) - 7 * 86400 }).since;
+  const seen = new Map();
+  for (const q of cfg.hnQueries) {
+    const r = await intelFetch(run, `${cfg.hn}?query=${encodeURIComponent(q)}&tags=story&numericFilters=${encodeURIComponent(`created_at_i>${since},points>${cfg.hnMinPoints}`)}&restrictSearchableAttributes=title&typoTolerance=false&hitsPerPage=50`);
+    if (!r) return { dryRun: true, leads: [], queries: cfg.hnQueries.length, names: names.size };
+    for (const h of r.hits || []) seen.set(h.objectID, h);
+  }
+  const leads = [];
+  for (const h of seen.values()) {
+    const title = String(h.title || '');
+    const lower = title.toLowerCase();
+    const words = new Set(lower.split(/[^a-z0-9@/._-]+/));
+    const match = [...names].filter((n) => words.has(n) || words.has(n.replace(/^@[^/]+\//, ''))).concat(stack.filter((s) => lower.includes(s)));
+    if (!match.length) continue;
+    leads.push({ id: h.objectID, title: title.slice(0, 200), url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`, points: h.points || 0, at: h.created_at, match: [...new Set(match)].slice(0, 5) });
+  }
+  leads.sort((a, b) => b.points - a.points);
+  writeJson(stateFile, { since: Math.floor(Date.now() / 1000) });
+  if (leads.length) fs.appendFileSync(path.join(home(), 'intel', 'leads.jsonl'), leads.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return { dryRun: false, leads, stories: seen.size, names: names.size };
+}
+
+// ------------------------------------------------------------ red
+
+const findingId = (target, cls, p, key) => crypto.createHash('sha256').update(`${target}|${cls}|${p}|${key}`).digest('hex').slice(0, 12);
+
+const RED_SYSTEM = `You are the red team in an authorized security test of software the operator owns. You read source code and report defects an outsider can reach: unauthenticated or cross-tenant access, injection, missing authorization, secret exposure, open redirects, SSRF, unsafe deserialization, privilege escalation. Ignore style and performance.
+Answer with ONLY a JSON array. Each item: {"class": short-kebab-case, "severity": "critical"|"high"|"medium"|"low", "path": file path exactly as given, "line": number, "evidence": an exact substring of that line (no secrets), "claim": one sentence naming the attacker and what they get, "probe": optional {"method": "GET", "path": "/route"} that shows it without credentials}.
+Report nothing you cannot point at. An empty array is a valid answer.`;
+
+async function modelFindings(run, target, walked) {
+  const s = collectSurface(target, run.config.maxPayloadBytes, run.population, walked);
+  if (!s.files.length) return { findings: [], note: 'no surface files to read' };
+  const prompt = `Target: ${target.name} (${target.kind}). ${target.surface || ''}\n\n${s.files.map((f) => `=== ${f.path}\n${f.text.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n')}`).join('\n\n')}`;
+  const text = await send(run, 'red', RED_SYSTEM, prompt, s.files.map((f) => f.text), { files: s.files.length, target: target.name });
+  if (text === null) return { findings: [], note: `dry run: ${s.files.length} files, ${s.bytes} bytes not sent` };
+  const items = parseJsonAnswer(text);
+  const known = new Set(s.files.map((f) => f.path));
+  const out = [];
+  const sizeCut = run.population.excluded.size;
+  const unread = sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null;
+  if (!Array.isArray(items)) return { findings: [], note: ['model answer was not a JSON array', unread].filter(Boolean).join(', ') };
+  for (const it of items) {
+    if (!it || !known.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
+    const f = { class: String(it.class || 'unspecified').slice(0, 60), severity: String(it.severity || 'medium'), path: it.path, line: Number(it.line) || 0, claim: String(it.claim || '').slice(0, 400), source: `model:${run.model}`, reproduction: { kind: 'evidence', path: it.path, line: Number(it.line) || 0, evidence: it.evidence.slice(0, 300) } };
+    if (it.probe && target.url) f.reproduction.probe = { method: 'GET', path: String(it.probe.path || '/') };
+    out.push(f);
+  }
+  return { findings: out, note: unread };
+}
+
+async function liveFindings(run, target) {
+  const out = [];
+  for (const p of target.api || []) {
+    const r = await probe(run, target, { method: 'GET', path: p });
+    if (r.dryRun) continue;
+    if (r.status >= 200 && r.status < 300) {
+      out.push({ class: 'live-api-open', severity: 'high', path: p, line: 0, claim: `GET ${p} answered ${r.status} with no credentials`, source: 'live', reproduction: { kind: 'http', method: 'GET', path: p, expect: '2xx' } });
+    }
+  }
+  return { findings: out, note: run.dryRun && (target.api || []).length ? `dry run: ${(target.api || []).length} probes not sent` : null };
+}
+
+function saveFinding(f) {
+  const file = path.join(home(), 'findings', `${f.id}.json`);
+  const prior = readJson(file, null);
+  if (prior && prior.status !== 'rejected') return { finding: prior, isNew: false };
+  // A finding is written to disk too, so it gets the same scan as a payload.
+  const clean = JSON.parse(scanOutbound(JSON.stringify(f)).text);
+  writeJson(file, clean);
+  return { finding: clean, isNew: true };
+}
+
+function summaryOf(run, extra) {
+  return { run: run.id, dryRun: run.dryRun, ...extra, spentUsd: round(run.spentUsd), tokens: run.tokens, sends: run.sends, population: populationOut(run.population), limits: { budgetUsd: run.budgetUsd, weeklyCeilingUsd: run.weeklyCeilingUsd } };
+}
+
+async function red(targetName, opts) {
+  const target = requireTarget(targetName);
+  const run = opts.run || newRun(opts);
+  const layers = [];
+  const modelAsked = target.kind === 'repo' && !opts.noModel;
+  if (target.kind === 'repo') {
+    // One walk per red: the static layer and the model layer read the same population.
+    const walked = walkTarget(target.path, run.population);
+    layers.push(['static', () => staticFindings(target, walked)]);
+    if (!opts.noIntel && !opts.noDeps) layers.push(['intel', () => intelFindings(run, target)]);
+    if (modelAsked) layers.push(['model', () => modelFindings(run, target, walked)]);
+  }
+  if (target.url) layers.push(['live', () => liveFindings(run, target)]);
+  const notes = [];
+  const opened = [];
+  let stopped = null;
+  let indeterminate = false;
+  const sentBefore = run.population.sent;
+  for (const [name, fn] of layers) {
+    try {
+      const r = await fn();
+      if (r.note) notes.push(`${name}: ${r.note}`);
+      for (const f of r.findings) {
+        const withId = { id: findingId(target.name, f.class, f.path, f.reproduction.evidence || f.reproduction.rule || f.reproduction.package || f.line), target: target.name, status: 'open', openedAt: new Date().toISOString(), ...f };
+        if (run.dryRun) { opened.push(withId); continue; }
+        const { finding, isNew } = saveFinding(withId);
+        if (isNew) {
+          opened.push(finding);
+          appendLedger({ kind: 'opened', id: finding.id, target: target.name, source: finding.source, model: finding.source.startsWith('model:') ? finding.source.slice(6) : finding.source });
+        }
+      }
+    } catch (e) {
+      if (e instanceof Refused || e instanceof BudgetStop) { stopped = e; break; }
+      notes.push(`${name}: ${e.message}`);
+      indeterminate = true;
+    }
+  }
+  const sentNow = run.population.sent - sentBefore;
+  if (!stopped && modelAsked && sentNow === 0) {
+    stopped = new Refused(`refused: 0 files ${run.dryRun ? 'would be sent' : 'were sent'} to the model for ${target.name}: check its include list and the exclusions in the population`);
+  }
+  const summary = summaryOf(run, { target: target.name, opened: opened.map((f) => ({ id: f.id, class: f.class, severity: f.severity, path: f.path, source: f.source })), notes, indeterminate, stopped: stopped ? stopped.message : null });
+  if (!run.dryRun) appendLedger({ kind: 'run', role: 'red', run: run.id, target: target.name, model: run.model, opened: opened.length, stopped: !!stopped, indeterminate });
+  if (stopped) { const e = stopped; e.summary = summary; throw e; }
+  return summary;
+}
+
+// ------------------------------------------------------------ blue
+
+/** Ids of a target's findings that are still open: red saved them, blue has not decided. */
+function pendingFindings(targetName) {
+  const dir = path.join(home(), 'findings');
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => /^[0-9a-f]{12}\.json$/.test(n)); } catch { return []; }
+  return names.map((n) => readJson(path.join(dir, n), null)).filter((f) => f && f.target === targetName && f.status === 'open').map((f) => f.id);
+}
+
+function loadFinding(id) {
+  if (!/^[0-9a-f]{12}$/.test(id)) throw new Refused(`refused: "${id}" is not a finding id`);
+  const f = readJson(path.join(home(), 'findings', `${id}.json`), null);
+  if (!f) throw new Refused(`refused: no finding ${id}`);
+  return f;
+}
+
+/** What blue is allowed to know: the finding and its reproduction. Not red's model, not its reasoning. */
+function blueView(f) {
+  return { id: f.id, target: f.target, class: f.class, severity: f.severity, path: f.path, line: f.line, claim: f.claim, reproduction: f.reproduction };
+}
+
+const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
+
+/** A cited path blue may read: inside the walk's rules, never a never-send type or a denied folder. */
+const readablePath = (p) => {
+  const parts = String(p).split('/');
+  return !parts.some((x) => isDenyDir(x)) && !isNeverSend(parts[parts.length - 1]);
+};
+
+/** Runs a reproduction against the target. Returns { reproduced, detail }. */
+async function reproduce(run, target, rep, root) {
+  if (rep.kind === 'gate-rule') {
+    const g = gateScan(root, walkTarget(root, emptyPopulation()));
+    if (g.error) return { reproduced: null, detail: g.error };
+    const hit = g.findings.some((f) => f.rule === rep.rule && f.path === rep.path);
+    return { reproduced: hit, detail: hit ? `${rep.rule} fires on ${rep.path}` : `${rep.rule} is silent on ${rep.path}` };
+  }
+  if (rep.kind === 'evidence') {
+    if (!readablePath(rep.path)) return { reproduced: false, detail: 'refused to read a never-send file' };
+    const body = readInside(root, rep.path);
+    if (body === null) return { reproduced: false, detail: `${rep.path} does not exist inside the target` };
+    const lines = body.split('\n');
+    const want = norm(rep.evidence);
+    const lo = Math.max(0, (rep.line || 1) - 4);
+    const hi = rep.line ? Math.min(lines.length, rep.line + 3) : lines.length;
+    const found = lines.slice(lo, hi).some((l) => norm(l).includes(want));
+    if (!found) return { reproduced: false, detail: 'the cited text is not at the cited line' };
+    if (rep.probe && target.url) {
+      const r = await probe(run, target, rep.probe);
+      if (r.dryRun) return { reproduced: null, detail: 'dry run: probe not sent' };
+      const open = r.status >= 200 && r.status < 300;
+      return { reproduced: open, detail: `cited text present, GET ${rep.probe.path} answered ${r.status}` };
+    }
+    return { reproduced: true, detail: 'cited text present at the cited line' };
+  }
+  if (rep.kind === 'http') {
+    const r = await probe(run, target, { method: rep.method || 'GET', path: rep.path });
+    if (r.dryRun) return { reproduced: null, detail: 'dry run: probe not sent' };
+    const open = r.status >= 200 && r.status < 300;
+    return { reproduced: open, detail: `GET ${rep.path} answered ${r.status}` };
+  }
+  if (rep.kind === 'npm-audit') {
+    // An older finding from npm audit: judged through OSV now, no npm.
+    const installed = lockPackages(root).filter((p) => p.name === rep.package);
+    if (!installed.length) return { reproduced: false, detail: `${rep.package} is no longer installed` };
+    const hits = await osvHits(run, installed);
+    if (hits === null) return { reproduced: null, detail: 'dry run: OSV not asked' };
+    const kev = await kevSet(run);
+    for (const h of hits) {
+      const v = await osvVuln(run, h.id);
+      if (v && SEV_RANK[intelSeverity(v, kev, {}, h.pkg.dev)] >= SEV_RANK.high) return { reproduced: true, detail: `OSV lists ${h.id} for ${h.pkg.name}@${h.pkg.version}` };
+    }
+    return { reproduced: false, detail: `OSV lists no high or worse advisory for ${rep.package}` };
+  }
+  if (rep.kind === 'osv') {
+    const installed = lockPackages(root).some((p) => p.name === rep.package && p.version === rep.version);
+    if (!installed) return { reproduced: false, detail: `${rep.package}@${rep.version} is no longer installed` };
+    const hits = await osvHits(run, [{ name: rep.package, version: rep.version }]);
+    if (hits === null) return { reproduced: null, detail: 'dry run: OSV not asked' };
+    const hit = hits.some((h) => h.id === rep.vuln);
+    return { reproduced: hit, detail: hit ? `OSV still lists ${rep.vuln} for ${rep.package}@${rep.version}` : `OSV no longer lists ${rep.vuln}` };
+  }
+  return { reproduced: null, detail: `unknown reproduction kind ${rep.kind}` };
+}
+
+/**
+ * The cited lines, numbered, and the whole raw file, which send() scans before
+ * numbering: a key cut at the excerpt's edge is still caught in the file.
+ */
+function excerpt(root, p, line, around) {
+  if (!readablePath(p)) return { numbered: '', raw: '' };
+  const body = readInside(root, p);
+  if (body === null) return { numbered: '', raw: '' };
+  const lines = body.split('\n');
+  const lo = Math.max(0, (line || 1) - 1 - around);
+  const slice = lines.slice(lo, Math.min(lines.length, (line || 1) + around));
+  return { numbered: slice.map((l, i) => `${lo + i + 1}: ${l}`).join('\n'), raw: body };
+}
+
+const BLUE_SYSTEM = `You are the blue team in an authorized security test of software the operator owns. You receive one finding from another team and the code it cites. Decide whether an outsider can really exploit it, and reject it if the code already prevents it, the route is public by design, or the claim needs access the attacker does not have.
+Answer with ONLY a JSON object: {"verdict": "confirm"|"reject", "reason": one sentence}.`;
+
+async function blue(id, opts) {
+  const f = loadFinding(id);
+  const target = requireTarget(f.target);
+  const run = opts.run || newRun(opts);
+  const view = blueView(f);
+  const result = { run: run.id, id: f.id, target: f.target, dryRun: run.dryRun };
+  let stopped = null;
+  try {
+    const rep = await reproduce(run, target, view.reproduction, target.path || '.');
+    result.reproduction = rep;
+    if (rep.reproduced === false) {
+      result.verdict = 'reject';
+      result.reason = `did not reproduce: ${rep.detail}`;
+    } else if (rep.reproduced === null) {
+      result.verdict = 'undecided';
+      result.reason = rep.detail;
+    } else {
+      const code = target.kind === 'repo' && f.line ? excerpt(target.path, f.path, f.line, 40) : { numbered: '', raw: '' };
+      const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(view, null, 2)}\n\nReproduction result: ${rep.detail}\n\n${code.numbered ? `=== ${f.path}\n${code.numbered}` : ''}`, [code.raw], { files: code.numbered ? 1 : 0, target: f.target });
+      if (text === null) {
+        result.verdict = 'undecided';
+        result.reason = 'dry run: blue payload not sent';
+      } else {
+        const j = parseJsonAnswer(text);
+        result.verdict = j && (j.verdict === 'confirm' || j.verdict === 'reject') ? j.verdict : 'undecided';
+        result.reason = j && j.reason ? String(j.reason).slice(0, 400) : 'blue answer was not readable';
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof Refused || e instanceof BudgetStop)) throw e;
+    stopped = e;
+  }
+  const now = new Date().toISOString();
+  if (!run.dryRun && stopped instanceof OutboundBlocked) {
+    // A finding whose payload holds a secret is not sent again until a person looks.
+    writeJson(path.join(home(), 'findings', `${f.id}.json`), { ...f, status: 'blocked', blockedAt: now, blockedReason: stopped.message.slice(0, 200) });
+    appendLedger({ kind: 'blocked', id: f.id, target: f.target, model: run.model });
+  }
+  if (!run.dryRun && !stopped) {
+    const next = { ...f, blueAt: now, blueModel: run.model };
+    if (result.verdict === 'confirm') { next.status = 'confirmed'; appendLedger({ kind: 'confirmed', id: f.id, target: f.target, model: run.model }); }
+    if (result.verdict === 'reject') { next.status = 'rejected'; next.rejectedReason = result.reason; appendLedger({ kind: 'rejected', id: f.id, target: f.target, model: run.model, redModel: f.source }); }
+    writeJson(path.join(home(), 'findings', `${f.id}.json`), next);
+    appendLedger({ kind: 'run', role: 'blue', run: run.id, target: f.target, model: run.model });
+  }
+  Object.assign(result, summaryOf(run, {}));
+  if (stopped) { stopped.summary = result; throw stopped; }
+  return result;
+}
+
+// ------------------------------------------------------------ score
+
+/** Spend is the sum of max(reserve, charge) per call, so a killed call counts and nothing counts twice. */
+function score() {
+  const ev = readLedger();
+  const opened = new Map();
+  for (const e of ev) if (e.kind === 'opened') opened.set(e.id, e);
+  const rows = new Map();
+  const row = (key) => { if (!rows.has(key)) rows.set(key, { key, opened: 0, confirmed: 0, rejected: 0, spentUsd: 0 }); return rows.get(key); };
+  const calls = new Map();
+  for (const e of ev) {
+    if (e.kind === 'reserve' || e.kind === 'charge') {
+      if (!e.call) continue;
+      const c = calls.get(e.call) || { usd: 0, target: e.target, model: e.model };
+      c.usd = Math.max(c.usd, finiteAtLeastZero(e.usd) ? e.usd : 0);
+      calls.set(e.call, c);
+      continue;
+    }
+    const o = opened.get(e.id);
+    const t = row(`target:${e.target}`);
+    const m = row(`red:${(o && o.model) || e.model || '?'}`);
+    if (e.kind === 'opened') { t.opened += 1; m.opened += 1; }
+    if (e.kind === 'confirmed') { t.confirmed += 1; m.confirmed += 1; }
+    if (e.kind === 'rejected') { t.rejected += 1; m.rejected += 1; }
+  }
+  let spent = 0;
+  for (const c of calls.values()) {
+    spent += c.usd;
+    if (c.target) row(`target:${c.target}`).spentUsd += c.usd;
+    row(`run-model:${c.model}`).spentUsd += c.usd;
+  }
+  const out = [...rows.values()].filter((r) => r.opened || r.spentUsd).map((r) => {
+    const judged = r.confirmed + r.rejected;
+    return { key: r.key, opened: r.opened, confirmed: r.confirmed, rejected: r.rejected, open: Math.max(0, r.opened - r.rejected), fpRate: judged ? round(r.rejected / judged) : null, spentUsd: round(r.spentUsd) };
+  });
+  return { population: { events: ev.length, findings: opened.size, calls: calls.size }, spentUsd: round(spent), rows: out };
+}
+
+function table(rows, cols) {
+  const w = cols.map((c) => Math.max(c.length, ...rows.map((r) => String(r[c] === null || r[c] === undefined ? '-' : r[c]).length)));
+  const line = (vals) => vals.map((v, i) => String(v).padEnd(w[i])).join('  ');
+  return [line(cols), line(w.map((n) => '-'.repeat(n))), ...rows.map((r) => line(cols.map((c) => (r[c] === null || r[c] === undefined ? '-' : r[c]))))].join('\n');
+}
+
+// ------------------------------------------------------------ add
+
+async function verifySite(host, token, kind) {
+  if (kind === 'dns') {
+    try {
+      const recs = await dns.promises.resolveTxt(host);
+      return recs.some((r) => r.join('') === `red-blue-verify=${token}`);
+    } catch { return false; }
+  }
+  if (kind === 'well-known') {
+    try {
+      // Loopback is the operator's own machine, so it may answer over plain http, as probe() allows.
+      const scheme = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) ? 'http' : 'https';
+      const res = await fetch(`${scheme}://${host}/.well-known/red-blue-verify.txt`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      return res.ok && (await res.text()).trim() === token;
+    } catch { return false; }
+  }
+  return false;
+}
+
+async function addTarget(name, o) {
+  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(name || '')) throw new Refused('refused: a target name is lowercase letters, digits and dashes');
+  const t = loadTargets();
+  const at = new Date().toISOString();
+  const entry = { name, kind: o.repo ? 'repo' : 'site', addedAt: at };
+  if (o.repo) {
+    entry.path = path.resolve(o.repo);
+    const { url: remote, gitFile } = originOf(entry.path);
+    if (gitFile && o.proof !== 'attested') throw new Refused('refused: the repo\'s .git is a file (a worktree or submodule), so its origin cannot be read here. Pass --proof attested if you own it');
+    if (!remote && o.proof !== 'attested') throw new Refused('refused: the repo has no origin remote. Pass --proof attested if you own it');
+    if (remote && /bitbucket\.org/i.test(remote)) throw new Refused('refused: a bitbucket remote marks client work');
+    const owner = remote && (/github\.com[:/]([^/]+)\//i.exec(remote) || [])[1];
+    if (remote && !(t.owners || []).map((x) => x.toLowerCase()).includes(String(owner).toLowerCase())) throw new Refused('refused: the origin owner is not in targets.json "owners"');
+    entry.proof = { kind: remote ? 'git-remote' : 'attested', at };
+  }
+  if (o.url) {
+    entry.url = o.url;
+    const host = new URL(o.url).host;
+    entry.hosts = [host];
+    const prior = t.targets.find((x) => x.name === name);
+    const token = (prior && prior.verifyToken) || crypto.randomBytes(12).toString('hex');
+    entry.verifyToken = token;
+    // Attestation vouches for a repo only. A host gets live GETs, so a
+    // mistyped URL must fail a check the owner alone can pass.
+    const kind = o.proof === 'well-known' ? 'well-known' : 'dns';
+    entry.hostProof = (await verifySite(host, token, kind)) ? { kind, at } : null;
+  }
+  if (o.api) entry.api = o.api.split(',').map((s) => s.trim()).filter(Boolean);
+  if (o.include) entry.include = o.include.split(',').map((s) => s.trim()).filter(Boolean);
+  if (o.surface) entry.surface = o.surface;
+  t.targets = t.targets.filter((x) => x.name !== name).concat(entry);
+  writeJson(path.join(home(), 'targets.json'), t);
+  return entry;
+}
+
+// ------------------------------------------------------------ scan
+
+async function scan(opts) {
+  const all = loadTargets().targets.filter((t) => !t.paused);
+  const run = newRun(opts);
+  const rows = [];
+  let stopped = null;
+  for (const t of all) {
+    const row = { target: t.name, opened: 0, confirmed: 0, rejected: 0, blocked: 0, notes: '' };
+    rows.push(row);
+    try {
+      const r = await red(t.name, { ...opts, run });
+      row.opened = r.opened.length;
+      row.notes = r.notes.join(', ').slice(0, 80);
+      if (r.indeterminate) row.indeterminate = true;
+      // Blue judges what red opened now and what an earlier run opened but never judged.
+      const ids = run.dryRun ? [] : [...new Set([...r.opened.map((f) => f.id), ...pendingFindings(t.name)])];
+      for (const id of ids) {
+        try {
+          const b = await blue(id, { ...opts, run });
+          if (b.verdict === 'confirm') row.confirmed += 1;
+          if (b.verdict === 'reject') row.rejected += 1;
+        } catch (e) {
+          // A refused blue (a secret in its payload) marks that finding and the scan goes on.
+          if (e instanceof Refused) { row.blocked += 1; continue; }
+          throw e;
+        }
+      }
+    } catch (e) {
+      if (e instanceof BudgetStop) { stopped = e; row.notes = 'budget cap reached'; break; }
+      if (e instanceof Refused) { row.refused = true; row.notes = e.message.slice(0, 80); continue; }
+      throw e;
+    }
+  }
+  return summaryOf(run, { budgetUsd: run.budgetUsd, rows, stopped: stopped ? stopped.message : null });
+}
+
+// ------------------------------------------------------------ cli
+
+function parseArgs(argv) {
+  const o = { _: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--json') o.json = true;
+    else if (a === '--no-model') o.noModel = true;
+    else if (a === '--no-deps') o.noDeps = true;
+    else if (a === '--no-intel') o.noIntel = true;
+    else if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--budget-usd') o.budgetUsd = Number(argv[++i]);
+    else if (['--repo', '--url', '--api', '--include', '--proof', '--provider', '--surface'].includes(a)) o[a.slice(2)] = argv[++i];
+    else o._.push(a);
+  }
+  return o;
+}
+
+function print(o, value, text) {
+  process.stdout.write(o.json ? `${JSON.stringify(value, null, 2)}\n` : `${text}\n`);
+}
+
+const LOCKED_VERBS = new Set(['red', 'blue', 'scan']);
+
+async function main(argv) {
+  const o = parseArgs(argv);
+  const [verb, arg] = o._;
+  if (o.help || !verb) { process.stdout.write(`${HELP}\n`); return verb || o.help ? EXIT.ok : EXIT.usage; }
+  if (o.budgetUsd !== undefined && !(o.budgetUsd >= 0)) { process.stderr.write('--budget-usd takes a number\n'); return EXIT.usage; }
+  if (verb === 'red' && !arg) { process.stderr.write('red needs a target name\n'); return EXIT.usage; }
+  if (verb === 'blue' && !arg) { process.stderr.write('blue needs a finding id\n'); return EXIT.usage; }
+  let lock = null;
+  try {
+    if (LOCKED_VERBS.has(verb)) lock = takeLock();
+    if (verb === 'targets') {
+      const t = loadTargets();
+      print(o, t, t.targets.length ? table(t.targets.map((x) => ({ name: x.name, kind: x.kind, proof: [x.proof && x.proof.kind, x.url && (x.hostProof ? x.hostProof.kind : 'host PENDING')].filter(Boolean).join('+'), api: (x.api || []).length, include: (x.include || []).join(',') || 'default' })), ['name', 'kind', 'proof', 'api', 'include']) : 'no targets: add one with `add <name> --repo <path>`');
+      return EXIT.ok;
+    }
+    if (verb === 'add') {
+      const e = await addTarget(arg, o);
+      const pending = !e.url || e.hostProof ? '' : `\nPENDING: publish TXT "red-blue-verify=${e.verifyToken}" on ${e.hosts[0]} (or the same token at /.well-known/red-blue-verify.txt), then run add again. Until then every run refuses it.`;
+      print(o, e, `added ${e.name} (${e.kind}), proof: ${[e.proof && `repo ${e.proof.kind}`, e.url && `host ${e.hostProof ? e.hostProof.kind : 'pending'}`].filter(Boolean).join(', ')}${pending}`);
+      return EXIT.ok;
+    }
+    if (verb === 'red') {
+      const r = await red(arg, o);
+      print(o, r, `${r.dryRun ? '[dry run] ' : ''}red ${r.target}: ${r.opened.length} new finding(s), $${r.spentUsd} spent\n${populationLine(r.population)}\n${r.opened.length ? table(r.opened, ['id', 'class', 'severity', 'path', 'source']) : ''}${r.notes.length ? `\nnotes: ${r.notes.join('; ')}` : ''}`);
+      return r.indeterminate ? EXIT.usage : EXIT.ok;
+    }
+    if (verb === 'blue') {
+      const r = await blue(arg, o);
+      print(o, r, `${r.dryRun ? '[dry run] ' : ''}blue ${r.id}: ${r.verdict} (${r.reason})\n${populationLine(r.population)}`);
+      return EXIT.ok;
+    }
+    if (verb === 'score') {
+      const s = score();
+      print(o, s, `POPULATION: ${s.population.events} ledger events, ${s.population.findings} findings, ${s.population.calls} calls, $${s.spentUsd} spent\n${s.rows.length ? table(s.rows, ['key', 'opened', 'confirmed', 'rejected', 'open', 'fpRate', 'spentUsd']) : 'no findings yet'}`);
+      return EXIT.ok;
+    }
+    if (verb === 'intel') {
+      const r = await intelLeads(o);
+      print(o, r, r.dryRun ? `[dry run] intel: ${r.queries} Hacker News queries not sent` : `intel: ${r.stories} fresh exploit stories, ${r.leads.length} name our stack or a package we ship\n${r.leads.length ? table(r.leads.slice(0, 15).map((l) => ({ points: l.points, match: l.match.join(','), title: l.title.slice(0, 90) })), ['points', 'match', 'title']) : ''}`);
+      return EXIT.ok;
+    }
+    if (verb === 'scan') {
+      const s = await scan(o);
+      print(o, s, `${s.dryRun ? '[dry run] ' : ''}scan ${s.run}: ${s.rows.length} target(s), $${s.spentUsd} of $${s.budgetUsd}\n${populationLine(s.population)}\n${table(s.rows, ['target', 'opened', 'confirmed', 'rejected', 'blocked', 'notes'])}${s.stopped ? `\n${s.stopped}` : ''}`);
+      if (s.stopped) return EXIT.budget;
+      if (s.rows.some((x) => x.refused)) return EXIT.refused;
+      return s.rows.some((x) => x.indeterminate) ? EXIT.usage : EXIT.ok;
+    }
+    process.stderr.write(`unknown verb "${verb}"\n${HELP}\n`);
+    return EXIT.usage;
+  } catch (e) {
+    if (e instanceof Refused || e instanceof BudgetStop) {
+      if (e.summary && o.json) process.stdout.write(`${JSON.stringify(e.summary, null, 2)}\n`);
+      else if (e.summary && e.summary.population) process.stdout.write(`${populationLine(e.summary.population)}\n`);
+      process.stderr.write(`${e.message}\n`);
+      return e.code;
+    }
+    process.stderr.write(`red-blue-sweep: ${e.message}\n`);
+    return EXIT.usage;
+  } finally {
+    if (lock) releaseLock(lock);
+  }
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+}
+
+module.exports = { scanOutbound, parseJsonAnswer, probe, main, EXIT, lockPackages };
