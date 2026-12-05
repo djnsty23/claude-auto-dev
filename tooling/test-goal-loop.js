@@ -384,6 +384,46 @@ try {
     r = run2(['stalled'], at(-30));
     check('no-conditions-named', /sierra \| unmet \| no conditions yet/.test(r.out) && /sierra \| next \| add conditions/.test(r.out), r.out);
 
+    // 13. Fifth review: paths fixed at add time, lines printed before marks, a time budget.
+    const G5 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals5') };
+    const run5 = (args, now = NOW) => run(args, now, G5);
+    const goal5 = (id) => JSON.parse(fs.readFileSync(path.join(G5.AUTODEV_GOALS_DIR, id + '.json'), 'utf8'));
+    const WORK = path.join(TMP, 'work-dir');
+    fs.mkdirSync(WORK, { recursive: true });
+    fs.writeFileSync(path.join(WORK, 'marker.txt'), 'present');
+    const env5 = { ...process.env, ...G5, CLAUDE_SESSION_STORE: STORE, AUTODEV_MISSIONS_DIR: MISSIONS, GOAL_LOOP_GH: GH, GOAL_LOOP_NOW: NOW };
+    const inWork = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: WORK, env: env5, encoding: 'utf8', windowsHide: true });
+    inWork(['add', 'xray', '--title', 'Fixture goal xray']);
+    inWork(['condition', 'xray', 'add', '--spec', JSON.stringify({ kind: 'file', path: 'marker.txt' })]);
+    inWork(['condition', 'xray', 'add', '--spec', JSON.stringify({ kind: 'command', argv: ['node', '-e', "process.exit(require('fs').existsSync('marker.txt') ? 0 : 3)"], quality: true })]);
+    r = run5(['check', 'xray']);
+    check('relative-paths-fixed-at-add', r.code === 0 && goal5('xray').done_when.every((c) => c.last.result === 'met') && path.isAbsolute(goal5('xray').done_when[0].path), r.out);
+    r = run5(['condition', 'xray', 'add', '--spec', JSON.stringify({ kind: 'command', argv: ['node', '-e', ''], timeout_s: 100000 })]);
+    check('timeout-capped', r.code === 1 && /timeout_s must be/.test(r.err), r.err);
+
+    // A tick cut short has already printed what it saved for the goals it finished.
+    const G6 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals6') };
+    const run6 = (args, now = NOW) => run(args, now, G6);
+    run6(['add', 'aa-first', '--title', 'Fixture goal aa']);
+    run6(['condition', 'aa-first', 'add', '--spec', JSON.stringify({ kind: 'command', argv: ['no-such-binary-for-goal-loop'], quality: true })]);
+    run6(['add', 'zz-slow', '--title', 'Fixture goal zz']);
+    run6(['condition', 'zz-slow', 'add', '--spec', JSON.stringify({ kind: 'command', argv: ['node', '-e', 'setTimeout(() => {}, 30000)'], timeout_s: 60, quality: true })]);
+    run6(['enable']);
+    const cut = spawnSync(process.execPath, [SCRIPT, 'tick'], { env: { ...env5, ...G6 }, encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    check('tick-prints-before-cut', /aa-first \| error \| c1/.test(cut.stdout || ''), JSON.stringify(cut.stdout));
+
+    // A time budget: goals past it wait for the next tick, which checks them first.
+    const G7 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals7') };
+    const run7 = (args, now = NOW) => run(args, now, G7);
+    const goal7 = (id) => JSON.parse(fs.readFileSync(path.join(G7.AUTODEV_GOALS_DIR, id + '.json'), 'utf8'));
+    for (const id of ['bb-one', 'bb-two']) { run7(['add', id, '--title', 'Fixture goal ' + id]); run7(['condition', id, 'add', '--spec', JSON.stringify(UNMET_CMD)]); }
+    run7(['enable']);
+    r = run7(['tick', '--budget-s', '0']);
+    const firstPass = ['bb-one', 'bb-two'].filter((id) => goal7(id).last_check_at).length;
+    check('tick-budget-defers', firstPass === 1 && /1 open goal\(s\) not checked within 0s/.test(r.out), r.out);
+    run7(['tick', '--budget-s', '0'], at(-2));
+    check('tick-budget-carries-over', ['bb-one', 'bb-two'].every((id) => goal7(id).last_check_at), ['bb-one', 'bb-two'].map((id) => goal7(id).last_check_at).join());
+
     // Population floor: the status listing saw every goal this suite made.
     r = run(['status', '--json']);
     const ids = JSON.parse(r.out).map((x) => x.id).sort().join(',');

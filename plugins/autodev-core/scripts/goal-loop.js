@@ -41,6 +41,8 @@ const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TICK_GOAL_CAP = 2;
 const DEFAULT_STALE_HOURS = 24;
 const CMD_TIMEOUT_S = 60;
+const MAX_CMD_TIMEOUT_S = 120;
+const TICK_BUDGET_S = 240;
 
 class Usage extends Error {}
 
@@ -109,10 +111,13 @@ function saveLoopConfig(c) {
  * Write back a goal a long check worked on, unless someone changed its file meanwhile
  * (a drop, a manual close, a new condition). Their write wins, and the next pass re-checks.
  */
-function saveIfUnchanged(g) {
+function unchangedOnDisk(g) {
     let cur;
     try { cur = load(g.id); } catch { return false; }
-    if ((Number(cur.rev) || 0) !== (Number(g.rev) || 0)) return false;
+    return (Number(cur.rev) || 0) === (Number(g.rev) || 0);
+}
+function saveIfUnchanged(g) {
+    if (!unchangedOnDisk(g)) return false;
     save(g);
     return true;
 }
@@ -126,7 +131,7 @@ function runArgv(argv, opts = {}) {
     else if (/\.(c?js|mjs)$/i.test(bin)) { args = [bin, ...args]; bin = process.execPath; }
     return spawnSync(bin, args, {
         cwd: opts.cwd ? expand(opts.cwd) : undefined, encoding: 'utf8', windowsHide: true, shell: false,
-        timeout: (opts.timeoutS || CMD_TIMEOUT_S) * 1000, maxBuffer: 8 * 1024 * 1024,
+        timeout: Math.min(opts.timeoutS || CMD_TIMEOUT_S, MAX_CMD_TIMEOUT_S) * 1000, maxBuffer: 8 * 1024 * 1024,
     });
 }
 
@@ -256,6 +261,11 @@ function validateCondition(c) {
     if ((c.kind === 'manual' || c.kind === 'judge') && typeof c.text !== 'string') throw new Usage(`a ${c.kind} condition needs text`);
     if (c.kind === 'judge' && typeof c.source !== 'string') throw new Usage('a judge condition needs source: the file the judge reads');
     if (c.quality !== undefined && typeof c.quality !== 'boolean') throw new Usage('quality must be true or false');
+    if (c.timeout_s !== undefined && !(Number.isInteger(c.timeout_s) && c.timeout_s > 0 && c.timeout_s <= MAX_CMD_TIMEOUT_S)) throw new Usage(`timeout_s must be a whole number of seconds from 1 to ${MAX_CMD_TIMEOUT_S}`);
+    if (c.kind === 'pr' && c.state !== undefined) c.state = String(c.state).toUpperCase();
+    // Paths are fixed where the condition is added: the hourly tick runs from another directory.
+    for (const k of ['path', 'source', 'cwd']) if (typeof c[k] === 'string') c[k] = path.resolve(expand(c[k]));
+    if (c.kind === 'command' && !c.cwd) c.cwd = process.cwd();
     for (const k of ['closed_by_owner', 'verdict', 'last']) delete c[k];
     return c;
 }
@@ -423,7 +433,8 @@ const HELP = `goal-loop.js: named goals with completion conditions, checked unti
   done <id>             re-runs every condition; refuses unless all are met
   drop <id> --by-owner --note "<reason>"
   brief <id>            the completion contract block for a worker brief
-  tick [--every-minutes 60]   the scheduled step: check, then stalled, deduped; silent unless enabled
+  tick [--every-minutes 60] [--budget-s 240]
+                              the scheduled step: check, then stalled, deduped; silent unless enabled
   enable | disable      switch the scheduled tick on or off
 
 Condition examples (JSON):
@@ -506,7 +517,7 @@ function cmdAssign(args) {
     const pr = takeFlag(args, 'pr');
     const mission = takeFlag(args, 'mission-cwd');
     if (pr && !parsePr(pr)) throw new Usage('--pr wants owner/repo#N');
-    g.working_on = { ...(g.working_on || {}), ...(session ? { session } : {}), ...(pr ? { pr } : {}), ...(mission ? { mission_cwd: mission } : {}) };
+    g.working_on = { ...(g.working_on || {}), ...(session ? { session } : {}), ...(pr ? { pr } : {}), ...(mission ? { mission_cwd: path.resolve(expand(mission)) } : {}) };
     // A new owner restarts the stale clock. Clearing a dead owner does not.
     if (session || pr || mission) g.last_progress_at = iso();
     logEvent(g, 'assigned', { working_on: g.working_on });
@@ -645,18 +656,28 @@ function cmdDrop(args) {
 
 function cmdTick(args) {
     const every = Number(takeFlag(args, 'every-minutes') || 60);
+    const b = Number(takeFlag(args, 'budget-s'));
+    const budgetS = Number.isFinite(b) && b >= 0 ? b : TICK_BUDGET_S;
+    const started = Date.now();
     const cfg = loopConfig();
     if (!cfg.enabled) return 0;
     const ms = nowMs();
-    if (cfg.last_tick_at && (ms - Date.parse(cfg.last_tick_at)) / 60000 < every) return 0;
+    if (cfg.last_tick_at && (ms - Date.parse(cfg.last_tick_at)) / 60000 < every - 5) return 0;
     cfg.last_tick_at = iso(ms);
     saveLoopConfig(cfg);
+    // Each line prints before its mark is saved, so a tick cut short never mutes an alert it did not show.
     const lines = [];
+    const emit = (l) => { lines.push(l); console.log(l); };
     let code = 0;
-    const goals = listGoals();
+    // Least recently checked first, so goals a cut-short tick skipped go first next time.
+    const goals = listGoals().sort((a, b) => String(a.last_check_at || '').localeCompare(String(b.last_check_at || '')));
+    let checked = 0;
+    let skipped = 0;
     for (const g of goals) {
-        if (g.corrupt) { lines.push(`- goal | ${g.id} | error | ${g.corrupt}`); code = 2; continue; }
+        if (g.corrupt) { emit(`- goal | ${g.id} | error | ${g.corrupt}`); code = 2; continue; }
         if (!isOpen(g)) continue;
+        if (checked && (Date.now() - started) / 1000 >= budgetS) { skipped++; continue; }
+        checked++;
         const res = checkGoal(g);
         const closed = closeIfMet(g, res, 'tick');
         const out = [];
@@ -677,10 +698,12 @@ function cmdTick(args) {
             }
         }
         // Someone changed the goal while it was checked: their write wins and nothing is reported.
-        if (!saveIfUnchanged(g)) continue;
+        if (!unchangedOnDisk(g)) continue;
         if (res.unknown.length && out.some((l) => l.includes(' | error | '))) code = 2;
-        lines.push(...out);
+        out.forEach(emit);
+        save(g);
     }
+    if (skipped) emit(`- goal | more | ${skipped} open goal(s) not checked within ${budgetS}s | the next tick checks them first`);
     const { stalled, errors } = stalledGoals(listGoals(), ms);
     for (const e of errors) {
         if (lines.some((l) => l.startsWith(`- goal | ${e.id} | error`))) continue;
@@ -690,12 +713,12 @@ function cmdTick(args) {
         if (g && e.rev !== undefined && (Number(g.rev) || 0) !== e.rev) continue;
         const prev = g && g.last_errors && g.last_errors.owner;
         if (prev && prev.key === e.error && hoursSince(prev.at, ms) < 24) continue;
+        emit(`- goal | ${e.id} | error | ${e.error}`); code = 2;
         if (g) { g.last_errors = { ...(g.last_errors || {}), owner: { key: e.error, at: iso(ms) } }; save(g); }
-        lines.push(`- goal | ${e.id} | error | ${e.error}`); code = 2;
     }
     const { active, signoff } = splitSignoff(stalled);
     if (signoff.length && hoursSince(cfg.last_signoff_at, ms) >= 24) {
-        lines.push(signoffLine(signoff));
+        emit(signoffLine(signoff));
         const c2 = loopConfig();
         c2.last_signoff_at = iso(ms);
         saveLoopConfig(c2);
@@ -707,12 +730,11 @@ function cmdTick(args) {
         let g;
         try { g = load(s.goal.id); } catch { continue; }
         if ((Number(g.rev) || 0) !== (Number(s.goal.rev) || 0)) continue;
-        lines.push(...stalledLines(s));
+        stalledLines(s).forEach(emit);
         g.last_notified_at = iso(ms);
         save(g);
     }
-    if (due.length > TICK_GOAL_CAP) lines.push(`- goal | more | ${due.length - TICK_GOAL_CAP} more stalled | goal-loop.js stalled`);
-    for (const l of lines) console.log(l);
+    if (due.length > TICK_GOAL_CAP) emit(`- goal | more | ${due.length - TICK_GOAL_CAP} more stalled | goal-loop.js stalled`);
     return code;
 }
 
