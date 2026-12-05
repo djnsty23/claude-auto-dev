@@ -907,11 +907,11 @@
     },
     "test-untrusted-fence.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-12-01: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); session-start and memory-session-start only read the profile and run read-only git in TMP; no port, lock or profile write",
+      "reason": "reviewed 2026-12-05: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); session-start and memory-session-start only read the profile and run read-only git in TMP; the memory copy is now read from scripts/untrusted-fence.js as text; no port, lock or profile write",
       "accepted": [
         "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
       ],
-      "sha256": "0bd83fec0b0050c496616a9fb24c19a2d2c808682135005727b03e866429cca1"
+      "sha256": "ff85a8fb14ac512feb92c2e71c3da75af87f82d66d16de774610316ec711d7c8"
     },
     "test-vacuity-exit.js": {
       "isolation": "serial",
