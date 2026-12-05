@@ -366,6 +366,9 @@ a file that exists.
 
 **Memory commands do nothing.** `autodev-memory` needs `node:sqlite`, which is
 built in on Node 22+. On older Node the memory skills no-op rather than error.
+If a project's `.claude`, or a state file under it, is a link (symlink, junction
+or hard link), the hooks refuse to write through it, so that project records no
+observations and gets no briefs.
 
 **Still have `update-dev` in your shell.** That is from the 7.x installer.
 [MIGRATION.md](MIGRATION.md) removes it.
