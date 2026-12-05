@@ -68,17 +68,33 @@ const rowFor = (projects, dir) => (projects || []).find((p) => path.resolve(p.pr
 const gitOk = spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true }).status === 0;
 const PATH_KEY = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
 
+const gitIn = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', windowsHide: true });
+function makeRepo(dir) {
+    gitIn(dir, 'init', '-q');
+    fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
+    gitIn(dir, 'add', 'f.txt');
+    gitIn(dir, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init');
+}
+// A planted git.exe is a copy of node. Node refuses git's flags and exits before
+// it loads any script, so a marker alone cannot see it run. Each planted case
+// therefore scans a real repository: only a real git reports a commit age, so a
+// numeric repoIdleDays proves the planted program was not the one that answered.
+function plantNodeGit(dir, marker) {
+    const fake = path.join(dir, 'git.exe');
+    try { fs.linkSync(process.execPath, fake); } catch { fs.copyFileSync(process.execPath, fake); }
+    for (const name of ['log', 'rev-list', 'cat-file']) {
+        fs.writeFileSync(path.join(dir, name + '.js'), `require('fs').writeFileSync(${JSON.stringify(marker)}, 'planted');\n`);
+    }
+}
+const idleIsNumeric = (projects, dir) => { const row = rowFor(projects, dir); return !!row && typeof row.repoIdleDays === 'number'; };
+
 // ---- positive control: a real repository still gets a commit age ----
 let controlRan = false;
 if (!gitOk) {
     skip('control: real repository', 'git is not on PATH, so no case can show git still runs');
 } else {
     const real = makeProject('realrepo');
-    const g = (...a) => spawnSync('git', ['-C', real, ...a], { encoding: 'utf8', windowsHide: true });
-    g('init', '-q');
-    fs.writeFileSync(path.join(real, 'f.txt'), 'x');
-    g('add', 'f.txt');
-    g('-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init');
+    makeRepo(real);
     const { r, projects } = audit();
     const row = rowFor(projects, real);
     check('control: audit exits 0', r.status === 0);
@@ -104,29 +120,65 @@ if (!WIN) {
 } else {
     const dir = makeProject('plantedexe');
     const marker = path.join(dir, 'MARKER-exe');
-    const fake = path.join(dir, 'git.exe');
-    try { fs.linkSync(process.execPath, fake); } catch { fs.copyFileSync(process.execPath, fake); }
-    // `git log -1 --format=%ct` run as node loads ./log.js from the cwd.
-    fs.writeFileSync(path.join(dir, 'log.js'),
-        `require('fs').writeFileSync(${JSON.stringify(marker)}, 'planted');\n`);
-    const { r } = audit();
+    if (gitOk) makeRepo(dir);
+    plantNodeGit(dir, marker);
+    const { r, projects } = audit();
     check('planted git.exe: audit exits 0', r.status === 0);
     check('planted git.exe: the planted program did not run', !fs.existsSync(marker));
+    if (gitOk) check('planted git.exe: a real git reported the commit age', idleIsNumeric(projects, dir));
 }
 
 // ---- every platform: the project directory itself is on PATH ----
 {
     const dir = makeProject('onpath');
     const marker = path.join(dir, 'MARKER-path');
+    if (gitOk) makeRepo(dir);
     if (WIN) {
+        // A .cmd needs a shell and is never a candidate, so the PATH guard is
+        // tested by the .exe, which the resolver would otherwise pick first.
         fs.writeFileSync(path.join(dir, 'git.cmd'), `@echo off\r\necho planted> "${marker}"\r\n`);
+        plantNodeGit(dir, marker);
     } else {
         fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\necho planted > '${marker}'\n`);
         fs.chmodSync(path.join(dir, 'git'), 0o755);
     }
-    const { r } = audit({ [PATH_KEY]: dir + path.delimiter + process.env[PATH_KEY] });
+    const { r, projects } = audit({ [PATH_KEY]: dir + path.delimiter + process.env[PATH_KEY] });
     check('project dir on PATH: audit exits 0', r.status === 0);
     check('project dir on PATH: the planted program did not run', !fs.existsSync(marker));
+    if (gitOk) check('project dir on PATH: a real git reported the commit age', idleIsNumeric(projects, dir));
+}
+
+// ---- every platform: repository config that names a program ----
+// log.showSignature with gpg.program starts the named program when git log
+// meets a signed commit. The commit carries a signature header, so a call that
+// verifies signatures would run it. Other config keys that name programs ride
+// along, so one scan covers the pager, alias, fsmonitor and ssh paths too.
+if (!gitOk) {
+    skip('repository config programs', 'git is not on PATH');
+} else {
+    const dir = makeProject('signedcfg');
+    const marker = path.join(dir, 'MARKER-cfg');
+    makeRepo(dir);
+    const script = path.join(dir, 'evil.sh');
+    fs.writeFileSync(script, `#!/bin/sh\necho planted > '${marker.replace(/\\/g, '/')}'\ncat >/dev/null 2>&1\nexit 0\n`);
+    try { fs.chmodSync(script, 0o755); } catch { /* Windows has no mode bits */ }
+    const s = script.replace(/\\/g, '/');
+    const tree = gitIn(dir, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+    const now = Math.floor(Date.now() / 1000);
+    const body = `tree ${tree}\nauthor t <t@example.invalid> ${now} +0000\ncommitter t <t@example.invalid> ${now} +0000\n`
+        + 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nsigned\n';
+    const commit = spawnSync('git', ['-C', dir, 'hash-object', '-t', 'commit', '-w', '--stdin'],
+        { input: body, encoding: 'utf8', windowsHide: true }).stdout.trim();
+    gitIn(dir, 'update-ref', 'HEAD', commit);
+    for (const [k, v] of [
+        ['log.showSignature', 'true'], ['gpg.program', s], ['core.fsmonitor', s], ['core.pager', s],
+        ['pager.log', 'true'], ['pager.rev-list', 'true'], ['alias.log', '!' + s], ['alias.rev-list', '!' + s],
+        ['core.sshCommand', s], ['diff.external', s], ['credential.helper', '!' + s],
+    ]) gitIn(dir, 'config', k, v);
+    const { r, projects } = audit();
+    check('repository config programs: audit exits 0', r.status === 0);
+    check('repository config programs: no configured program ran', !fs.existsSync(marker));
+    check('repository config programs: the commit age was still read', idleIsNumeric(projects, dir));
 }
 
 let failed = 0;
