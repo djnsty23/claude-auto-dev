@@ -106,30 +106,72 @@ const BASE_ARGS = [
     '-c', 'status.submoduleSummary=false',
 ];
 
-function spawnOpts(extra, trustRepo) {
+// Config overrides as GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n,
+// numbered after any the caller already set. Each key travels whole in its own
+// variable, where `-c key=value` is split at the first '=' and so cannot name
+// a filter whose name holds one.
+function configEnv(base, pairs) {
+    if (!pairs.length) return {};
+    const start = Number.parseInt(base.GIT_CONFIG_COUNT || '0', 10) || 0;
+    const out = { GIT_CONFIG_COUNT: String(start + pairs.length) };
+    pairs.forEach(([key, value], i) => {
+        out[`GIT_CONFIG_KEY_${start + i}`] = key;
+        out[`GIT_CONFIG_VALUE_${start + i}`] = value;
+    });
+    return out;
+}
+
+function spawnOpts(extra, trustRepo, pairs = []) {
     const env = (extra && extra.env) || process.env;
     return {
         cwd: __dirname, shell: false, windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000,
         ...extra,
-        env: trustRepo ? env : gitEnv(env),
+        env: trustRepo ? env : { ...gitEnv(env), ...configEnv(env, pairs) },
     };
 }
 
-// `-c filter.<name>.<key>=` for every filter driver the repository configures,
-// so no clean, smudge or process command can start. Reading config runs nothing.
+// GIT_CONFIG_COUNT arrived in git 2.31. An older git ignores it, so an
+// override sent that way would silently not apply. Asked once per git.
+function versionTakesConfigEnv(text) {
+    const m = /^git version (\d+)\.(\d+)/.exec(String(text || '').trim());
+    return !!m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 31));
+}
+const configEnvSupport = new Map();
+function takesConfigEnv(git) {
+    if (!configEnvSupport.has(git)) {
+        let ok = false;
+        try {
+            ok = versionTakesConfigEnv(execFileSync(git, ['--version'], spawnOpts({ encoding: 'utf8', timeout: 5000 }, false)));
+        } catch { ok = false; }
+        configEnvSupport.set(git, ok);
+    }
+    return configEnvSupport.get(git);
+}
+
+// [key, ''] and [required key, 'false'] for every filter driver the
+// repository configures, so no clean, smudge or process command can start.
+// Reading config runs nothing. null when the drivers cannot all be turned off:
+// the config could not be read, a name cannot be expressed, or git is too old
+// to take the overrides. The caller then runs nothing.
 function filterOff(git, repoDir) {
     let out = '';
     try {
-        out = execFileSync(git, ['-C', repoDir, ...BASE_ARGS, 'config', '--name-only', '--get-regexp', '^filter\\.'],
+        out = execFileSync(git, ['-C', repoDir, ...BASE_ARGS, 'config', '-z', '--name-only', '--get-regexp', '^filter\\.'],
             spawnOpts({ encoding: 'utf8', timeout: 5000 }, false));
-    } catch { return []; /* status 1: no filter configured */ }
-    const off = [];
-    for (const key of out.split(/\r?\n/)) {
-        const m = /^filter\.(.+)\.(clean|smudge|process)$/i.exec(key.trim());
-        if (m) off.push('-c', `filter.${m[1]}.${m[2]}=`, '-c', `filter.${m[1]}.required=false`);
+    } catch (e) {
+        // Status 1 is "no filter configured". Anything else is unknown.
+        return e && e.status === 1 ? [] : null;
     }
-    return off;
+    const pairs = [];
+    for (const key of out.split('\0')) {
+        const m = /^filter\.([\s\S]+)\.(clean|smudge|process)$/i.exec(key);
+        if (!m) continue;
+        if (/[\r\n]/.test(m[1])) return null;
+        pairs.push([key, ''], [`filter.${m[1]}.required`, 'false']);
+    }
+    if (pairs.length && !takesConfigEnv(git)) return null;
+    return pairs;
 }
 
 // Commands that re-hash working-tree files, and so can reach a filter driver.
@@ -139,6 +181,9 @@ const resolved = new Map();
 // No git qualified. The code is ENOENT, what a spawn of a missing program
 // reports, so a caller that names the spawn error reads the same either way.
 const noGit = () => Object.assign(new Error('no trusted git on PATH'), { code: 'ENOENT' });
+// The repository's filters could not all be turned off, so git was not run.
+// Same code, so every caller stays as silent as it is with no git at all.
+const refused = () => Object.assign(new Error('repository filters cannot be turned off'), { code: 'ENOENT' });
 
 // The trusted git for repoDir, resolved once per process for each set of
 // untrusted folders and slugs. null when PATH holds none.
@@ -156,9 +201,12 @@ function gitFor(repoDir, { git, untrusted, slugs } = {}) {
 // trustRepo is for the fleet's own repositories, which a tool fetches from and
 // writes to on purpose: plain arguments and no network block, so only WHICH git
 // runs is guarded. Never pass it for a folder the session merely opened.
-function argsFor(git, repoDir, args, plain) {
-    if (plain) return ['-C', repoDir, '--no-pager', ...args];
-    return ['-C', repoDir, ...BASE_ARGS, ...(CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir) : []), ...args];
+// The argument list and filter overrides for one call, or null when it must not run.
+function prepare(git, repoDir, args, plain) {
+    if (plain) return { argv: ['-C', repoDir, '--no-pager', ...args], pairs: [] };
+    const pairs = CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir) : [];
+    if (!pairs) return null;
+    return { argv: ['-C', repoDir, ...BASE_ARGS, ...args], pairs };
 }
 
 // Run `git <args>` on repoDir with a trusted git. Throws when there is none or
@@ -169,7 +217,9 @@ function runGit(repoDir, args, opts = {}) {
     const dir = path.resolve(repoDir);
     const git = gitFor(dir, { git: given, untrusted, slugs });
     if (!git) throw noGit();
-    return execFileSync(git, argsFor(git, dir, args, plain || trustRepo), spawnOpts(exec, trustRepo));
+    const prep = prepare(git, dir, args, plain || trustRepo);
+    if (!prep) throw refused();
+    return execFileSync(git, prep.argv, spawnOpts(exec, trustRepo, prep.pairs));
 }
 
 // The same call shaped like spawnSync: { status, stdout, stderr, error }, and
@@ -180,10 +230,12 @@ function spawnGit(repoDir, args, opts = {}) {
         const dir = path.resolve(repoDir);
         const git = gitFor(dir, { git: given, untrusted, slugs });
         if (!git) return { status: null, stdout: '', stderr: '', error: noGit() };
-        return spawnSync(git, argsFor(git, dir, args, plain || trustRepo), spawnOpts({ stdio: ['ignore', 'pipe', 'pipe'], ...exec }, trustRepo));
+        const prep = prepare(git, dir, args, plain || trustRepo);
+        if (!prep) return { status: null, stdout: '', stderr: '', error: refused() };
+        return spawnSync(git, prep.argv, spawnOpts({ stdio: ['ignore', 'pipe', 'pipe'], ...exec }, trustRepo, prep.pairs));
     } catch (error) {
         return { status: null, stdout: '', stderr: '', error };
     }
 }
 
-module.exports = { resolveGit, runGit, spawnGit, gitEnv, insideWorkspace, slugOf, BASE_ARGS };
+module.exports = { resolveGit, runGit, spawnGit, gitEnv, insideWorkspace, slugOf, versionTakesConfigEnv, BASE_ARGS };

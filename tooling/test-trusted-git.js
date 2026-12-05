@@ -163,6 +163,40 @@ if (!gitOk) {
         tgm.gitEnv({}).GIT_NO_LAZY_FETCH === '1' && tgm.gitEnv({}).GIT_ALLOW_PROTOCOL === 'none');
 }
 
+// ---- filters that cannot all be turned off: git is not run at all ----
+// The overrides travel in GIT_CONFIG_COUNT, which git before 2.31 ignores, and
+// they need the filter names, which an unreadable config does not give.
+{
+    const v = tg.versionTakesConfigEnv;
+    check('fail closed: git 2.30 cannot take the overrides', v('git version 2.30.9\n') === false);
+    check('fail closed: git 2.31 and a Windows build string can', v('git version 2.31.0\n') && v('git version 2.54.0.windows.1\n'));
+    check('fail closed: an unrecognised version string cannot', v('') === false && v('hub version 2.99') === false);
+}
+if (!gitOk) {
+    skip('fail closed', 'no git on PATH');
+} else {
+    const { d } = repoAt('badconfig');
+    fs.writeFileSync(path.join(d, 'f.txt'), 'changed\n');
+    fs.appendFileSync(path.join(d, '.git', 'config'), '[filter "unterminated\n');
+    const r = tg.spawnGit(d, ['status', '--short'], { encoding: 'utf8', env: stockEnv() });
+    check('fail closed: an unreadable config runs no status and reports ENOENT',
+        r.status === null && !!r.error && r.error.code === 'ENOENT' && /cannot be turned off/.test(r.error.message),
+        r.error ? r.error.message : `status ${r.status}`);
+    let thrown = null;
+    try { tg.runGit(d, ['status', '--short'], { encoding: 'utf8', env: stockEnv() }); } catch (e) { thrown = e; }
+    check('fail closed: runGit throws the same ENOENT', !!thrown && thrown.code === 'ENOENT' && /cannot be turned off/.test(thrown.message));
+
+    // A caller's own GIT_CONFIG_COUNT entries are kept: ours are numbered after them.
+    const { d: d2, mk, s } = repoAt('callercount');
+    g(d2, 'config', 'filter.ev.clean', s);
+    fs.writeFileSync(path.join(d2, '.gitattributes'), '*.txt filter=ev\n');
+    fs.writeFileSync(path.join(d2, 'f.txt'), 'changed\n');
+    const st = tg.spawnGit(d2, ['status', '--short'], { encoding: 'utf8',
+        env: stockEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.quotePath', GIT_CONFIG_VALUE_0: 'false' }) });
+    check('caller count: status runs with a caller GIT_CONFIG_COUNT set', st.status === 0 && /f\.txt/.test(st.stdout || ''), JSON.stringify(st.stdout));
+    check('caller count: the filter still never ran', !fired(mk));
+}
+
 // ---- a partial clone fetches a missing object through a program it names ----
 // GIT_NO_LAZY_FETCH exists only from git 2.45. GIT_ALLOW_PROTOCOL=none stops
 // the same route on older git, so each variable is checked alone too.
@@ -208,6 +242,13 @@ if (!gitOk) {
         ['filter clean on a stale index', ({ d, s }) => { fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=ev\n'); g(d, 'config', 'filter.ev.clean', s); stale(d); }],
         ['filter process, required', ({ d, s }) => { fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=pv\n'); g(d, 'config', 'filter.pv.process', s); g(d, 'config', 'filter.pv.required', 'true'); stale(d); }],
         ['filter named with a dot', ({ d, s }) => { fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=a.b\n'); g(d, 'config', 'filter.a.b.clean', s); stale(d); }],
+        // `-c key=value` splits at the first '=', so an override written that
+        // way names a different key and this driver keeps running.
+        ['filter named with an equals sign', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=x=y\n');
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[filter "x=y"]\n\tclean = ${s}\n`);
+            stale(d);
+        }],
         ['post-index-change hook', ({ d, mk }) => { sh(path.join(d, '.git', 'hooks', 'post-index-change'), mk); stale(d); }],
         ['core.hooksPath hook', ({ d, mk }) => { const h = path.join(d, 'hk'); fs.mkdirSync(h); sh(path.join(h, 'post-index-change'), mk); g(d, 'config', 'core.hooksPath', fwd(h)); stale(d); }],
         ['core.fsmonitor', ({ d, s }) => g(d, 'config', 'core.fsmonitor', s)],
