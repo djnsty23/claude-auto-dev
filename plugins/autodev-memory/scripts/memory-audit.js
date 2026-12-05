@@ -95,8 +95,9 @@ function decodeProjectDir(slug) {
 // files are whatever that repository shipped. Running `git` by bare name with
 // the project as the working directory lets the project choose which program
 // runs: a shell looks in the current directory first on stock Windows, and a
-// PATH entry can point into the project too. So git is resolved once to an
-// absolute path from PATH entries that are absolute and outside the project,
+// PATH entry can point into a project too. Every scanned project is untrusted,
+// not only the one being asked about, so git is resolved once per run to an
+// absolute path from PATH entries that are absolute and outside every project,
 // run without a shell, from this script's own directory, and pointed at the
 // project with -C. The call reads the commit time with rev-list, which never
 // verifies a signature, so log.showSignature and gpg.program have nothing to
@@ -115,15 +116,15 @@ function isUnder(dir, root) {
     return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
 }
 
-function resolveGit(untrustedDir) {
+function resolveGit(untrustedDirs) {
     const realOf = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-    const untrusted = realOf(untrustedDir) || path.resolve(untrustedDir);
+    const untrusted = untrustedDirs.map((d) => realOf(d) || path.resolve(d));
     const pathVar = process.env[Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH'] || '';
     for (const raw of pathVar.split(path.delimiter)) {
         const entry = raw.replace(/^"|"$/g, '');
         if (!entry || !path.isAbsolute(entry)) continue;
         const dir = realOf(entry);
-        if (!dir || isUnder(dir, untrusted)) continue;
+        if (!dir || untrusted.some((u) => isUnder(dir, u))) continue;
         for (const suffix of EXE_SUFFIXES) {
             const candidate = path.join(dir, 'git' + suffix);
             try {
@@ -137,8 +138,7 @@ function resolveGit(untrustedDir) {
 
 // Seconds since the epoch of the project's last commit, or null when there is
 // no repository, no trusted git, or git fails.
-function lastCommitSeconds(projectPath) {
-    const git = resolveGit(projectPath);
+function lastCommitSeconds(projectPath, git) {
     if (!git) return null;
     try {
         const out = execFileSync(git, [
@@ -312,8 +312,11 @@ function auditStore(memDir) {
 }
 
 const report = [];
+const SLUGS = (fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : [])
+    .filter((slug) => fs.existsSync(path.join(PROJECTS, slug, 'memory')));
+const GIT = resolveGit(SLUGS.map(decodeProjectDir));
 
-for (const slug of fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : []) {
+for (const slug of SLUGS) {
     const memDir = path.join(PROJECTS, slug, 'memory');
     if (!fs.existsSync(memDir)) continue;
 
@@ -326,7 +329,7 @@ for (const slug of fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : []) {
     // "Active" = memory touched recently, or the repo itself has recent commits.
     let repoIdleDays = null;
     if (projectExists) {
-        const ts = lastCommitSeconds(projectPath);
+        const ts = lastCommitSeconds(projectPath, GIT);
         if (ts) repoIdleDays = daysSince(ts * 1000);
     }
     const active = (idleDays !== null && idleDays <= staleDays) ||
