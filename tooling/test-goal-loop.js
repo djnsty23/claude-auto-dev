@@ -348,6 +348,21 @@ try {
     const before = goal2('romeo').last_progress_at;
     run2(['assign', 'romeo', '--clear'], at(-5));
     check('assign-clear-keeps-clock', goal2('romeo').last_progress_at === before, `${before} ${goal2('romeo').last_progress_at}`);
+    // An alert sent before a wait does not mute the wait's expiry. A judge with no source yet is not prompted.
+    add2('tango', [UNMET_CMD]);
+    const t = goal2('tango'); t.last_progress_at = at(40);
+    fs.writeFileSync(path.join(G2.AUTODEV_GOALS_DIR, 'tango.json'), JSON.stringify(t));
+    add2('uniform', [{ kind: 'judge', text: 'the report reads well', source: path.join(TMP, 'NOT-YET.md'), quality: true }]);
+    r = run2(['tick'], at(-3));
+    check('tick-notifies-before-wait', /tango \| stalled/.test(r.out) && !/uniform \| judge/.test(r.out), r.out);
+    run2(['wait', 'tango', '--on', 'a reviewer', '--until', at(-4)], at(-3));
+    r = run2(['tick'], at(-5));
+    check('expired-wait-not-muted-by-old-alert', /tango \| stalled/.test(r.out), r.out);
+    if (process.platform === 'win32') {
+        r = run2(['judge', 'lima', 'c1', '--verdict', 'unmet', '--read', brief2.toUpperCase()]);
+        check('judge-path-case-insensitive-on-windows', r.code === 0, r.err);
+    }
+
     // A goal with no conditions says so.
     run2(['add', 'sierra', '--title', 'Fixture goal sierra']);
     r = run2(['stalled'], at(-30));

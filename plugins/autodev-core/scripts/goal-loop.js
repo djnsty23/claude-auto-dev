@@ -523,6 +523,8 @@ function cmdWait(args) {
         if (!on || !Number.isFinite(Date.parse(until || ''))) throw new Usage('wait needs --on "<who>" and --until <ISO date>');
         g.state = 'waiting';
         g.waiting = { on, until: new Date(Date.parse(until)).toISOString() };
+        // The wait's expiry is news of its own: an alert sent before the wait must not mute it.
+        g.last_notified_at = null;
     }
     logEvent(g, 'wait', { waiting: g.waiting });
     save(g);
@@ -538,7 +540,8 @@ function cmdJudge(args) {
     const c = g.done_when.find((x) => x.id === cid);
     if (!c || c.kind !== 'judge') throw new Usage(`${cid} is not a judge condition of ${g.id}`);
     if (!['met', 'unmet'].includes(verdict) || !read) throw new Usage('judge needs --verdict met|unmet and --read <file>');
-    if (path.resolve(expand(read)) !== path.resolve(expand(c.source))) throw new Usage(`${cid} is judged on ${c.source}: --read must name that file`);
+    const norm = (p) => { const r = path.resolve(expand(p)); return process.platform === 'win32' ? r.toLowerCase() : r; };
+    if (norm(read) !== norm(c.source)) throw new Usage(`${cid} is judged on ${c.source}: --read must name that file`);
     let text;
     try { text = fs.readFileSync(expand(read), 'utf8'); } catch { throw new Usage(`cannot read ${read}`); }
     c.verdict = { at: iso(), result: verdict, source: read, sha256: crypto.createHash('sha256').update(text).digest('hex'), excerpt: clip(text, 600) };
@@ -665,7 +668,7 @@ function cmdTick(args) {
         if (closed) out.push(`- goal | ${g.id} | done | every condition met: ${clip(g.title, 80)}`);
         const parked = g.state === 'waiting' && g.waiting && Date.parse(g.waiting.until || '') > ms;
         for (const c of g.done_when) {
-            if (c.kind === 'judge' && !closed && !parked && c.last.result !== 'met' && hoursSince(c.prompted_at, ms) >= 24) {
+            if (c.kind === 'judge' && !closed && !parked && c.last.result !== 'met' && hoursSince(c.prompted_at, ms) >= 24 && fs.existsSync(expand(c.source))) {
                 out.push(`- goal | ${g.id} | judge | ${c.id} ${clip(c.text, 80)} | read ${c.source}, then: goal-loop.js judge ${g.id} ${c.id} --verdict met|unmet --read ${c.source}`);
                 c.prompted_at = iso(ms);
             }
@@ -695,8 +698,11 @@ function cmdTick(args) {
     const due = active.filter((s) => hoursSince(s.goal.last_notified_at, ms) >= (s.goal.stale_after_hours || DEFAULT_STALE_HOURS))
         .sort((a, b) => b.idleHours - a.idleHours);
     for (const s of due.slice(0, TICK_GOAL_CAP)) {
+        // Re-read: the owner may have dropped, parked or reassigned it while the owners were read.
+        let g;
+        try { g = load(s.goal.id); } catch { continue; }
+        if ((Number(g.rev) || 0) !== (Number(s.goal.rev) || 0)) continue;
         lines.push(...stalledLines(s));
-        const g = load(s.goal.id);
         g.last_notified_at = iso(ms);
         save(g);
     }
