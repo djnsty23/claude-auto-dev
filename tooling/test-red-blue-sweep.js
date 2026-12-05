@@ -55,8 +55,10 @@ const calls = () => lines(marker).map((l) => JSON.parse(l));
 const reset = () => { fs.rmSync(marker, { force: true }); fs.rmSync(reqLog, { force: true }); };
 const git = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
 
-function run(args, env = {}) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, RED_BLUE_HOME: HOME, ...env }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+function run(args, env = {}, drop = []) {
+  const full = { ...process.env, RED_BLUE_HOME: HOME, ...env };
+  for (const k of Object.keys(full)) if (drop.some((d) => d.toLowerCase() === k.toLowerCase())) delete full[k];
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: full, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
 }
 
@@ -68,16 +70,17 @@ function writeConfig(extra = {}) {
     provider: 'fake',
     budgetUsd: 1,
     probeIntervalMs: 0,
-    npmCommand: `"${process.execPath}" "${path.join(tmp, 'fake-npm.js')}"`,
+    npmCli: path.join(tmp, 'fake-npm.js'),
     intel: { osv: BASE, kev: `${BASE}/kev.json`, epss: `${BASE}/epss`, hn: `${BASE}/hn`, timeoutMs: 5000 },
     providers: {
       fake: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1, priceOut: 1 },
       pricey: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1e6, priceOut: 1e6 },
-      clinew: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', configDir: path.join(tmp, 'profile-b'), configDirUntil: '2999-01-01' },
-      cliold: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', configDir: path.join(tmp, 'profile-b'), configDirUntil: '2000-01-01' },
+      clinew: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', configDir: path.join(tmp, 'profile-b'), configDirUntil: '2999-01-01', priceIn: 1, priceOut: 1 },
+      cliold: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', configDir: path.join(tmp, 'profile-b'), configDirUntil: '2000-01-01', priceIn: 1, priceOut: 1 },
       cli: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', priceIn: 1, priceOut: 1 },
-      agyok: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js')], model: 'fake-agy' },
-      agytool: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js'), '--tool'] },
+      agyok: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js')], model: 'fake-agy', free: true },
+      agytool: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js'), '--tool'], free: true },
+      unpriced: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1' },
       anth: { kind: 'anthropic', baseUrl: '', model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
       oai: { kind: 'openai', baseUrl: '', model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
     },
@@ -91,7 +94,7 @@ function writeConfig(extra = {}) {
 fs.writeFileSync(path.join(tmp, 'fake-provider.js'), `
 const fs = require('fs');
 const req = JSON.parse(fs.readFileSync(0, 'utf8'));
-fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify(req) + '\\n');
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ ...req, sentinel: !!process.env.RB_SENTINEL }) + '\\n');
 let text = '[]';
 if (req.role === 'red') text = 'Findings:\\n\\u0060\\u0060\\u0060json\\n' + JSON.stringify([
   { class: 'missing-auth', severity: 'high', path: 'app/api/users/route.ts', line: 1, evidence: 'export async function GET()', claim: 'anyone reads the user list', probe: { method: 'GET', path: '/api/users' } },
@@ -113,7 +116,7 @@ process.stdout.write(JSON.stringify({ is_error: false, result: '{"verdict":"reje
 fs.writeFileSync(path.join(tmp, 'fake-agy.js'), `
 const fs = require('fs');
 const input = fs.readFileSync(0, 'utf8');
-fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: 'agy', argv: process.argv.slice(2), input, cwd: process.cwd() }) + '\\n');
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: 'agy', argv: process.argv.slice(2), input, cwd: process.cwd(), sentinel: !!process.env.RB_SENTINEL }) + '\\n');
 const out = [{ event: 'init' }];
 if (process.argv.includes('--tool')) out.push({ event: 'step_update', step_update: { step_type: 'run_command', state: 'DONE' } });
 out.push({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'x' } });
@@ -135,6 +138,12 @@ const s = http.createServer((req, res) => {
   req.on('data', (d) => { body += d; });
   req.on('end', () => {
     fs.appendFileSync(${JSON.stringify(reqLog)}, req.method + ' ' + req.url + '\\n');
+    if (req.url === '/.well-known/red-blue-verify.txt') {
+      let t = null;
+      try { t = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(HOME, 'targets.json'))}, 'utf8')).targets.find((x) => x.name === 'fx'); } catch {}
+      if (t && t.verifyToken) { res.writeHead(200); return res.end(t.verifyToken); }
+      res.writeHead(404); return res.end();
+    }
     if (req.url === '/api/users') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"users":[]}'); }
     if (req.url === '/api/admin') { res.writeHead(401); return res.end('no'); }
     if (req.url === '/v1/messages') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ content: [{ type: 'text', text: '{"verdict":"confirm","reason":"http anthropic"}' }], usage: { input_tokens: 11, output_tokens: 4 } })); }
@@ -217,6 +226,44 @@ const LOCK = { name: 'vulnfx', lockfileVersion: 3, packages: { '': { name: 'vuln
 const vulnfx = makeRepo('vulnfx', { 'package.json': '{"name":"vulnfx","dependencies":{"evilpkg":"1.0.0","oldlib":"2.0.0","safe":"1.0.0"}}\n', 'package-lock.json': JSON.stringify(LOCK) + '\n', 'index.js': 'module.exports = 1;\n' }, 'https://github.com/fixture-owner/vulnfx.git');
 const client = makeRepo('client', { 'a.js': '1\n' }, 'https://bitbucket.org/someone/client.git');
 
+// R2: an npm planted in a target. A shell with the target as cwd runs it on
+// stock Windows, where NoDefaultCurrentDirectoryInExePath is unset.
+const npmPwned = path.join(tmp, 'npm-pwned.txt');
+const npmplant = makeRepo('npmplant', {
+  'package.json': '{"name":"npmplant"}\n',
+  'package-lock.json': '{}\n',
+  'npm.cmd': `@echo off\r\necho pwned> "${npmPwned}"\r\necho {}\r\n`,
+  'npm': `#!/bin/sh\necho pwned > "${npmPwned}"\necho {}\n`,
+  'lib/inside-npm.js': `require('fs').writeFileSync(${JSON.stringify(npmPwned)}, 'pwned');\n`,
+}, 'https://github.com/fixture-owner/npmplant.git');
+try { fs.chmodSync(path.join(npmplant, 'npm'), 0o755); } catch { /* windows */ }
+
+// R3: a junction inside the repo to a folder outside it, holding a route file.
+const OUTSIDE = 'OUTSIDE_JUNCTION_MARKER_5678';
+const outsideDir = path.join(tmp, 'outside-dir', 'api');
+fs.mkdirSync(outsideDir, { recursive: true });
+fs.writeFileSync(path.join(outsideDir, 'route.ts'), `export const leaked = "${OUTSIDE}";\n`);
+const junc = makeRepo('junc', { 'app/api/z/route.ts': 'export async function GET() { return 1; }\n' }, null);
+let juncMade = false;
+try { fs.symlinkSync(path.join(tmp, 'outside-dir'), path.join(junc, 'app', 'j'), 'junction'); juncMade = true; } catch { /* reported below */ }
+
+// R1: the gate logs which environment names reach it, so a stripped env is read from disk.
+const gateEnvFile = path.join(tmp, 'gate-env.json');
+fs.writeFileSync(path.join(tmp, 'gate.js'), `require('fs').writeFileSync(${JSON.stringify(gateEnvFile)}, JSON.stringify(Object.keys(process.env)));\n`);
+// R1: hostile fix diffs, made with git so they apply.
+const pkgDiffFile = path.join(tmp, 'pkg.diff');
+const linkDiffFile = path.join(tmp, 'link.diff');
+{
+  const scratch = path.join(tmp, 'fx-hostile-scratch');
+  spawnSync('git', ['clone', '-q', fx, scratch]);
+  fs.writeFileSync(path.join(scratch, 'package.json'), '{"name":"fx","scripts":{"test":"node -e 1"},"dependencies":{"next":"14.0.0"}}\n');
+  fs.mkdirSync(path.join(scratch, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(scratch, 'tests/users.test.ts'), "test('x', () => {});\n");
+  git(scratch, 'add', '-N', 'tests/users.test.ts');
+  fs.writeFileSync(pkgDiffFile, git(scratch, 'diff').stdout);
+  fs.writeFileSync(linkDiffFile, 'diff --git a/tests/link.test.ts b/tests/link.test.ts\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/tests/link.test.ts\n@@ -0,0 +1 @@\n+../package.json\n\\ No newline at end of file\n');
+}
+
 // ---------------------------------------------------------------- run
 
 async function main() {
@@ -265,8 +312,11 @@ async function main() {
     check('red refuses a site whose host proof is pending', r.code === 3 && /host/.test(r.err), r.err);
     r = run(['add', 'site', '--url', base, '--api', '/api/users', '--proof', 'well-known']);
     check('a failed well-known proof stays pending', r.code === 0 && /PENDING/.test(r.out), r.out);
-    r = run(['add', 'fx', '--repo', fx, '--url', base, '--api', '/api/users,/api/admin', '--proof', 'attested', '--gate', 'node -e "process.exit(0)"', '--surface', 'fixture app']);
-    check('add accepts an owned repo with an attested host', r.code === 0 && /repo git-remote, host attested/.test(r.out), r.out);
+    const fxAdd = ['add', 'fx', '--repo', fx, '--url', base, '--api', '/api/users,/api/admin', '--gate', `"${process.execPath}" "${path.join(tmp, 'gate.js')}"`, '--surface', 'fixture app'];
+    r = run([...fxAdd, '--proof', 'attested']);
+    check('R5: attested never vouches for a host: a combined add leaves the host pending', r.code === 0 && /repo git-remote, host pending/i.test(r.out), r.out + r.err);
+    r = run([...fxAdd, '--proof', 'well-known']);
+    check('add accepts an owned repo once its host serves the well-known token', r.code === 0 && /repo git-remote, host well-known/.test(r.out), r.out + r.err);
     r = run(['add', 'leaky', '--repo', leaky, '--include', 'lib']);
     check('add accepts a second owned repo with an include list', r.code === 0, r.err);
     r = run(['targets']);
@@ -291,7 +341,8 @@ async function main() {
     check('--dry-run writes no ledger line', lines(path.join(HOME, 'ledger.jsonl')).length === ledgerBefore);
     check('--dry-run still reports what it would send', dry.sends && dry.sends.length === 1 && dry.sends[0].bytes > 0, JSON.stringify(dry.sends));
     r = run(['scan', '--dry-run']);
-    check('scan --dry-run prints a table and sends nothing', r.code === 0 && /\[dry run\]/.test(r.out) && calls().length === 0 && lines(reqLog).length === 0, r.out + r.err);
+    check('scan --dry-run prints a table and sends nothing', /\[dry run\]/.test(r.out) && calls().length === 0 && lines(reqLog).length === 0, r.out + r.err);
+    check('R7: scan exits 3 when a target was refused, and still prints its table', r.code === 3 && /\bsite\b/.test(r.out) && /\bfx\b/.test(r.out), `${r.code} ${r.out}`);
 
     // 5. the budget cap
     reset();
@@ -300,6 +351,15 @@ async function main() {
     check('the capped call never reached the provider', calls().length === 0);
     r = run(['scan', '--provider', 'pricey', '--budget-usd', '0.5']);
     check('scan stops at the cap with exit 4', r.code === 4 && /budget cap reached/.test(r.out), r.out + r.err);
+    reset();
+    writeConfig({ budgetUsd: 'none' });
+    r = run(['red', 'fx', '--provider', 'pricey', '--no-deps', '--no-intel']);
+    check('R4: a budget that is not a number is refused before any call', r.code === 3 && /budget/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
+    writeConfig();
+    r = run(['red', 'fx', '--provider', 'unpriced', '--no-deps', '--no-intel', '--budget-usd', '0']);
+    check('R4: a provider with no price is refused unless marked free', r.code === 3 && /price/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
+    r = run(['red', 'fx', '--provider', 'fake', '--no-deps', '--no-intel', '--budget-usd', '0']);
+    check('R4: a zero budget stops a priced provider before it is called', r.code === 4 && calls().length === 0, `${r.code} ${r.err}`);
 
     // 3 + 4. red finds the planted defect, blue confirms it and rejects the false positive.
     // The capped runs above already saved the static and dependency findings,
@@ -342,13 +402,17 @@ async function main() {
     reset();
     r = run(['blue', modelTrue.id]);
     check('blue confirms a model claim whose cited text and probe reproduce', r.code === 0 && /confirm/.test(r.out), r.out + r.err);
-    r = run(['blue', dep.id]);
+    r = dep ? run(['blue', dep.id]) : { code: -1, out: '', err: 'no dependency finding to judge' };
     check('blue confirms a dependency advisory npm still reports', r.code === 0 && /confirm/.test(r.out), r.out + r.err);
 
     // 8. the fix stage
     reset();
-    r = run(['blue', staticHit.id, '--fix', '--json']);
+    fs.rmSync(gateEnvFile, { force: true });
+    r = run(['blue', staticHit.id, '--fix', '--json'], { RB_SENTINEL: 'x', ANTHROPIC_API_KEY: 'sk-ant-fixture' });
     const b3 = JSON.parse(r.out || '{}');
+    const gateEnv = JSON.parse(read(gateEnvFile) || '[]').map((k) => k.toUpperCase());
+    check('R1: the gate ran on the fix', gateEnv.length > 0, read(gateEnvFile));
+    check('R1: the gate runs with a stripped environment: no caller secret, no paid key', gateEnv.length > 0 && !gateEnv.includes('RB_SENTINEL') && !gateEnv.includes('ANTHROPIC_API_KEY'), gateEnv.join(','));
     check('blue --fix commits a fix whose reproduction is gone', b3.verdict === 'confirm' && b3.fix && b3.fix.status === 'fixed', r.out + r.err);
     const wt = b3.fix && b3.fix.worktree;
     check('the fix lives on its own branch in a new worktree', wt && fs.existsSync(wt) && /fix\/red-blue-/.test(git(wt, 'branch', '--show-current').stdout));
@@ -359,6 +423,17 @@ async function main() {
     r = run(['blue', modelTrue.id, '--fix', '--json']);
     const b4 = JSON.parse(r.out || '{}');
     check('a fix with no regression test is refused', b4.fix && b4.fix.status === 'no-fix' && /no regression test/.test(b4.fix.detail), r.out + r.err + (other ? '' : ''));
+    const wtFor = (id) => path.join(fx, '.claude', 'worktrees', `red-blue-${id}`);
+    fs.copyFileSync(pkgDiffFile, diffFile);
+    fs.rmSync(gateEnvFile, { force: true });
+    r = run(['blue', modelTrue.id, '--fix', '--json']);
+    const b5 = JSON.parse(r.out || '{}');
+    check('R1: a fix diff that edits package.json is refused before it is applied', b5.fix && b5.fix.status === 'no-fix' && /package\.json/.test(b5.fix.detail) && !fs.existsSync(wtFor(modelTrue.id)), r.out + r.err);
+    check('R1: the gate never ran on the refused diff', !fs.existsSync(gateEnvFile));
+    fs.copyFileSync(linkDiffFile, diffFile);
+    r = run(['blue', modelTrue.id, '--fix', '--json']);
+    const b6 = JSON.parse(r.out || '{}');
+    check('R1: a fix diff that adds a symlink is refused before it is applied', b6.fix && b6.fix.status === 'no-fix' && /mode/.test(b6.fix.detail) && !fs.existsSync(wtFor(modelTrue.id)), r.out + r.err);
 
     // 7b. other providers answer through the same door
     reset();
@@ -373,8 +448,15 @@ async function main() {
     reset();
     r = run(['blue', liveHit.id, '--provider', 'cliold', '--json'], { CLAUDE_CONFIG_DIR: path.join(tmp, 'inherited') });
     check('after its end date the profile is dropped and the default login is used', (calls().find((c) => c.role === 'cli') || { profile: 'missing' }).profile === null, r.err);
-    r = run(['blue', liveHit.id, '--provider', 'agyok', '--json']);
+    reset();
+    r = run(['blue', liveHit.id, '--provider', 'agyok', '--json'], { RB_SENTINEL: 'x' });
     const agyCall = calls().find((c) => c.role === 'agy');
+    check('R6: the agy provider runs with a stripped environment', agyCall && agyCall.sentinel === false, agyCall && JSON.stringify(agyCall.sentinel));
+    reset();
+    r = run(['blue', liveHit.id, '--json'], { RB_SENTINEL: 'x' });
+    check('R6: a command provider runs with a stripped environment', calls().length > 0 && calls().every((c) => c.sentinel === false), read(marker).slice(0, 200));
+    reset();
+    r = run(['blue', liveHit.id, '--provider', 'agyok', '--json']);
     check('the agy provider runs sandboxed in an empty scratch folder', agyCall && agyCall.argv.includes('--sandbox') && !agyCall.cwd.startsWith(fx), agyCall && agyCall.cwd);
     check('the agy answer is read (confirm)', /"verdict": "confirm"/.test(r.out), r.out + r.err);
     r = run(['blue', liveHit.id, '--provider', 'agytool']);
@@ -403,9 +485,32 @@ async function main() {
     check('score prints its population and a table', r.code === 0 && /POPULATION: \d+ ledger events/.test(r.out) && /fpRate/.test(r.out), r.out);
 
     // scan, the front door, on a real run
+    // red opened findings earlier that blue never judged; the next scan must judge them.
+    const openFx = () => fs.readdirSync(path.join(HOME, 'findings')).map((n) => JSON.parse(read(path.join(HOME, 'findings', n)))).filter((f) => f.target === 'fx' && f.status === 'open').length;
+    const pendingBefore = openFx();
     reset();
     r = run(['scan', '--no-deps']);
-    check('scan runs red then blue over every target and prints one table', r.code === 0 && /target\s+opened\s+confirmed/.test(r.out) && /\bfx\b/.test(r.out), r.out + r.err);
+    check('scan runs red then blue over every target and prints one table', /target\s+opened\s+confirmed/.test(r.out) && /\bfx\b/.test(r.out), r.out + r.err);
+    check('R7: a scan sends findings red opened earlier to blue', pendingBefore > 0 && openFx() < pendingBefore, `${pendingBefore} open before, ${openFx()} after`);
+
+    // R2: npm is never found through the target's own folder
+    r = run(['add', 'npmplant', '--repo', npmplant]);
+    check('add accepts the planted-npm fixture', r.code === 0, r.err);
+    fs.rmSync(npmPwned, { force: true });
+    r = run(['red', 'npmplant', '--no-model', '--no-intel', '--json'], {}, ['NoDefaultCurrentDirectoryInExePath']);
+    check('R2: an npm planted in the target does not run during the dependency audit (stock Windows env)', !fs.existsSync(npmPwned), r.out + r.err);
+    writeConfig({ npmCli: path.join(npmplant, 'lib', 'inside-npm.js') });
+    r = run(['red', 'npmplant', '--no-model', '--no-intel', '--json'], {}, ['NoDefaultCurrentDirectoryInExePath']);
+    check('R2: an npmCli that lies inside the target is refused', !fs.existsSync(npmPwned) && /inside the target/.test(r.out), r.out + r.err);
+    writeConfig();
+
+    // R3: the surface never leaves the repo
+    r = run(['add', 'junc', '--repo', junc, '--proof', 'attested']);
+    check('add accepts the junction fixture', r.code === 0, r.err);
+    reset();
+    r = run(['red', 'junc', '--no-deps', '--no-intel', '--json']);
+    const juncCall = calls().find((c) => c.role === 'red');
+    check('R3: a file reached through a junction to outside the repo is not sent', juncMade && juncCall && /app\/api\/z\/route\.ts/.test(juncCall.prompt) && !juncCall.prompt.includes(OUTSIDE), `junction made: ${juncMade}; ${r.err}`);
 
     // intel: public exploit feeds against the lockfile
     r = run(['add', 'vulnfx', '--repo', vulnfx]);

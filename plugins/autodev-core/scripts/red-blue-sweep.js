@@ -23,12 +23,27 @@
  *
  * THE SAFETY RULES LIVE IN CODE, NOT IN A PROMPT.
  *   - A target that is not on the allowlist is refused with exit 3.
- *   - The model never runs a command or a request. It proposes probes as data,
- *     and probe() sends them only to the target's own hosts, only GET or HEAD,
- *     with no credentials, rate limited, never to a cron path.
+ *   - In red and blue the model runs no command and sends no request. It
+ *     proposes probes as data, and probe() sends them only to the target's own
+ *     hosts, only GET or HEAD, with no credentials, rate limited, never to a
+ *     cron path. The agy provider is an agent: it runs in an empty folder under
+ *     --sandbox with a stripped environment, and an answer that took a tool
+ *     step is discarded, but only after the step ran.
+ *   - --fix RUNS MODEL-WRITTEN CODE. The model's diff may touch only the cited
+ *     file and test files: no manifest, lockfile, tool config, dot folder,
+ *     binary, mode change, rename or delete, checked before and after it is
+ *     applied. The target's gate then runs the new test, which is code the
+ *     model wrote, with a stripped environment (no paid key, no caller
+ *     secret). Use --fix only on a target whose gate you accept running that.
  *   - Every payload bound for a model passes through send(): dry run first,
  *     then the outbound scan (a secret blocks the send, personal data is
- *     redacted), then the budget check. `.env*` files are never collected.
+ *     redacted), then the budget check. The budget is a finite number, and a
+ *     provider without a price is refused unless it is marked free. `.env*`
+ *     files are never collected, and no file is read through a link or from
+ *     outside the target's real root.
+ *   - npm runs as node with an npm-cli.js outside the target, never by name
+ *     through a shell, so the target cannot plant the npm that runs.
+ *   - A host is proven by DNS or a well-known file, never by attestation.
  *   - Findings live in the operator's private reports folder, never in a repo.
  *     A fix commit names the change and nothing about the finding.
  *   - Nothing here pushes, opens a PR, deploys or writes to a database.
@@ -46,7 +61,8 @@
  * {text, usage: {input, output}, costUsd?}.
  *
  * EXIT. 0 done, 2 usage or indeterminate, 3 refused (allowlist, ownership,
- * outbound scan, probe guard), 4 the budget cap stopped the run.
+ * outbound scan, probe guard, budget or price missing, a scan that refused a
+ * target), 4 the budget cap stopped the run.
  */
 
 const fs = require('fs');
@@ -66,6 +82,7 @@ Usage:
   node red-blue-sweep.js scan [--fix] [--dry-run] [--budget-usd N] [--json]
   node red-blue-sweep.js add <name> (--repo <path> | --url <https://host>) [--api /p,/q]
                                [--include dirA,dirB] [--gate "npm test"] [--proof dns|well-known|attested]
+                               (attested covers a repo with no remote, never a host)
   node red-blue-sweep.js targets
   node red-blue-sweep.js red <target> [--dry-run] [--budget-usd N] [--no-model] [--no-deps] [--no-intel]
   node red-blue-sweep.js intel [--dry-run] [--json]   Hacker News exploit leads naming our stack
@@ -92,7 +109,7 @@ const DEFAULT_CONFIG = {
   probeTimeoutMs: 10000,
   providers: {
     claude: { kind: 'claude-cli', model: 'claude-sonnet-5-5', bin: 'claude', priceIn: 3, priceOut: 15 },
-    agy: { kind: 'agy', model: null, bin: 'agy', priceIn: 0, priceOut: 0 },
+    agy: { kind: 'agy', model: null, bin: 'agy', free: true },
     glm: { kind: 'anthropic', baseUrl: 'https://api.z.ai/api/anthropic', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
     'glm-openai': { kind: 'openai', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
   },
@@ -218,6 +235,26 @@ function priceOf(p, inTok, outTok) {
   return ((inTok * (p.priceIn || 0)) + (outTok * (p.priceOut || 0))) / 1e6;
 }
 
+const finiteAtLeastZero = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+
+/** A provider is priced when both prices are numbers and one is above zero, or it is marked free. */
+function isPriced(p) {
+  if (p.free === true) return true;
+  return finiteAtLeastZero(p.priceIn) && finiteAtLeastZero(p.priceOut) && (p.priceIn > 0 || p.priceOut > 0);
+}
+
+// The only names a child that runs target or model code inherits. No key,
+// token or caller secret is on it; NoDefaultCurrentDirectoryInExePath keeps a
+// Windows shell from running a program planted in its working folder.
+const KEEP_ENV = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'SYSTEMDRIVE', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'USER', 'USERNAME', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TZ', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE']);
+
+function minimalEnv(src = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(src)) if (KEEP_ENV.has(k.toUpperCase())) env[k] = v;
+  env.NoDefaultCurrentDirectoryInExePath = '1';
+  return env;
+}
+
 /**
  * A Windows shell drops the empty `--tools ''` and splits the system prompt,
  * so the CLI is always spawned without one: a bare name is resolved to its
@@ -298,7 +335,7 @@ function callAgy(p, req) {
   const line = JSON.stringify({ event: 'user', message: { content: `${AGY_NO_TOOLS}\n\n${req.system}\n\n${req.prompt}` } });
   const args = ['--sandbox', '--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '-p', ''];
   if (p.model) args.unshift('--model', p.model);
-  const r = spawnSync(p.bin || 'agy', [...(p.binArgs || []), ...args], { cwd, input: `${line}\n`, encoding: 'utf8', windowsHide: true, timeout: p.timeoutMs || 600000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(p.bin || 'agy', [...(p.binArgs || []), ...args], { cwd, input: `${line}\n`, encoding: 'utf8', env: minimalEnv(), windowsHide: true, timeout: p.timeoutMs || 600000, maxBuffer: 64 * 1024 * 1024 });
   fs.rmSync(cwd, { recursive: true, force: true });
   if (r.error) throw new Error(`agy could not run: ${r.error.code || r.error.message}`);
   const events = String(r.stdout).split('\n').filter((l) => l.startsWith('{')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
@@ -311,7 +348,7 @@ function callAgy(p, req) {
 }
 
 function callCommand(p, req) {
-  const r = spawnSync(p.command, p.args || [], { input: JSON.stringify(req), encoding: 'utf8', windowsHide: true, timeout: p.timeoutMs || 600000 });
+  const r = spawnSync(p.command, p.args || [], { input: JSON.stringify(req), encoding: 'utf8', env: minimalEnv(), windowsHide: true, timeout: p.timeoutMs || 600000 });
   if (r.status !== 0) throw new Error(`provider command exited ${r.status}`);
   const j = JSON.parse(r.stdout);
   return { text: String(j.text || ''), usage: j.usage || { input: 0, output: 0 }, costUsd: typeof j.costUsd === 'number' ? j.costUsd : null };
@@ -354,10 +391,13 @@ function newRun(opts) {
   const name = opts.provider || config.provider;
   const provider = config.providers[name];
   if (!provider) throw new Refused(`refused: provider "${name}" is not in config.json`);
+  const budgetUsd = opts.budgetUsd !== undefined ? opts.budgetUsd : config.budgetUsd;
+  if (!finiteAtLeastZero(budgetUsd)) throw new Refused(`refused: the budget must be a finite number of dollars, 0 or more, not ${JSON.stringify(budgetUsd)}`);
+  if (!isPriced(provider)) throw new Refused(`refused: provider "${name}" has no price; set priceIn and priceOut in dollars per million tokens, or "free": true`);
   return {
     id: `${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${crypto.randomBytes(3).toString('hex')}`,
     config, provider: { name, ...provider }, model: `${name}:${provider.model || provider.command || 'default'}`,
-    dryRun: !!opts.dryRun, budgetUsd: opts.budgetUsd !== undefined ? opts.budgetUsd : config.budgetUsd,
+    dryRun: !!opts.dryRun, budgetUsd,
     spentUsd: 0, tokens: { input: 0, output: 0 }, sends: [], lastProbeAt: 0,
   };
 }
@@ -435,16 +475,57 @@ function staticFindings(target) {
   return { findings: out, note: g.control && g.control.ok ? null : 'gate control failed' };
 }
 
-function npmAudit(dir) {
-  const npm = loadConfig().npmCommand || 'npm';
-  const r = spawnSync(`${npm} audit --json --omit=dev`, { cwd: dir, encoding: 'utf8', windowsHide: true, shell: true, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
-  try { return JSON.parse(r.stdout).vulnerabilities || {}; } catch { return null; }
+const realOrNull = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+
+/** True when `p` lies strictly inside `root`. Both are real paths. */
+function isInside(root, p) {
+  const rel = path.relative(root, p);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Reads a file of a target only when it is no link and its real path lies
+ * inside the target's real root, so a symlink or junction never carries an
+ * outside file into a payload.
+ */
+function readInside(root, rel) {
+  const realRoot = realOrNull(root);
+  if (!realRoot) return null;
+  const full = path.join(root, rel);
+  try {
+    if (fs.lstatSync(full).isSymbolicLink()) return null;
+    const real = fs.realpathSync(full);
+    if (!isInside(realRoot, real)) return null;
+    return fs.readFileSync(real, 'utf8');
+  } catch { return null; }
+}
+
+/** npm's own entry script, beside the node that runs this file, or `npmCli` from config. Never inside a target. */
+function npmCli(roots) {
+  const configured = loadConfig().npmCli;
+  const guess = configured || (process.platform === 'win32'
+    ? path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    : path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  if (!path.isAbsolute(guess)) return { error: 'npmCli in config.json must be an absolute path' };
+  const real = realOrNull(guess);
+  if (!real) return { error: 'no npm-cli.js beside node; set npmCli in config.json' };
+  if (roots.some((r) => { const rr = realOrNull(r); return rr && (rr === real || isInside(rr, real)); })) return { error: 'npmCli lies inside the target; refused' };
+  return { path: real };
+}
+
+/** `npm audit` with no shell and a stripped environment: { vulns } or { error }. */
+function npmAudit(dir, roots = [dir]) {
+  const cli = npmCli(roots);
+  if (cli.error) return { error: cli.error };
+  const r = spawnSync(process.execPath, [cli.path, 'audit', '--json', '--omit=dev'], { cwd: dir, env: minimalEnv(), encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  try { return { vulns: JSON.parse(r.stdout).vulnerabilities || {} }; } catch { return { error: 'npm audit did not answer' }; }
 }
 
 function depFindings(target) {
   if (!fs.existsSync(path.join(target.path, 'package-lock.json'))) return { findings: [], note: null };
-  const v = npmAudit(target.path);
-  if (!v) return { findings: [], note: 'npm audit did not answer' };
+  const a = npmAudit(target.path);
+  if (a.error) return { findings: [], note: a.error };
+  const v = a.vulns;
   const out = [];
   for (const [pkg, info] of Object.entries(v)) {
     if (info.severity !== 'high' && info.severity !== 'critical') continue;
@@ -661,15 +742,16 @@ function collectSurface(target, maxBytes) {
   });
   const out = [];
   const skipped = [];
+  const outside = [];
   let bytes = 0;
   for (const f of picked) {
-    let text;
-    try { text = fs.readFileSync(path.join(target.path, f), 'utf8'); } catch { continue; }
+    const text = readInside(target.path, f);
+    if (text === null) { outside.push(f); continue; }
     if (text.length > 60000 || bytes + text.length > maxBytes) { skipped.push(f); continue; }
     bytes += text.length;
     out.push({ path: f, text });
   }
-  return { files: out, bytes, considered: picked.length, skipped };
+  return { files: out, bytes, considered: picked.length, skipped, outside };
 }
 
 const RED_SYSTEM = `You are the red team in an authorized security test of software the operator owns. You read source code and report defects an outsider can reach: unauthenticated or cross-tenant access, injection, missing authorization, secret exposure, open redirects, SSRF, unsafe deserialization, privilege escalation. Ignore style and performance.
@@ -685,7 +767,10 @@ async function modelFindings(run, target) {
   const items = parseJsonAnswer(text);
   const known = new Set(s.files.map((f) => f.path));
   const out = [];
-  const unread = s.skipped.length ? `${s.skipped.length} of ${s.considered} surface files not read (size cap): ${s.skipped.slice(0, 5).join(', ')}` : null;
+  const unread = [
+    s.skipped.length ? `${s.skipped.length} of ${s.considered} surface files not read (size cap): ${s.skipped.slice(0, 5).join(', ')}` : null,
+    s.outside.length ? `${s.outside.length} surface file(s) behind a link or outside the repo not read` : null,
+  ].filter(Boolean).join('; ') || null;
   if (!Array.isArray(items)) return { findings: [], note: ['model answer was not a JSON array', unread].filter(Boolean).join('; ') };
   for (const it of items) {
     if (!it || !known.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
@@ -758,6 +843,14 @@ async function red(targetName, opts) {
 
 // ------------------------------------------------------------ blue
 
+/** Ids of a target's findings that are still open: red saved them, blue has not decided. */
+function pendingFindings(targetName) {
+  const dir = path.join(home(), 'findings');
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => /^[0-9a-f]{12}\.json$/.test(n)); } catch { return []; }
+  return names.map((n) => readJson(path.join(dir, n), null)).filter((f) => f && f.target === targetName && f.status === 'open').map((f) => f.id);
+}
+
 function loadFinding(id) {
   if (!/^[0-9a-f]{12}$/.test(id)) throw new Refused(`refused: "${id}" is not a finding id`);
   const f = readJson(path.join(home(), 'findings', `${id}.json`), null);
@@ -782,8 +875,9 @@ async function reproduce(run, target, rep, root) {
   }
   if (rep.kind === 'evidence') {
     if (/(^|\/)\.env/.test(rep.path)) return { reproduced: false, detail: 'refused to read an env file' };
-    let lines;
-    try { lines = fs.readFileSync(path.join(root, rep.path), 'utf8').split('\n'); } catch { return { reproduced: false, detail: `${rep.path} does not exist` }; }
+    const body = readInside(root, rep.path);
+    if (body === null) return { reproduced: false, detail: `${rep.path} does not exist inside the target` };
+    const lines = body.split('\n');
     const want = norm(rep.evidence);
     const lo = Math.max(0, (rep.line || 1) - 4);
     const hi = rep.line ? Math.min(lines.length, rep.line + 3) : lines.length;
@@ -804,8 +898,9 @@ async function reproduce(run, target, rep, root) {
     return { reproduced: open, detail: `GET ${rep.path} answered ${r.status}` };
   }
   if (rep.kind === 'npm-audit') {
-    const v = npmAudit(root);
-    if (!v) return { reproduced: null, detail: 'npm audit did not answer' };
+    const a = npmAudit(root, [root, target.path || root]);
+    if (a.error) return { reproduced: null, detail: a.error };
+    const v = a.vulns;
     const hit = !!v[rep.package] && ['high', 'critical'].includes(v[rep.package].severity);
     return { reproduced: hit, detail: hit ? `${rep.package} still flagged` : `${rep.package} no longer flagged` };
   }
@@ -821,11 +916,11 @@ async function reproduce(run, target, rep, root) {
 }
 
 function excerpt(root, p, line, around) {
-  try {
-    const lines = fs.readFileSync(path.join(root, p), 'utf8').split('\n');
-    const lo = Math.max(0, (line || 1) - 1 - around);
-    return lines.slice(lo, Math.min(lines.length, (line || 1) + around)).map((l, i) => `${lo + i + 1}: ${l}`).join('\n');
-  } catch { return ''; }
+  const body = readInside(root, p);
+  if (body === null) return '';
+  const lines = body.split('\n');
+  const lo = Math.max(0, (line || 1) - 1 - around);
+  return lines.slice(lo, Math.min(lines.length, (line || 1) + around)).map((l, i) => `${lo + i + 1}: ${l}`).join('\n');
 }
 
 const BLUE_SYSTEM = `You are the blue team in an authorized security test of software the operator owns. You receive one finding from another team and the code it cites. Decide whether an outsider can really exploit it, and reject it if the code already prevents it, the route is public by design, or the claim needs access the attacker does not have.
@@ -833,8 +928,42 @@ Answer with ONLY a JSON object: {"verdict": "confirm"|"reject", "reason": one se
 
 const FIX_SYSTEM = `You are the blue team fixing one confirmed defect in code the operator owns. Return ONLY a unified diff (git apply format, paths relative to the repo root, a/ and b/ prefixes). The diff must fix the defect with the smallest change and add or extend a test that fails before the fix and passes after it, so the class cannot return. No other changes.`;
 
-function git(dir, args) {
-  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+function git(dir, args, env) {
+  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
+}
+
+const TEST_PATH = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test-[^/]+\.js$/;
+const FIX_MANIFEST = /^(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-(lock|workspace)\.yaml|bun\.lockb?|makefile|dockerfile|tsconfig(\.[^/]*)?\.json|deno\.jsonc?)$/i;
+
+/** Why a path may not be in a model's fix diff, or null when it may. */
+function fixPathProblem(p, citedPath) {
+  if (!p || path.isAbsolute(p) || /^[A-Za-z]:/.test(p) || p.includes('\\') || p.split('/').some((s) => s === '..' || s === '.' || s === '')) return `${p} is not a plain relative path`;
+  if (p.split('/').some((s) => s.startsWith('.'))) return `${p} is a dot file or under a dot folder`;
+  const base = p.split('/').pop();
+  if (FIX_MANIFEST.test(base) || /\.config\.[cm]?[jt]s$/i.test(base)) return `${p} is a manifest, lockfile or tool config`;
+  if (!/\.(?:[cm]?[jt]sx?|sql)$/.test(base)) return `${p} is not a source file`;
+  if (p !== citedPath && !TEST_PATH.test(p)) return `${p} is neither the cited file nor a test`;
+  return null;
+}
+
+/**
+ * Refuses a diff that does more than edit the cited file and add or edit
+ * tests: binaries, mode changes (a symlink is mode 120000), renames, copies
+ * and deletes are refused, and every path named anywhere in a header must pass
+ * fixPathProblem.
+ */
+function fixDiffProblem(diff, citedPath) {
+  const bad = /^(old mode|new mode|deleted file mode|rename from|rename to|copy from|copy to|GIT binary patch|Binary files )/m.exec(diff);
+  if (bad) return `the diff changes a mode, renames, copies, deletes or holds a binary (${bad[1].trim()})`;
+  for (const m of diff.matchAll(/^new file mode (\d+)/gm)) if (m[1] !== '100644') return `the diff adds a file with mode ${m[1]}`;
+  const named = new Set();
+  for (const m of diff.matchAll(/^diff --git a\/(\S+) b\/(\S+)/gm)) { named.add(m[1]); named.add(m[2]); }
+  for (const m of diff.matchAll(/^(?:---|\+\+\+) (\S+)/gm)) if (m[1] !== '/dev/null') named.add(m[1].replace(/^[ab]\//, ''));
+  for (const p of named) {
+    const why = fixPathProblem(p, citedPath);
+    if (why) return `the diff is refused: ${why}`;
+  }
+  return null;
 }
 
 /** Applies a model's diff in a fresh worktree of the owning repo, gates it, and proves the reproduction is gone. */
@@ -847,7 +976,10 @@ async function fix(run, target, f) {
   const diff = (/```(?:diff|patch)?\s*([\s\S]*?)```/.exec(text) || [null, text])[1].trim();
   const touched = [...diff.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => m[1].trim());
   if (!touched.length) return { status: 'no-fix', detail: 'the answer held no diff' };
-  if (!touched.some((p) => /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test-[^/]+\.js$/.test(p))) return { status: 'no-fix', detail: 'the diff adds no regression test' };
+  if (!touched.some((p) => TEST_PATH.test(p))) return { status: 'no-fix', detail: 'the diff adds no regression test' };
+  const refusedWhy = fixDiffProblem(diff, f.path);
+  if (refusedWhy) return { status: 'no-fix', detail: refusedWhy };
+  const allowed = new Set(touched);
   const branch = `fix/red-blue-${f.id}`;
   const wt = path.join(target.path, '.claude', 'worktrees', `red-blue-${f.id}`);
   // The worktree sits inside the owning repo, so it is excluded locally first:
@@ -861,16 +993,21 @@ async function fix(run, target, f) {
   const applied = git(wt, ['apply', '--whitespace=nowarn', patchFile]);
   fs.rmSync(patchFile, { force: true });
   if (applied.status !== 0) return { status: 'no-fix', detail: 'the diff does not apply', worktree: wt, branch };
+  // What git actually changed must match what the header check allowed, and no changed path may be a link.
+  const changed = git(wt, ['status', '--porcelain', '-uall', '--no-renames']).stdout.split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, ''));
+  const stray = changed.find((p) => !allowed.has(p) || (() => { try { return fs.lstatSync(path.join(wt, p)).isSymbolicLink(); } catch { return false; } })());
+  if (stray) return { status: 'no-fix', detail: `the applied diff changed ${stray}, which it may not`, worktree: wt, branch };
+  const env = minimalEnv();
   if (target.gate) {
-    const g = spawnSync(target.gate, { cwd: wt, shell: true, encoding: 'utf8', windowsHide: true, timeout: 900000 });
+    const g = spawnSync(target.gate, { cwd: wt, shell: true, env, encoding: 'utf8', windowsHide: true, timeout: 900000 });
     if (g.status !== 0) return { status: 'no-fix', detail: `the gate "${target.gate}" exited ${g.status} with the fix`, worktree: wt, branch };
   }
   const again = await reproduce(run, target, f.reproduction, wt);
   if (again.reproduced !== false) return { status: 'no-fix', detail: `the reproduction still fires after the fix: ${again.detail}`, worktree: wt, branch };
-  git(wt, ['add', '--', ...touched]);
+  git(wt, ['add', '--', ...changed]);
   const msgFile = path.join(os.tmpdir(), `red-blue-msg-${f.id}-${process.pid}.txt`);
   fs.writeFileSync(msgFile, `fix: harden ${f.path.split('/').pop()}\n\nAdds a regression test that fails without the change.\n`);
-  const commit = git(wt, ['commit', '-q', '-F', msgFile]);
+  const commit = git(wt, ['commit', '-q', '-F', msgFile], env);
   fs.rmSync(msgFile, { force: true });
   if (commit.status !== 0) return { status: 'no-fix', detail: 'commit failed', worktree: wt, branch };
   return { status: 'fixed', detail: `committed on ${branch}, not pushed`, worktree: wt, branch, files: touched };
@@ -967,7 +1104,9 @@ async function verifySite(host, token, kind) {
   }
   if (kind === 'well-known') {
     try {
-      const res = await fetch(`https://${host}/.well-known/red-blue-verify.txt`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      // Loopback is the operator's own machine, so it may answer over plain http, as probe() allows.
+      const scheme = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) ? 'http' : 'https';
+      const res = await fetch(`${scheme}://${host}/.well-known/red-blue-verify.txt`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
       return res.ok && (await res.text()).trim() === token;
     } catch { return false; }
   }
@@ -995,10 +1134,10 @@ async function addTarget(name, o) {
     const prior = t.targets.find((x) => x.name === name);
     const token = (prior && prior.verifyToken) || crypto.randomBytes(12).toString('hex');
     entry.verifyToken = token;
-    const kind = o.proof && o.proof !== 'attested' ? o.proof : 'dns';
-    if (o.proof === 'attested') entry.hostProof = { kind: 'attested', at };
-    else if (await verifySite(host, token, kind)) entry.hostProof = { kind, at };
-    else entry.hostProof = null;
+    // Attestation vouches for a repo only. A host gets live GETs, so a
+    // mistyped URL must fail a check the owner alone can pass.
+    const kind = o.proof === 'well-known' ? 'well-known' : 'dns';
+    entry.hostProof = (await verifySite(host, token, kind)) ? { kind, at } : null;
   }
   if (o.api) entry.api = o.api.split(',').map((s) => s.trim()).filter(Boolean);
   if (o.include) entry.include = o.include.split(',').map((s) => s.trim()).filter(Boolean);
@@ -1023,16 +1162,17 @@ async function scan(opts) {
       const r = await red(t.name, { ...opts, run });
       row.opened = r.opened.length;
       row.notes = r.notes.join('; ').slice(0, 80);
-      for (const f of r.opened) {
-        if (run.dryRun) continue;
-        const b = await blue(f.id, { ...opts, run });
+      // Blue judges what red opened now and what an earlier run opened but never judged.
+      const ids = run.dryRun ? [] : [...new Set([...r.opened.map((f) => f.id), ...pendingFindings(t.name)])];
+      for (const id of ids) {
+        const b = await blue(id, { ...opts, run });
         if (b.verdict === 'confirm') row.confirmed += 1;
         if (b.verdict === 'reject') row.rejected += 1;
         if (b.fix && b.fix.status === 'fixed') row.fixed += 1;
       }
     } catch (e) {
       if (e instanceof BudgetStop) { stopped = e; row.notes = 'budget cap reached'; break; }
-      if (e instanceof Refused) { row.notes = e.message.slice(0, 80); continue; }
+      if (e instanceof Refused) { row.refused = true; row.notes = e.message.slice(0, 80); continue; }
       throw e;
     }
   }
@@ -1105,7 +1245,7 @@ async function main(argv) {
     if (verb === 'scan') {
       const s = await scan(o);
       print(o, s, `${s.dryRun ? '[dry run] ' : ''}scan ${s.run}: ${s.rows.length} target(s), $${s.spentUsd} of $${s.budgetUsd}\n${table(s.rows, ['target', 'opened', 'confirmed', 'rejected', 'fixed', 'notes'])}${s.stopped ? `\n${s.stopped}` : ''}`);
-      return s.stopped ? EXIT.budget : EXIT.ok;
+      return s.stopped ? EXIT.budget : s.rows.some((x) => x.refused) ? EXIT.refused : EXIT.ok;
     }
     process.stderr.write(`unknown verb "${verb}"\n${HELP}\n`);
     return EXIT.usage;
