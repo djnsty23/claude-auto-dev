@@ -357,7 +357,9 @@ try {
             try { root = fs.realpathSync(root); } catch { /* pruned or unreachable */ }
             if (here && root === here) continue;
             const br = /^branch refs\/heads\/(.+)$/m.exec(block);
-            others.push(br ? br[1].trim() : '(detached)');
+            // The project wrote this name (a worktree's HEAD file), and this
+            // line is not fenced: strip and cap it like any fenced field.
+            others.push(br ? safe(br[1].trim()) : '(detached)');
         }
 
         // Branches on the remote that main has not absorbed. Errors when there
