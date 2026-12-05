@@ -138,6 +138,31 @@ if (!gitOk) {
     check('spawnGit returns a result object and never throws', missing && 'status' in missing);
 }
 
+// ---- the memory copy, driven the same way ----
+// The bytes are identical (parity above), but each plugin loads its own file,
+// so the memory copy is exercised here too: a content command with a filter
+// configured, a distrusted root that leaves no git, and the env block.
+if (!gitOk) {
+    skip('memory copy', 'no git on PATH');
+} else {
+    const tgm = require(COPIES[1]);
+    const { d, mk, s } = repoAt('memcopy');
+    g(d, 'config', 'filter.evil.clean', s);
+    fs.writeFileSync(path.join(d, '.gitattributes'), '*.txt filter=evil\n');
+    fs.writeFileSync(path.join(d, 'f.txt'), 'changed\n');
+    const st = tgm.spawnGit(d, ['status', '--porcelain'], { encoding: 'utf8', env: stockEnv() });
+    check('memory copy: status runs and reports the change', st.status === 0 && /f\.txt/.test(st.stdout || ''), JSON.stringify(st.stdout));
+    check('memory copy: the configured clean filter never ran', !fired(mk));
+    const none = tgm.spawnGit(d, ['status'], { encoding: 'utf8', untrusted: [path.parse(systemGit).root] });
+    check('memory copy: with every folder on the git drive distrusted, spawnGit reports ENOENT',
+        none.status === null && !!none.error && none.error.code === 'ENOENT', none.error ? none.error.message : JSON.stringify(none.status));
+    let thrown = null;
+    try { tgm.runGit(d, ['status'], { untrusted: [path.parse(systemGit).root] }); } catch (e) { thrown = e; }
+    check('memory copy: runGit throws ENOENT when no git qualifies', !!thrown && thrown.code === 'ENOENT');
+    check('memory copy: gitEnv sets both network blocks',
+        tgm.gitEnv({}).GIT_NO_LAZY_FETCH === '1' && tgm.gitEnv({}).GIT_ALLOW_PROTOCOL === 'none');
+}
+
 // ---- a partial clone fetches a missing object through a program it names ----
 // GIT_NO_LAZY_FETCH exists only from git 2.45. GIT_ALLOW_PROTOCOL=none stops
 // the same route on older git, so each variable is checked alone too.
