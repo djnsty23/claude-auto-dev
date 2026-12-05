@@ -98,8 +98,13 @@ function decodeProjectDir(slug) {
 // PATH entry can point into the project too. So git is resolved once to an
 // absolute path from PATH entries that are absolute and outside the project,
 // run without a shell, from this script's own directory, and pointed at the
-// project with -C. Repository config that can launch a program is switched off
-// for the call.
+// project with -C. The call reads the commit time with rev-list, which never
+// verifies a signature, so log.showSignature and gpg.program have nothing to
+// start. core.fsmonitor is overridden, paging is off, and GIT_NO_LAZY_FETCH
+// stops a partial clone fetching a missing HEAD through the repository's
+// sshCommand or uploadpack. Measured against fsmonitor, pager, alias, sshCommand,
+// hooksPath, diff.external, textconv, uploadpack, credential helper, include and
+// includeIf, showSignature with gpg.program, and a promisor lazy fetch.
 const IS_WIN = process.platform === 'win32';
 // Only real executables: a .cmd or .bat needs a shell to run, which is the
 // thing being avoided.
@@ -139,12 +144,13 @@ function lastCommitSeconds(projectPath) {
         const out = execFileSync(git, [
             '-C', projectPath, '--no-pager',
             '-c', 'core.fsmonitor=false',
-            'log', '-1', '--format=%ct',
+            'rev-list', '-1', '--timestamp', 'HEAD',
         ], {
             cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
             shell: false, windowsHide: true, timeout: 15000,
+            env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
         }).trim();
-        const n = Number(out);
+        const n = Number(out.split(' ')[0]);
         return Number.isFinite(n) && n > 0 ? n : null;
     } catch { return null; /* not a git repo */ }
 }
