@@ -387,7 +387,7 @@ function hookReachable() {
 
 let failed = 0;
 for (const [label, ok, detail] of cases) {
-    console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && detail ? `  (${detail})` : ''}`);
+    if (!ok) console.log(`FAIL  ${label}${detail ? `  (${detail})` : ''}`);
     if (!ok) failed++;
 }
 console.log(`\n${cases.length - failed}/${cases.length} passed`);
