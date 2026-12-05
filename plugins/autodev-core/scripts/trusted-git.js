@@ -180,7 +180,7 @@ function filterPairs(buf, probe = PROBE_KEY) {
 
 // The filter overrides for one content command, read with the caller's own
 // env so the read sees every filter the command will. Reading config runs
-// nothing. null when the drivers cannot all be turned off; the caller then
+// nothing. null when the drivers cannot all be turned off, and the caller then
 // runs nothing.
 function filterOff(git, repoDir, env) {
     let out;
