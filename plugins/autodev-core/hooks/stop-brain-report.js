@@ -160,7 +160,12 @@ function publishedOnTrunk(cwd) {
 function branchName(cwd) {
     try {
         const r = spawnGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', timeout: 3000 });
-        return r.status === 0 ? (r.stdout || '').trim() : null;
+        if (r.status !== 0) return null;
+        // The session's folder chose this name, and it goes into
+        // additionalContext unfenced. Only the bytes a plain branch name uses
+        // survive, so invisible characters and markup cannot ride along.
+        const name = (r.stdout || '').trim().replace(/[^A-Za-z0-9._/-]/g, '').slice(0, 100);
+        return name || null;
     } catch {
         return null;
     }
