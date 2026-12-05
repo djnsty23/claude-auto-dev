@@ -35,8 +35,11 @@ function realRoot(cwd) {
     try { return fs.realpathSync(cwd); } catch { return null; }
 }
 
+// BigInt stats: an NTFS file id is a 64-bit number that a double holds exactly
+// only up to 2^53, so two ids past that could round to one value and compare
+// equal. Every stat whose dev and ino reach sameId is taken this way.
 function lstatOrNull(p) {
-    try { return fs.lstatSync(p); } catch (e) { return e && e.code === 'ENOENT' ? undefined : null; }
+    try { return fs.lstatSync(p, { bigint: true }); } catch (e) { return e && e.code === 'ENOENT' ? undefined : null; }
 }
 
 function validSegment(seg) {
@@ -78,7 +81,7 @@ function resolveFile(cwd, segments) {
         let real;
         try { real = fs.realpathSync(cur); } catch { return null; }
         if (!inside(root, real)) return null;
-        if (last) return { root, dir: path.dirname(cur), file: cur, exists: true, size: st.size, id: idOf(st), dirId: parent };
+        if (last) return { root, dir: path.dirname(cur), file: cur, exists: true, size: Number(st.size), id: idOf(st), dirId: parent };
         parent = idOf(st);
     }
     return null;
@@ -129,7 +132,7 @@ function openChecked(r, flags) {
     try { fd = fs.openSync(r.file, flags | NOFOLLOW | (r.exists ? 0 : c.O_CREAT | c.O_EXCL), 0o644); } catch { return null; }
     let st = null;
     try {
-        st = fs.fstatSync(fd);
+        st = fs.fstatSync(fd, { bigint: true });
         const same = !r.exists || sameId(st, r.id);
         const dir = lstatOrNull(r.dir);
         const dirSame = !!dir && !dir.isSymbolicLink() && dir.isDirectory() && sameId(dir, r.dirId);
