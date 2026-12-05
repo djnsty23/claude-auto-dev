@@ -46,10 +46,10 @@ function check(name, ok, detail) {
     return ok;
 }
 
-function run(args, now = NOW) {
+function run(args, now = NOW, extra = {}) {
     const env = {
         ...process.env, AUTODEV_GOALS_DIR: GOALS, CLAUDE_SESSION_STORE: STORE, AUTODEV_MISSIONS_DIR: MISSIONS,
-        GOAL_LOOP_GH: GH, GOAL_LOOP_NOW: now,
+        GOAL_LOOP_GH: GH, GOAL_LOOP_NOW: now, ...extra,
     };
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
@@ -263,6 +263,72 @@ try {
     delete env.AUTODEV_GOALS_DIR;
     const d = spawnSync(process.execPath, [SCRIPT, 'add', 'kilo', '--title', 'Fixture goal kilo'], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     check('default-dir-under-config', d.status === 0 && fs.existsSync(path.join(CFG, 'autodev', 'goals', 'kilo.json')), `${d.status} ${d.stderr}`);
+
+    // 12. Review findings, in a second ledger so the population below stays fixed.
+    const G2 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals2') };
+    const run2 = (args, now = NOW) => run(args, now, G2);
+    const goal2 = (id) => JSON.parse(fs.readFileSync(path.join(G2.AUTODEV_GOALS_DIR, id + '.json'), 'utf8'));
+    function add2(id, conds) {
+        run2(['add', id, '--title', `Fixture goal ${id}`, '--stale-hours', '24']);
+        for (const c of conds) run2(['condition', id, 'add', '--spec', JSON.stringify(c)]);
+    }
+    r = run2(['add', 'loop', '--title', 'Fixture loop']);
+    check('loop-id-reserved', r.code === 1 && /reserved/.test(r.err) && !fs.existsSync(path.join(G2.AUTODEV_GOALS_DIR, 'loop.json')), r.err);
+
+    // A judge verdict counts only for the condition's own source, and only while that text is unchanged.
+    const brief2 = path.join(TMP, 'BRIEF.md');
+    const other = path.join(TMP, 'OTHER.md');
+    fs.writeFileSync(brief2, 'The brief names its acceptance test.');
+    fs.writeFileSync(other, 'Unrelated text.');
+    add2('lima', [{ kind: 'judge', text: 'the brief names its test', source: brief2, quality: true }]);
+    r = run2(['judge', 'lima', 'c1', '--verdict', 'met', '--read', other]);
+    check('judge-wrong-file-refused', r.code === 1 && /--read must name that file/.test(r.err) && !goal2('lima').done_when[0].verdict, r.err);
+    run2(['judge', 'lima', 'c1', '--verdict', 'met', '--read', brief2]);
+    r = run2(['check', 'lima']);
+    check('judge-met-on-own-source', r.code === 0, r.out);
+    fs.writeFileSync(brief2, 'The brief was rewritten after the verdict.');
+    r = run2(['check', 'lima']);
+    check('judge-source-changed-is-unmet', r.code === 1 && /changed since it was judged/.test(r.out), r.out);
+
+    // Every condition met but none a quality one: it can never close, so stalled names it.
+    add2('mike', [node('process.exit(0)')]);
+    run2(['check']);
+    const m = goal2('mike'); m.last_progress_at = at(30);
+    fs.writeFileSync(path.join(G2.AUTODEV_GOALS_DIR, 'mike.json'), JSON.stringify(m));
+    r = run2(['stalled']);
+    check('all-met-no-quality-stalled', /mike \| unmet \| every condition met, but none is a quality condition/.test(r.out) && /mike \| next \| add a quality condition/.test(r.out), r.out);
+
+    // A pr condition reads the PR's state.
+    fs.writeFileSync(PR_FILE, JSON.stringify({ 'acme/gears#9': { state: 'MERGED', updatedAt: at(1) } }));
+    add2('november', [{ kind: 'pr', pr: 'acme/gears#9', state: 'MERGED', quality: true }]);
+    r = run2(['check', 'november']);
+    check('pr-condition-met', r.code === 0, r.out);
+
+    // The tick reports each unknown condition and each judge prompt once a day, not once an hour.
+    add2('oscar', [{ kind: 'command', argv: ['no-such-binary-for-goal-loop'], quality: true }, { kind: 'command', argv: ['another-missing-binary'] }]);
+    fs.writeFileSync(brief2, 'Fresh text to judge.');
+    add2('papa', [{ kind: 'judge', text: 'fresh text reads well', source: brief2, quality: true }]);
+    run2(['enable']);
+    r = run2(['tick']);
+    check('tick-errors-each-unknown', /oscar \| error \| c1/.test(r.out) && /oscar \| error \| c2/.test(r.out) && /papa \| judge \| c1/.test(r.out), r.out);
+    r = run2(['tick'], at(-2));
+    check('tick-errors-and-judge-deduped', !/oscar \| error/.test(r.out) && !/papa \| judge/.test(r.out), r.out);
+
+    // An owner's write during a long check wins: the check does not write back its stale copy.
+    const G3 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals3') };
+    run(['add', 'quebec', '--title', 'Fixture goal quebec'], NOW, G3);
+    run(['condition', 'quebec', 'add', '--spec', JSON.stringify({ ...node('setTimeout(() => {}, 4000)'), quality: true })], NOW, G3);
+    const driver = path.join(TMP, 'race.js');
+    fs.writeFileSync(driver, [
+        "const { spawn, spawnSync } = require('child_process');",
+        'const script = process.argv[2];',
+        "const c = spawn(process.execPath, [script, 'check'], { env: process.env, windowsHide: true, stdio: 'ignore' });",
+        "setTimeout(() => { spawnSync(process.execPath, [script, 'drop', 'quebec', '--by-owner', '--note', 'owner stopped it'], { env: process.env, windowsHide: true }); }, 1500);",
+        "c.on('exit', (code) => console.log('check exit ' + code));",
+    ].join('\n'));
+    const race = spawnSync(process.execPath, [driver, SCRIPT], { env: { ...process.env, ...G3, GOAL_LOOP_NOW: NOW }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    const q = JSON.parse(fs.readFileSync(path.join(G3.AUTODEV_GOALS_DIR, 'quebec.json'), 'utf8'));
+    check('owner-write-survives-long-check', q.state === 'dropped' && /check exit/.test(race.stdout), `${q.state} ${race.stdout} ${race.stderr}`);
 
     // Population floor: the status listing saw every goal this suite made.
     r = run(['status', '--json']);
