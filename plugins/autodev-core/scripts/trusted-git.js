@@ -27,6 +27,7 @@
 // This file is kept byte-identical in autodev-core and autodev-memory, each
 // plugin shipping its own copy. tooling/test-trusted-git.js holds them equal.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
@@ -133,47 +134,63 @@ function spawnOpts(extra, trustRepo, pairs = []) {
     };
 }
 
-// GIT_CONFIG_COUNT arrived in git 2.31. An older git ignores it, so an
-// override sent that way would silently not apply. Asked once per git.
-function versionTakesConfigEnv(text) {
-    const m = /^git version (\d+)\.(\d+)/.exec(String(text || '').trim());
-    return !!m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 31));
-}
-const configEnvSupport = new Map();
-function takesConfigEnv(git) {
-    if (!configEnvSupport.has(git)) {
-        let ok = false;
-        try {
-            ok = versionTakesConfigEnv(execFileSync(git, ['--version'], spawnOpts({ encoding: 'utf8', timeout: 5000 }, false)));
-        } catch { ok = false; }
-        configEnvSupport.set(git, ok);
+// A filter key this module can turn off: a driver name of one or more bytes
+// from [A-Za-z0-9._-] and a variable from [A-Za-z0-9-]. The name runs to the
+// LAST dot, as git splits it. Any other filter key is refused, not skipped:
+// naming the drivers one shape at a time is how an empty name and a name that
+// is not valid UTF-8 kept running after their neighbours were turned off.
+const SAFE_FILTER_KEY = /^filter\.([A-Za-z0-9._-]+)\.([A-Za-z0-9-]+)$/;
+const DRIVER_VARS = new Set(['clean', 'smudge', 'process']);
+const FILTER_PREFIX = 'filter.';
+
+// A key the config read sets on itself and expects back. A git older than 2.31
+// ignores GIT_CONFIG_COUNT, so the key is missing and any override sent the
+// same way would silently not apply. The name is random per process, so a
+// repository cannot define it to fake the answer.
+const PROBE_KEY = `filter.trusted-git-probe-${crypto.randomBytes(8).toString('hex')}.probe`;
+
+// The overrides for the NUL-terminated key list of `git config -z
+// --name-only --list`, read as raw bytes: [key, ''] and [required key,
+// 'false'] for every clean, smudge or process command, so none can start.
+// null, and so nothing runs, when any byte is unaccounted for: output that does
+// not end in NUL, an empty record, a filter key outside SAFE_FILTER_KEY, or
+// driver commands with no probe key to show the overrides would apply.
+function filterPairs(buf, probe = PROBE_KEY) {
+    if (!Buffer.isBuffer(buf) || (buf.length && buf[buf.length - 1] !== 0)) return null;
+    const pairs = [];
+    let probed = false;
+    for (let at = 0; at < buf.length;) {
+        const end = buf.indexOf(0, at);
+        const rec = buf.subarray(at, end);
+        at = end + 1;
+        if (!rec.length) return null;
+        // Any case of "filter." is judged here: git prints the section in lower
+        // case, and a key that somehow is not must not slip past as another section.
+        if (rec.subarray(0, FILTER_PREFIX.length).toString('latin1').toLowerCase() !== FILTER_PREFIX) continue;
+        // latin1 maps each byte to one character, so a byte outside the class,
+        // valid UTF-8 or not, fails the match.
+        const key = rec.toString('latin1');
+        if (key === probe) { probed = true; continue; }
+        const m = SAFE_FILTER_KEY.exec(key);
+        if (!m) return null;
+        if (DRIVER_VARS.has(m[2].toLowerCase())) pairs.push([key, ''], [`filter.${m[1]}.required`, 'false']);
     }
-    return configEnvSupport.get(git);
+    return pairs.length && !probed ? null : pairs;
 }
 
-// [key, ''] and [required key, 'false'] for every filter driver the
-// repository configures, so no clean, smudge or process command can start.
-// Reading config runs nothing. null when the drivers cannot all be turned off:
-// the config could not be read, a name cannot be expressed, or git is too old
-// to take the overrides. The caller then runs nothing.
-function filterOff(git, repoDir) {
-    let out = '';
+// The filter overrides for one content command, read with the caller's own
+// env so the read sees every filter the command will. Reading config runs
+// nothing. null when the drivers cannot all be turned off; the caller then
+// runs nothing.
+function filterOff(git, repoDir, env) {
+    let out;
     try {
-        out = execFileSync(git, ['-C', repoDir, ...BASE_ARGS, 'config', '-z', '--name-only', '--get-regexp', '^filter\\.'],
-            spawnOpts({ encoding: 'utf8', timeout: 5000 }, false));
-    } catch (e) {
-        // Status 1 is "no filter configured". Anything else is unknown.
-        return e && e.status === 1 ? [] : null;
+        out = execFileSync(git, ['-C', repoDir, ...BASE_ARGS, 'config', '-z', '--name-only', '--list'],
+            spawnOpts({ timeout: 5000, env }, false, [[PROBE_KEY, 'on']]));
+    } catch {
+        return null;
     }
-    const pairs = [];
-    for (const key of out.split('\0')) {
-        const m = /^filter\.([\s\S]+)\.(clean|smudge|process)$/i.exec(key);
-        if (!m) continue;
-        if (/[\r\n]/.test(m[1])) return null;
-        pairs.push([key, ''], [`filter.${m[1]}.required`, 'false']);
-    }
-    if (pairs.length && !takesConfigEnv(git)) return null;
-    return pairs;
+    return filterPairs(out);
 }
 
 // Commands that re-hash working-tree files, and so can reach a filter driver.
@@ -206,9 +223,9 @@ function gitFor(repoDir, { git, untrusted, slugs } = {}) {
 // writes to on purpose: plain arguments and no network block, so only WHICH git
 // runs is guarded. Never pass it for a folder the session merely opened.
 // The argument list and filter overrides for one call, or null when it must not run.
-function prepare(git, repoDir, args, plain) {
+function prepare(git, repoDir, args, plain, env) {
     if (plain) return { argv: ['-C', repoDir, '--no-pager', ...args], pairs: [] };
-    const pairs = CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir) : [];
+    const pairs = CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir, env) : [];
     if (!pairs) return null;
     const cmd = SUBMODULE_FLAG.has(args[0]) ? [args[0], '--ignore-submodules=all', ...args.slice(1)] : args;
     return { argv: ['-C', repoDir, ...BASE_ARGS, ...cmd], pairs };
@@ -222,7 +239,7 @@ function runGit(repoDir, args, opts = {}) {
     const dir = path.resolve(repoDir);
     const git = gitFor(dir, { git: given, untrusted, slugs });
     if (!git) throw noGit();
-    const prep = prepare(git, dir, args, plain || trustRepo);
+    const prep = prepare(git, dir, args, plain || trustRepo, exec.env);
     if (!prep) throw refused();
     return execFileSync(git, prep.argv, spawnOpts(exec, trustRepo, prep.pairs));
 }
@@ -235,7 +252,7 @@ function spawnGit(repoDir, args, opts = {}) {
         const dir = path.resolve(repoDir);
         const git = gitFor(dir, { git: given, untrusted, slugs });
         if (!git) return { status: null, stdout: '', stderr: '', error: noGit() };
-        const prep = prepare(git, dir, args, plain || trustRepo);
+        const prep = prepare(git, dir, args, plain || trustRepo, exec.env);
         if (!prep) return { status: null, stdout: '', stderr: '', error: refused() };
         return spawnSync(git, prep.argv, spawnOpts({ stdio: ['ignore', 'pipe', 'pipe'], ...exec }, trustRepo, prep.pairs));
     } catch (error) {
@@ -243,4 +260,4 @@ function spawnGit(repoDir, args, opts = {}) {
     }
 }
 
-module.exports = { resolveGit, runGit, spawnGit, gitEnv, insideWorkspace, slugOf, versionTakesConfigEnv, BASE_ARGS };
+module.exports = { resolveGit, runGit, spawnGit, gitEnv, insideWorkspace, slugOf, filterPairs, BASE_ARGS };
