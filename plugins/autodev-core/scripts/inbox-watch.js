@@ -72,11 +72,13 @@ const stripUntrusted = (v) => {
     //    character hidden inside the tag makes the tag invisible to the tag
     //    strip, and the control strip running afterwards then reassembles the
     //    halves into a working delimiter. Zero-width and BOM characters go for
-    //    the same reason. U+2028/U+2029/U+0085 become a space rather than vanishing,
-    //    which is what makes that variant harmless.
+    //    the same reason, and so do C1 controls and the bidi overrides and
+    //    isolates, which can reorder what a reader sees. U+2028/U+2029/U+0085
+    //    become a space rather than vanishing, which is what makes that
+    //    variant harmless, so the line-break replace must run first.
     let s = String(v == null ? '' : v)
         .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ')
-        .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u2060\uFEFF]/g, '');
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '');
     // 2. TAGS TO A FIXED POINT, not once. Removing the inner tag from
     //    `</untrusted-file-dat</untrusted-file-data>a>` joins the outer halves
     //    into a valid delimiter, so one pass reconstitutes exactly what it just
