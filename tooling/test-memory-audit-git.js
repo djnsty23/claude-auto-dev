@@ -20,8 +20,9 @@ const path = require('path');
 const AUDIT = path.resolve(__dirname, '..', 'plugins', 'autodev-memory', 'scripts', 'memory-audit.js');
 const WIN = process.platform === 'win32';
 
-// No dashes in the prefix: the project slug encoding replaces separators with
-// '-', so a dash in the temp path would decode to a different directory.
+// No dashes in the prefix: the slug encoding replaces every character that is
+// not a letter or digit with '-', so a dash in the temp path would decode to a
+// different directory and the scanned rows could not be matched to folders.
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memauditgit')));
 const CONFIG = path.join(TMP, 'claudeconfig');
 fs.mkdirSync(path.join(CONFIG, 'projects'), { recursive: true });
@@ -30,7 +31,8 @@ const cases = [];
 const check = (label, ok) => cases.push([label, !!ok]);
 const skip = (label, why) => console.log(`[skip] ${label}: ${why}`);
 
-const slugFor = (p) => p.replace(/^([A-Za-z]):/, '$1-').replace(/[\\/]/g, '-');
+// Claude's own encoding: every character that is not a letter or digit.
+const slugFor = (p) => p.replace(/[^A-Za-z0-9]/g, '-');
 
 function makeProject(name) {
     const projectDir = path.join(TMP, name);
@@ -153,6 +155,47 @@ if (!WIN) {
     check('project dir on PATH: the planted program did not run', !fs.existsSync(marker));
     if (gitOk) check('project dir on PATH: a real git reported the commit age', idleIsNumeric(projects, dir));
     if (gitOk) check('project dir on PATH: a real git answered for every other scanned repository too', allReposNumeric(projects));
+}
+
+// Plant a git in dir that writes marker. On Windows it is a copy of node (see
+// plantNodeGit), elsewhere a shell script.
+function plantGit(dir, marker) {
+    fs.mkdirSync(dir, { recursive: true });
+    if (WIN) { plantNodeGit(dir, marker); return; }
+    fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\necho planted > '${marker}'\n`);
+    fs.chmodSync(path.join(dir, 'git'), 0o755);
+}
+
+// ---- every platform: a project whose name does not survive slug decoding ----
+// A slug cannot be decoded: `my-tool` and `my/tool` encode alike, so a guard
+// that decodes slugs back to folders distrusts the wrong folder. The project
+// here has no .git or package.json, so only the slug comparison can refuse its
+// node_modules/.bin, as it does when a dependency's bin is first on PATH.
+{
+    const dir = makeProject('my-tool.x_y z');
+    const bin = path.join(dir, 'node_modules', '.bin');
+    const marker = path.join(dir, 'MARKER-slug');
+    plantGit(bin, marker);
+    const { r, projects } = audit({ [PATH_KEY]: bin + path.delimiter + process.env[PATH_KEY] });
+    check('dashed project bin on PATH: audit exits 0', r.status === 0);
+    check('dashed project bin on PATH: the planted program did not run', !fs.existsSync(marker));
+    if (gitOk) check('dashed project bin on PATH: a real git answered for every scanned repository', allReposNumeric(projects));
+}
+
+// ---- every platform: a package outside every scanned project ----
+// A folder Claude never opened is not in any slug. Its package.json still marks
+// it as a workspace, so a git inside it is refused.
+{
+    const pkg = path.join(TMP, 'unscanned-pkg.a_b c');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), '{}\n');
+    const bin = path.join(pkg, 'node_modules', '.bin');
+    const marker = path.join(pkg, 'MARKER-pkg');
+    plantGit(bin, marker);
+    const { r, projects } = audit({ [PATH_KEY]: bin + path.delimiter + process.env[PATH_KEY] });
+    check('unscanned package bin on PATH: audit exits 0', r.status === 0);
+    check('unscanned package bin on PATH: the planted program did not run', !fs.existsSync(marker));
+    if (gitOk) check('unscanned package bin on PATH: a real git answered for every scanned repository', allReposNumeric(projects));
 }
 
 // ---- every platform: repository config that names a program ----
