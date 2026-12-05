@@ -139,6 +139,10 @@ enqueue` carries three things:
   the task is not queueable as one unit: split the part that can land from the
   decision, and raise the decision yourself.
 
+**A brief for a ledger goal carries its completion contract.** Paste the block that
+`scripts/goal-loop.js brief <id>` prints: the worker prints `GOAL-DONE <id>` only after
+`goal-loop.js done <id>` exits 0, which re-runs every condition, quality ones included.
+
 Leave a task out of the queue, rather than choosing a smaller one, when it cannot
 meet both. A run that is trivial so that it gets accepted inflates the delivery
 window it is graded by and proves nothing.
