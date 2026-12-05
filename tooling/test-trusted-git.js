@@ -163,6 +163,39 @@ if (!gitOk) {
         tgm.gitEnv({}).GIT_NO_LAZY_FETCH === '1' && tgm.gitEnv({}).GIT_ALLOW_PROTOCOL === 'none');
 }
 
+// ---- the options every git spawn receives, read from the calls themselves ----
+// Each copy is loaded fresh with child_process wrapped, so the options are the
+// ones really passed: no console window, no shell, and this module's own
+// folder as cwd, never the project.
+if (!gitOk) {
+    skip('spawn options', 'no git on PATH');
+} else {
+    const cp = require('child_process');
+    const { d } = repoAt('spawnopts');
+    g(d, 'config', 'filter.ev.clean', 'true');
+    fs.writeFileSync(path.join(d, '.gitattributes'), '*.txt filter=ev\n');
+    for (const copy of COPIES) {
+        const which = path.basename(path.dirname(path.dirname(copy)));
+        const seen = [];
+        const real = { execFileSync: cp.execFileSync, spawnSync: cp.spawnSync };
+        cp.execFileSync = (file, args, opts) => { seen.push(opts || {}); return real.execFileSync(file, args, opts); };
+        cp.spawnSync = (file, args, opts) => { seen.push(opts || {}); return real.spawnSync(file, args, opts); };
+        delete require.cache[require.resolve(copy)];
+        try {
+            const fresh = require(copy);
+            fresh.spawnGit(d, ['status', '--short'], { encoding: 'utf8', env: stockEnv() });
+            fresh.runGit(d, ['rev-parse', 'HEAD'], { encoding: 'utf8', env: stockEnv() });
+        } finally {
+            Object.assign(cp, real);
+            delete require.cache[require.resolve(copy)];
+        }
+        const bad = seen.filter((o) => o.windowsHide !== true || o.shell !== false || o.cwd !== path.dirname(copy));
+        check(`spawn options (${which}): config read, version, status and rev-parse all spawned`, seen.length >= 4, `${seen.length} spawns`);
+        check(`spawn options (${which}): every spawn hides its window, uses no shell and runs from the module folder`,
+            bad.length === 0, JSON.stringify(bad.map((o) => ({ windowsHide: o.windowsHide, shell: o.shell, cwd: o.cwd }))));
+    }
+}
+
 // ---- filters that cannot all be turned off: git is not run at all ----
 // The overrides travel in GIT_CONFIG_COUNT, which git before 2.31 ignores, and
 // they need the filter names, which an unreadable config does not give.
