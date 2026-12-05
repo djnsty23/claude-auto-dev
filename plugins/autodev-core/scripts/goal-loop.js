@@ -310,7 +310,8 @@ function owner(g, ms = nowMs()) {
         else why.push(`${w.pr} ${s.state === 'OPEN' ? `idle ${Math.round(hoursSince(s.updatedAt, ms))}h` : s.state}`);
     }
     if (w.mission_cwd) {
-        const q = missionQueue().read(expand(w.mission_cwd));
+        let q;
+        try { q = missionQueue().read(expand(w.mission_cwd)); } catch (e) { return { live: false, unknown: `mission queue at ${w.mission_cwd}: ${clip(e.message, 120)}`, why: 'mission queue unreadable' }; }
         const active = q && q.items.some((i) => ['pending', 'inflight'].includes(i.state));
         if (active && hoursSince(q.updatedAt, ms) < win) return { live: true, why: `mission queue active ${hoursSince(q.updatedAt, ms).toFixed(1)}h ago` };
         why.push(q ? 'mission queue idle' : 'no mission queue');
@@ -337,7 +338,7 @@ function stalledGoals(goals, ms = nowMs()) {
         if (idle < win && !waitExpired) continue;
         const o = owner(g, ms);
         if (o.live) continue;
-        if (o.unknown) { errors.push({ id: g.id, error: o.unknown }); continue; }
+        if (o.unknown) { errors.push({ id: g.id, error: o.unknown, rev: Number(g.rev) || 0 }); continue; }
         out.push({ goal: g, unmet, idleHours: Math.round(idle), owner: o.why });
     }
     return { stalled: out, errors };
@@ -487,6 +488,7 @@ function cmdCondition(args) {
         else {
             if (c.kind !== 'manual') throw new Usage(`${cid} is a ${c.kind} condition: only a manual one is closed by hand`);
             c.closed_by_owner = { at: iso(), note };
+            c.last = { at: iso(), ...evaluate(c) };
             g.last_progress_at = iso();
         }
         logEvent(g, `condition-${op}d`, { cid, by: 'owner', note });
@@ -545,6 +547,7 @@ function cmdJudge(args) {
     let text;
     try { text = fs.readFileSync(expand(read), 'utf8'); } catch { throw new Usage(`cannot read ${read}`); }
     c.verdict = { at: iso(), result: verdict, source: read, sha256: crypto.createHash('sha256').update(text).digest('hex'), excerpt: clip(text, 600) };
+    c.last = { at: iso(), ...evaluate(c) };
     if (verdict === 'met') g.last_progress_at = iso();
     logEvent(g, 'judged', { cid, verdict });
     save(g);
@@ -683,6 +686,8 @@ function cmdTick(args) {
         if (lines.some((l) => l.startsWith(`- goal | ${e.id} | error`))) continue;
         let g = null;
         try { g = load(e.id); } catch { /* corrupt: report every time */ }
+        // The owner changed it while owners were read: the next tick re-reads it.
+        if (g && e.rev !== undefined && (Number(g.rev) || 0) !== e.rev) continue;
         const prev = g && g.last_errors && g.last_errors.owner;
         if (prev && prev.key === e.error && hoursSince(prev.at, ms) < 24) continue;
         if (g) { g.last_errors = { ...(g.last_errors || {}), owner: { key: e.error, at: iso(ms) } }; save(g); }

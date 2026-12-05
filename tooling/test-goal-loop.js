@@ -363,6 +363,22 @@ try {
         check('judge-path-case-insensitive-on-windows', r.code === 0, r.err);
     }
 
+    // A live mission queue is a live owner. A manual close shows as met at once, before any check.
+    const vcwd = path.join(TMP, 'proj-victor');
+    fs.mkdirSync(vcwd);
+    spawnSync(process.execPath, [mq, 'start', '--mission', 'victor-fixture', '--cwd', vcwd], { env: menv, windowsHide: true });
+    spawnSync(process.execPath, [mq, 'add', 'step-one', '--cwd', vcwd], { env: menv, windowsHide: true });
+    add2('victor', [UNMET_CMD, { kind: 'manual', text: 'client signed off' }]);
+    run2(['assign', 'victor', '--mission-cwd', vcwd]);
+    const v = goal2('victor'); v.last_progress_at = at(30);
+    fs.writeFileSync(path.join(G2.AUTODEV_GOALS_DIR, 'victor.json'), JSON.stringify(v));
+    const qf = fs.readdirSync(MISSIONS, { recursive: true }).map((f) => path.join(MISSIONS, f)).filter((f) => f.endsWith('.json') && fs.readFileSync(f, 'utf8').includes('step-one'));
+    for (const f of qf) { const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.updatedAt = NOW; fs.writeFileSync(f, JSON.stringify(j)); }
+    r = run2(['stalled'], NOW);
+    check('stalled-silent-with-live-mission', qf.length === 1 && !/victor \| stalled/.test(r.out), `${qf.length} ${r.out}`);
+    run2(['condition', 'victor', 'close', 'c2', '--by-owner', '--note', 'signed on the call']);
+    check('manual-close-shows-met-at-once', (goal2('victor').done_when[1].last || {}).result === 'met', JSON.stringify(goal2('victor').done_when[1].last));
+
     // A goal with no conditions says so.
     run2(['add', 'sierra', '--title', 'Fixture goal sierra']);
     r = run2(['stalled'], at(-30));
