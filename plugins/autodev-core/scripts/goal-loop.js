@@ -333,7 +333,8 @@ function stalledGoals(goals, ms = nowMs()) {
         if (g.done_when.length && !unmet.length && hasQuality(g)) continue;
         const win = g.stale_after_hours || DEFAULT_STALE_HOURS;
         const idle = hoursSince(g.last_progress_at || g.created_at, ms);
-        if (idle < win) continue;
+        const waitExpired = g.state === 'waiting' && !!g.waiting;
+        if (idle < win && !waitExpired) continue;
         const o = owner(g, ms);
         if (o.live) continue;
         if (o.unknown) { errors.push({ id: g.id, error: o.unknown }); continue; }
@@ -354,6 +355,7 @@ function signoffLine(signoff) {
 
 function nextAction(s) {
     const g = s.goal;
+    if (!g.done_when.length) return `add conditions: goal-loop.js condition ${g.id} add --spec '<json>'`;
     if (!s.unmet.length) return `add a quality condition, or it never closes: goal-loop.js condition ${g.id} add --spec '{..."quality":true}'`;
     if (g.next) return clip(g.next, 160);
     if (g.state === 'waiting') return `waiting on ${g.waiting && g.waiting.on} expired: chase them or re-date it`;
@@ -365,7 +367,7 @@ function stalledLines(s) {
     const g = s.goal;
     return [
         `- goal | ${g.id} | stalled ${s.idleHours}h, ${s.owner} | ${clip(g.title, 80)}`,
-        `- goal | ${g.id} | unmet | ${s.unmet.length ? s.unmet.map((c) => `${c.id} ${describe(c)}`).join('; ') : 'every condition met, but none is a quality condition'}`,
+        `- goal | ${g.id} | unmet | ${s.unmet.length ? s.unmet.map((c) => `${c.id} ${describe(c)}`).join('; ') : g.done_when.length ? 'every condition met, but none is a quality condition' : 'no conditions yet'}`,
         `- goal | ${g.id} | next | ${nextAction(s)}`,
     ];
 }
@@ -503,7 +505,8 @@ function cmdAssign(args) {
     const mission = takeFlag(args, 'mission-cwd');
     if (pr && !parsePr(pr)) throw new Usage('--pr wants owner/repo#N');
     g.working_on = { ...(g.working_on || {}), ...(session ? { session } : {}), ...(pr ? { pr } : {}), ...(mission ? { mission_cwd: mission } : {}) };
-    g.last_progress_at = iso();
+    // A new owner restarts the stale clock. Clearing a dead owner does not.
+    if (session || pr || mission) g.last_progress_at = iso();
     logEvent(g, 'assigned', { working_on: g.working_on });
     save(g);
     console.log(`${g.id} working_on ${JSON.stringify(g.working_on)}`);
@@ -602,20 +605,22 @@ function cmdDone(args) {
     const g = load(args.shift());
     if (!isOpen(g)) throw new Usage(`goal ${g.id} is already ${g.state}`);
     const res = checkGoal(g);
-    if (!g.done_when.length) { save(g); console.log(`refused: ${g.id} has no conditions`); return 1; }
+    // The checks can take minutes. An owner's write meanwhile wins, and the worker runs done again.
+    const changed = () => { console.log(`refused: ${g.id} changed while it was checked: run done again`); return 2; };
+    if (!g.done_when.length) { if (!saveIfUnchanged(g)) return changed(); console.log(`refused: ${g.id} has no conditions`); return 1; }
     if (!hasQuality(g)) {
         logEvent(g, 'done-refused', { reason: 'no quality condition' });
-        save(g);
+        if (!saveIfUnchanged(g)) return changed();
         console.log(`refused: ${g.id} has no quality condition. Working is not done: add one with "quality": true`);
         return 1;
     }
     if (!closeIfMet(g, res, 'done')) {
         logEvent(g, 'done-refused', { unmet: res.unmet.map((c) => c.id), unknown: res.unknown.map((c) => c.id) });
-        save(g);
+        if (!saveIfUnchanged(g)) return changed();
         for (const c of [...res.unmet, ...res.unknown]) console.log(`refused: ${c.id} ${c.last.result}: ${describe(c)} | ${c.last.evidence}`);
         return res.unknown.length && !res.unmet.length ? 2 : 1;
     }
-    save(g);
+    if (!saveIfUnchanged(g)) return changed();
     console.log(`GOAL-DONE ${g.id}`);
     return 0;
 }
