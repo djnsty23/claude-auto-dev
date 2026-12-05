@@ -233,7 +233,7 @@ if (!gitOk) {
 
 let failed = 0;
 for (const [label, ok] of cases) {
-    console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`);
+    if (!ok) console.log(`FAIL  ${label}`);
     if (!ok) failed++;
 }
 console.log(`\n${cases.length - failed}/${cases.length} passed${controlRan ? '' : ' (no positive control ran)'}`);
