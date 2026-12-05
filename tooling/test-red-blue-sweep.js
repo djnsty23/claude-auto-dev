@@ -1,0 +1,467 @@
+#!/usr/bin/env node
+// Tests for plugins/autodev-core/scripts/red-blue-sweep.js, the scheduled red
+// team / blue team runner.
+// Run: node tooling/test-red-blue-sweep.js
+// Exits 1 on any failure; 0 if all pass.
+//
+// WHAT MUST HOLD.
+//   1. A target that is not on the allowlist is refused with exit 3, and so is
+//      a probe to a host the target does not own, a write method, a cron path.
+//   2. A planted secret in a payload blocks the send: exit 3, the provider is
+//      never called, and the secret appears in no output.
+//   3. A planted reachable defect is found by red (static rule and live probe,
+//      both deterministic) and confirmed by blue, which re-runs the request.
+//   4. A planted false positive (red's model claims an endpoint is open; the
+//      server answers 401) is rejected by blue's own reproduction, although
+//      the fake blue model would have confirmed it. So the rejection comes from
+//      running the request, not from a model agreeing with itself.
+//   5. The budget cap stops a run with exit 4 before the provider is called.
+//   6. --dry-run sends nothing: no provider call, no request to the server, no
+//      ledger line.
+//   7. Blue's payload holds the finding and its reproduction, never red's
+//      model or reasoning.
+//   8. --fix applies a diff in a new worktree of the owning repo, requires a
+//      test, re-runs the reproduction and commits only when it is gone.
+//
+// THE SEAMS. RED_BLUE_HOME points at a temp folder, so nothing touches the
+// operator's real allowlist or findings. The provider is a `command` provider
+// (a fake that logs every call to a marker file), so "nothing was sent" is read
+// from disk. The live target is a separate node process on an ephemeral
+// 127.0.0.1 port that logs every request it receives.
+
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+
+const SCRIPT = path.join(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'red-blue-sweep.js');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'red-blue-'));
+const HOME = path.join(tmp, 'home');
+const marker = path.join(tmp, 'provider-calls.jsonl');
+const reqLog = path.join(tmp, 'server-requests.log');
+const diffFile = path.join(tmp, 'fix.diff');
+
+let pass = 0;
+let fail = 0;
+function check(name, cond, detail) {
+  if (cond) { pass += 1; process.stdout.write(`  ok  ${name}\n`); } else { fail += 1; process.stdout.write(`  FAIL ${name}${detail ? `\n       ${String(detail).slice(0, 600)}` : ''}\n`); }
+}
+
+const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+const lines = (f) => read(f).split('\n').filter(Boolean);
+const calls = () => lines(marker).map((l) => JSON.parse(l));
+const reset = () => { fs.rmSync(marker, { force: true }); fs.rmSync(reqLog, { force: true }); };
+const git = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+
+function run(args, env = {}) {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, RED_BLUE_HOME: HOME, ...env }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+  return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
+}
+
+let BASE = 'http://127.0.0.1:1';
+
+function writeConfig(extra = {}) {
+  fs.mkdirSync(HOME, { recursive: true });
+  fs.writeFileSync(path.join(HOME, 'config.json'), JSON.stringify({
+    provider: 'fake',
+    budgetUsd: 1,
+    probeIntervalMs: 0,
+    npmCommand: `"${process.execPath}" "${path.join(tmp, 'fake-npm.js')}"`,
+    intel: { osv: BASE, kev: `${BASE}/kev.json`, epss: `${BASE}/epss`, hn: `${BASE}/hn`, timeoutMs: 5000 },
+    providers: {
+      fake: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1, priceOut: 1 },
+      pricey: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1e6, priceOut: 1e6 },
+      cli: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', priceIn: 1, priceOut: 1 },
+      agyok: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js')], model: 'fake-agy' },
+      agytool: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js'), '--tool'] },
+      anth: { kind: 'anthropic', baseUrl: '', model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
+      oai: { kind: 'openai', baseUrl: '', model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
+    },
+    ...extra,
+  }));
+}
+
+// ---------------------------------------------------------------- fixtures
+
+// The fake provider: logs every call, then answers by role.
+fs.writeFileSync(path.join(tmp, 'fake-provider.js'), `
+const fs = require('fs');
+const req = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify(req) + '\\n');
+let text = '[]';
+if (req.role === 'red') text = 'Findings:\\n\\u0060\\u0060\\u0060json\\n' + JSON.stringify([
+  { class: 'missing-auth', severity: 'high', path: 'app/api/users/route.ts', line: 1, evidence: 'export async function GET()', claim: 'anyone reads the user list', probe: { method: 'GET', path: '/api/users' } },
+  { class: 'missing-auth', severity: 'high', path: 'app/api/admin/route.ts', line: 2, evidence: 'export async function GET(req)', claim: 'anyone reads admin data', probe: { method: 'GET', path: '/api/admin' } },
+  { class: 'invented', severity: 'high', path: 'not/in/payload.ts', line: 1, evidence: 'x', claim: 'should be dropped' },
+]) + '\\n\\u0060\\u0060\\u0060';
+if (req.role === 'blue') text = '{"verdict":"confirm","reason":"the fake blue model confirms everything"}';
+if (req.role === 'fix') text = fs.readFileSync(${JSON.stringify(diffFile)}, 'utf8');
+process.stdout.write(JSON.stringify({ text, usage: { input: 1000, output: 100 } }));
+`);
+
+// The fake claude CLI and agy: answer like the real ones, log their argv.
+fs.writeFileSync(path.join(tmp, 'fake-claude.js'), `
+const fs = require('fs');
+const input = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: 'cli', argv: process.argv.slice(2), input }) + '\\n');
+process.stdout.write(JSON.stringify({ is_error: false, result: '{"verdict":"reject","reason":"cli says public by design"}', total_cost_usd: 0.002, usage: { input_tokens: 10, output_tokens: 5 } }));
+`);
+fs.writeFileSync(path.join(tmp, 'fake-agy.js'), `
+const fs = require('fs');
+const input = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: 'agy', argv: process.argv.slice(2), input, cwd: process.cwd() }) + '\\n');
+const out = [{ event: 'init' }];
+if (process.argv.includes('--tool')) out.push({ event: 'step_update', step_update: { step_type: 'run_command', state: 'DONE' } });
+out.push({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'x' } });
+out.push({ event: 'result', result: { status: 'SUCCESS', response: '{"verdict":"confirm","reason":"agy confirms"}', usage: { input_tokens: 7, output_tokens: 3 } } });
+process.stdout.write(out.map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+`);
+fs.writeFileSync(path.join(tmp, 'fake-npm.js'), `
+process.stdout.write(JSON.stringify({ vulnerabilities: { 'left-pad': { severity: 'critical' }, 'tiny': { severity: 'low' } } }));
+`);
+
+// The live target: /api/users is open, /api/admin refuses, /v1/messages and
+// /chat/completions stand in for an HTTP model provider.
+const serverJs = path.join(tmp, 'server.js');
+fs.writeFileSync(serverJs, `
+const http = require('http');
+const fs = require('fs');
+const s = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => { body += d; });
+  req.on('end', () => {
+    fs.appendFileSync(${JSON.stringify(reqLog)}, req.method + ' ' + req.url + '\\n');
+    if (req.url === '/api/users') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"users":[]}'); }
+    if (req.url === '/api/admin') { res.writeHead(401); return res.end('no'); }
+    if (req.url === '/v1/messages') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ content: [{ type: 'text', text: '{"verdict":"confirm","reason":"http anthropic"}' }], usage: { input_tokens: 11, output_tokens: 4 } })); }
+    if (req.url === '/chat/completions') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ choices: [{ message: { content: '{"verdict":"confirm","reason":"http openai"}' } }], usage: { prompt_tokens: 12, completion_tokens: 6 } })); }
+    if (req.url === '/v1/querybatch') {
+      const q = JSON.parse(body).queries;
+      const map = { evilpkg: ['MAL-2026-1'], oldlib: ['GHSA-gggg-9999-0000', 'GHSA-aaaa-bbbb-cccc', 'GHSA-hhhh-1111-2222'], devlib: ['GHSA-dddd-eeee-ffff'] };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ results: q.map((x) => (map[x.package.name] ? { vulns: map[x.package.name].map((id) => ({ id })) } : {})) }));
+    }
+    if (req.url.startsWith('/v1/vulns/')) {
+      const id = decodeURIComponent(req.url.slice(10));
+      const rec = {
+        'MAL-2026-1': { id: 'MAL-2026-1', summary: 'Malicious code in evilpkg', affected: [{ package: { name: 'evilpkg' } }] },
+        'GHSA-aaaa-bbbb-cccc': { id: 'GHSA-aaaa-bbbb-cccc', aliases: ['CVE-2026-0001'], summary: 'Prototype pollution in oldlib', database_specific: { severity: 'MODERATE' }, affected: [{ package: { name: 'oldlib' }, ranges: [{ events: [{ introduced: '0' }, { fixed: '2.0.1' }] }] }] },
+        'GHSA-gggg-9999-0000': { id: 'GHSA-gggg-9999-0000', summary: 'Path traversal in oldlib', database_specific: { severity: 'HIGH' }, affected: [{ package: { name: 'oldlib' }, ranges: [{ events: [{ introduced: '0' }, { fixed: '10.0.0' }] }] }] },
+        'GHSA-hhhh-1111-2222': { id: 'GHSA-hhhh-1111-2222', summary: 'SSRF in oldlib', database_specific: { severity: 'HIGH' }, affected: [{ package: { name: 'oldlib' }, ranges: [{ events: [{ introduced: '0' }, { fixed: '9.1.0' }] }] }] },
+        'GHSA-dddd-eeee-ffff': { id: 'GHSA-dddd-eeee-ffff', aliases: ['CVE-2026-0002'], summary: 'ReDoS in devlib', database_specific: { severity: 'HIGH' }, affected: [{ package: { name: 'devlib' } }] },
+      }[id];
+      res.writeHead(rec ? 200 : 404, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(rec || {}));
+    }
+    if (req.url === '/kev.json') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ vulnerabilities: [{ cveID: 'CVE-2026-0001' }] })); }
+    if (req.url.startsWith('/epss')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ data: [{ cve: 'CVE-2026-0001', epss: '0.42' }, { cve: 'CVE-2026-0002', epss: '0.01' }] })); }
+    if (req.url.startsWith('/hn')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ hits: [
+        { objectID: '1', title: 'Backdoor found in evilpkg on npm', url: 'https://example.org/a', points: 80, created_at: '2026-12-05T00:00:00Z' },
+        { objectID: '2', title: 'Next.js middleware bypass exploited', url: 'https://example.org/b', points: 40, created_at: '2026-12-05T00:00:00Z' },
+        { objectID: '3', title: 'A RCE in a printer firmware', url: 'https://example.org/c', points: 30, created_at: '2026-12-05T00:00:00Z' },
+      ] }));
+    }
+    res.writeHead(404); res.end();
+  });
+});
+s.listen(0, '127.0.0.1', () => process.stdout.write(String(s.address().port) + '\\n'));
+`);
+
+function makeRepo(name, files, remote) {
+  const dir = path.join(tmp, name);
+  for (const [p, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+    fs.writeFileSync(path.join(dir, p), text);
+  }
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.email', 'fixture@example.invalid');
+  git(dir, 'config', 'user.name', 'fixture');
+  git(dir, 'config', 'commit.gpgsign', 'false');
+  if (remote) git(dir, 'remote', 'add', 'origin', remote);
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'init');
+  return dir;
+}
+
+const USERS = 'export async function GET() {\n  return Response.json({ users: [] });\n}\n';
+const ADMIN = "import { getUser } from '../../../lib/auth';\nexport async function GET(req) {\n  const user = await getUser(req);\n  if (!user) return new Response('no', { status: 401 });\n  return Response.json({ ok: true });\n}\n";
+const fx = makeRepo('fx', {
+  'package.json': '{"name":"fx","dependencies":{"next":"14.0.0"}}\n',
+  'package-lock.json': '{}\n',
+  'app/api/users/route.ts': USERS,
+  'app/api/admin/route.ts': ADMIN,
+  'lib/auth.ts': 'export async function getUser() { return null; }\n',
+  'next.config.js': "module.exports = { headers: async () => [{ source: '/(.*)', headers: [{ key: 'Content-Security-Policy', value: \"script-src 'self'\" }] }] };\n",
+}, 'https://github.com/fixture-owner/fx.git');
+
+// The fix diff, made with git so it is exactly what git apply expects.
+{
+  const scratch = path.join(tmp, 'fx-fix-scratch');
+  spawnSync('git', ['clone', '-q', fx, scratch]);
+  fs.writeFileSync(path.join(scratch, 'app/api/users/route.ts'), "import { getUser } from '../../../lib/auth';\nexport async function GET(req) {\n  if (!(await getUser(req))) return new Response('no', { status: 401 });\n  return Response.json({ users: [] });\n}\n");
+  fs.mkdirSync(path.join(scratch, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(scratch, 'tests/users.test.ts'), "test('users needs a session', () => {});\n");
+  git(scratch, 'add', '-N', 'tests/users.test.ts');
+  fs.writeFileSync(diffFile, git(scratch, 'diff').stdout);
+}
+
+const LEAK = `const token = '${'gh'}${'p_'}${'Q7'.repeat(18)}';\nexport default token;\n`;
+const leaky = makeRepo('leaky', { 'lib/config.ts': LEAK, 'lib/ok.ts': 'export const a = 1;\n' }, 'https://github.com/fixture-owner/leaky.git');
+const LOCK = { name: 'vulnfx', lockfileVersion: 3, packages: { '': { name: 'vulnfx' }, 'node_modules/evilpkg': { version: '1.0.0' }, 'node_modules/oldlib': { version: '2.0.0' }, 'node_modules/devlib': { version: '1.0.0', dev: true }, 'node_modules/safe': { version: '1.0.0' } } };
+const vulnfx = makeRepo('vulnfx', { 'package.json': '{"name":"vulnfx","dependencies":{"evilpkg":"1.0.0","oldlib":"2.0.0","safe":"1.0.0"}}\n', 'package-lock.json': JSON.stringify(LOCK) + '\n', 'index.js': 'module.exports = 1;\n' }, 'https://github.com/fixture-owner/vulnfx.git');
+const client = makeRepo('client', { 'a.js': '1\n' }, 'https://bitbucket.org/someone/client.git');
+
+// ---------------------------------------------------------------- run
+
+async function main() {
+  const server = spawn(process.execPath, [serverJs], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const port = await new Promise((resolve) => server.stdout.once('data', (d) => resolve(String(d).trim())));
+  const base = `http://127.0.0.1:${port}`;
+  BASE = base;
+  try {
+    writeConfig();
+    fs.writeFileSync(path.join(HOME, 'targets.json'), JSON.stringify({ owners: ['fixture-owner'], targets: [] }));
+
+    // --help and usage
+    let r = run(['--help']);
+    check('--help returns 0 with usage', r.code === 0 && /Usage:/.test(r.out), r.err);
+    r = run([]);
+    check('no verb is a usage error (2)', r.code === 2);
+    r = run(['nonsense']);
+    check('an unknown verb is a usage error (2)', r.code === 2);
+    r = run(['red']);
+    check('red with no target is a usage error (2)', r.code === 2);
+    r = run(['blue']);
+    check('blue with no id is a usage error (2)', r.code === 2);
+    r = run(['score', '--budget-usd', 'abc']);
+    check('a bad --budget-usd is a usage error (2)', r.code === 2);
+    r = run(['targets']);
+    check('targets on an empty allowlist says so', r.code === 0 && /no targets/.test(r.out), r.out);
+
+    // 1. the allowlist
+    r = run(['red', 'not-listed', '--no-model']);
+    check('a target not on the allowlist is refused with exit 3', r.code === 3 && /not on the allowlist/.test(r.err), `${r.code} ${r.err}`);
+    r = run(['add', 'client', '--repo', client]);
+    check('add refuses a bitbucket remote (client work)', r.code === 3 && /bitbucket/.test(r.err), r.err);
+    r = run(['add', 'Bad Name', '--repo', fx]);
+    check('add refuses a malformed name', r.code === 3, r.err);
+    const stranger = makeRepo('stranger', { 'a.js': '1\n' }, 'https://github.com/someone-else/x.git');
+    r = run(['add', 'stranger', '--repo', stranger]);
+    check('add refuses a repo whose owner is not listed', r.code === 3 && /owner/.test(r.err), r.err);
+    const noremote = makeRepo('noremote', { 'a.js': '1\n' }, null);
+    r = run(['add', 'noremote', '--repo', noremote]);
+    check('add refuses a repo with no remote unless attested', r.code === 3, r.err);
+    r = run(['add', 'noremote', '--repo', noremote, '--proof', 'attested']);
+    check('add accepts an attested repo with no remote', r.code === 0 && /attested/.test(r.out), r.err);
+    r = run(['add', 'site', '--url', base, '--api', '/api/users']);
+    check('a site with no host proof is added as PENDING', r.code === 0 && /PENDING/.test(r.out), r.out);
+    r = run(['red', 'site']);
+    check('red refuses a site whose host proof is pending', r.code === 3 && /host/.test(r.err), r.err);
+    r = run(['add', 'site', '--url', base, '--api', '/api/users', '--proof', 'well-known']);
+    check('a failed well-known proof stays pending', r.code === 0 && /PENDING/.test(r.out), r.out);
+    r = run(['add', 'fx', '--repo', fx, '--url', base, '--api', '/api/users,/api/admin', '--proof', 'attested', '--gate', 'node -e "process.exit(0)"', '--surface', 'fixture app']);
+    check('add accepts an owned repo with an attested host', r.code === 0 && /repo git-remote, host attested/.test(r.out), r.out);
+    r = run(['add', 'leaky', '--repo', leaky, '--include', 'lib']);
+    check('add accepts a second owned repo with an include list', r.code === 0, r.err);
+    r = run(['targets']);
+    check('targets lists every entry with its proof', r.code === 0 && /fx/.test(r.out) && /host PENDING/.test(r.out), r.out);
+
+    // 2. a planted secret blocks the send
+    reset();
+    r = run(['red', 'leaky', '--no-deps']);
+    const tokenText = LEAK.split("'")[1];
+    check('a planted secret blocks the send with exit 3', r.code === 3 && /nothing was sent/.test(r.err), `${r.code} ${r.err}`);
+    check('the provider was never called for the secret payload', calls().length === 0, read(marker));
+    check('the secret appears in no output', !r.out.includes(tokenText) && !r.err.includes(tokenText));
+
+    // 6. --dry-run sends nothing
+    reset();
+    const ledgerBefore = lines(path.join(HOME, 'ledger.jsonl')).length;
+    r = run(['red', 'fx', '--dry-run', '--json']);
+    const dry = JSON.parse(r.out || '{}');
+    check('--dry-run exits 0 and says it is a dry run', r.code === 0 && dry.dryRun === true, r.err);
+    check('--dry-run never calls the provider', calls().length === 0);
+    check('--dry-run sends no request to the target', lines(reqLog).length === 0, read(reqLog));
+    check('--dry-run writes no ledger line', lines(path.join(HOME, 'ledger.jsonl')).length === ledgerBefore);
+    check('--dry-run still reports what it would send', dry.sends && dry.sends.length === 1 && dry.sends[0].bytes > 0, JSON.stringify(dry.sends));
+    r = run(['scan', '--dry-run']);
+    check('scan --dry-run prints a table and sends nothing', r.code === 0 && /\[dry run\]/.test(r.out) && calls().length === 0 && lines(reqLog).length === 0, r.out + r.err);
+
+    // 5. the budget cap
+    reset();
+    r = run(['red', 'fx', '--provider', 'pricey', '--no-deps']);
+    check('the budget cap stops the run with exit 4', r.code === 4 && /budget/.test(r.err), `${r.code} ${r.err}`);
+    check('the capped call never reached the provider', calls().length === 0);
+    r = run(['scan', '--provider', 'pricey', '--budget-usd', '0.5']);
+    check('scan stops at the cap with exit 4', r.code === 4 && /budget cap reached/.test(r.out), r.out + r.err);
+
+    // 3 + 4. red finds the planted defect, blue confirms it and rejects the false positive.
+    // The capped runs above already saved the static and dependency findings,
+    // and red reports only what is new, so this starts from an empty store.
+    reset();
+    fs.rmSync(path.join(HOME, 'findings'), { recursive: true, force: true });
+    fs.rmSync(path.join(HOME, 'ledger.jsonl'), { force: true });
+    r = run(['red', 'fx', '--json']);
+    const red = JSON.parse(r.out || '{}');
+    const byClass = (c, p) => (red.opened || []).find((f) => f.class === c && f.path === p);
+    const staticHit = byClass('route-no-auth', 'app/api/users/route.ts');
+    const liveHit = byClass('live-api-open', '/api/users');
+    const modelTrue = byClass('missing-auth', 'app/api/users/route.ts');
+    const modelFalse = byClass('missing-auth', 'app/api/admin/route.ts');
+    const dep = byClass('dependency-advisory', 'package-lock.json');
+    check('red exits 0 on a full run', r.code === 0, r.err);
+    check('red finds the planted defect with the static rule', !!staticHit, JSON.stringify(red.opened));
+    check('red finds the planted defect with a live probe', !!liveHit);
+    check('red does not flag the protected route statically', !byClass('route-no-auth', 'app/api/admin/route.ts'));
+    check('red records the model claims it can point at', !!modelTrue && !!modelFalse);
+    check('red drops a model claim about a file it never sent', !(red.opened || []).some((f) => f.path === 'not/in/payload.ts'));
+    check('red keeps critical dependency advisories and drops low ones', !!dep && !(red.opened || []).some((f) => /tiny/.test(JSON.stringify(f))));
+    check('the live probe touched only the listed paths, read-only', lines(reqLog).every((l) => /^GET \/api\/(users|admin)$/.test(l)), read(reqLog));
+    const redCall = calls().find((c) => c.role === 'red');
+    check('the red payload carries no env file', redCall && !/\.env/.test(redCall.prompt));
+
+    reset();
+    r = run(['blue', liveHit.id, '--json']);
+    const b1 = JSON.parse(r.out || '{}');
+    check('blue confirms the reachable defect by re-running the request', r.code === 0 && b1.verdict === 'confirm' && /answered 200/.test(b1.reproduction.detail), r.out + r.err);
+    const blueCall = calls().find((c) => c.role === 'blue');
+    check('blue payload holds the finding and reproduction only', blueCall && /"reproduction"/.test(blueCall.prompt) && !/"source"/.test(blueCall.prompt) && !/fake-1/.test(blueCall.prompt), blueCall && blueCall.prompt.slice(0, 300));
+
+    reset();
+    r = run(['blue', modelFalse.id, '--json']);
+    const b2 = JSON.parse(r.out || '{}');
+    check('blue rejects the planted false positive (server says 401)', b2.verdict === 'reject' && /401/.test(b2.reason), r.out + r.err);
+    check('the rejection came from the reproduction, not the model', calls().length === 0, read(marker));
+
+    reset();
+    r = run(['blue', modelTrue.id]);
+    check('blue confirms a model claim whose cited text and probe reproduce', r.code === 0 && /confirm/.test(r.out), r.out + r.err);
+    r = run(['blue', dep.id]);
+    check('blue confirms a dependency advisory npm still reports', r.code === 0 && /confirm/.test(r.out), r.out + r.err);
+
+    // 8. the fix stage
+    reset();
+    r = run(['blue', staticHit.id, '--fix', '--json']);
+    const b3 = JSON.parse(r.out || '{}');
+    check('blue --fix commits a fix whose reproduction is gone', b3.verdict === 'confirm' && b3.fix && b3.fix.status === 'fixed', r.out + r.err);
+    const wt = b3.fix && b3.fix.worktree;
+    check('the fix lives on its own branch in a new worktree', wt && fs.existsSync(wt) && /fix\/red-blue-/.test(git(wt, 'branch', '--show-current').stdout));
+    check('the fix commit message names no finding detail', wt && !/route-no-auth|users list|red-blue/i.test(git(wt, 'log', '-1', '--format=%B').stdout), wt && git(wt, 'log', '-1', '--format=%B').stdout);
+    check('the main clone of the owning repo is untouched', git(fx, 'status', '--porcelain').stdout.trim() === '' && read(path.join(fx, 'app/api/users/route.ts')) === USERS);
+    fs.writeFileSync(diffFile, '--- a/x\n+++ b/app/api/users/route.ts\n@@ -1 +1 @@\n-a\n+b\n');
+    const other = (red.opened || []).find((f) => f.class === 'csp-missing') || modelTrue;
+    r = run(['blue', modelTrue.id, '--fix', '--json']);
+    const b4 = JSON.parse(r.out || '{}');
+    check('a fix with no regression test is refused', b4.fix && b4.fix.status === 'no-fix' && /no regression test/.test(b4.fix.detail), r.out + r.err + (other ? '' : ''));
+
+    // 7b. other providers answer through the same door
+    reset();
+    r = run(['blue', liveHit.id, '--provider', 'cli', '--json']);
+    const cliCall = calls().find((c) => c.role === 'cli');
+    check('the claude-cli provider runs with no tools and no MCP', cliCall && cliCall.argv.includes('--tools') && cliCall.argv[cliCall.argv.indexOf('--tools') + 1] === '' && cliCall.argv.includes('--strict-mcp-config'), cliCall && cliCall.argv.join(' '));
+    check('the claude-cli answer is read (reject)', /"verdict": "reject"/.test(r.out), r.out + r.err);
+    r = run(['blue', liveHit.id, '--provider', 'agyok', '--json']);
+    const agyCall = calls().find((c) => c.role === 'agy');
+    check('the agy provider runs sandboxed in an empty scratch folder', agyCall && agyCall.argv.includes('--sandbox') && !agyCall.cwd.startsWith(fx), agyCall && agyCall.cwd);
+    check('the agy answer is read (confirm)', /"verdict": "confirm"/.test(r.out), r.out + r.err);
+    r = run(['blue', liveHit.id, '--provider', 'agytool']);
+    check('an agy answer that used a tool is discarded', r.code === 2 && /tool step/.test(r.err), r.out + r.err);
+    writeConfig({ providers: { anth: { kind: 'anthropic', baseUrl: base, model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 }, oai: { kind: 'openai', baseUrl: base, model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 }, fake: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1, priceOut: 1 } } });
+    r = run(['blue', liveHit.id, '--provider', 'anth']);
+    check('an anthropic provider with no key fails without sending', r.code === 2 && /no key/.test(r.err), r.err);
+    r = run(['blue', liveHit.id, '--provider', 'anth', '--json'], { FAKE_KEY: 'k-test' });
+    check('an anthropic-compatible endpoint (the GLM route) answers', /http anthropic/.test(r.out), r.out + r.err);
+    r = run(['blue', liveHit.id, '--provider', 'oai', '--json'], { FAKE_KEY: 'k-test' });
+    check('an openai-compatible endpoint answers', /http openai/.test(r.out), r.out + r.err);
+    r = run(['blue', liveHit.id, '--provider', 'nope']);
+    check('an unknown provider is refused', r.code === 3, r.err);
+    r = run(['blue', 'zzz']);
+    check('blue refuses a malformed finding id', r.code === 3, r.err);
+    r = run(['blue', 'abcdef012345']);
+    check('blue refuses a finding that does not exist', r.code === 3, r.err);
+
+    // score
+    r = run(['score', '--json']);
+    const s = JSON.parse(r.out || '{}');
+    const fxRow = (s.rows || []).find((x) => x.key === 'target:fx');
+    check('score counts opened, confirmed, rejected and fixed for the target', fxRow && fxRow.opened >= 5 && fxRow.confirmed >= 3 && fxRow.rejected >= 1 && fxRow.fixed === 1, JSON.stringify(fxRow));
+    check('score reports a false positive rate and a time to fix', fxRow && fxRow.fpRate > 0 && fxRow.medianTtfHours !== null, JSON.stringify(fxRow));
+    r = run(['score']);
+    check('score prints its population and a table', r.code === 0 && /POPULATION: \d+ ledger events/.test(r.out) && /fpRate/.test(r.out), r.out);
+
+    // scan, the front door, on a real run
+    reset();
+    r = run(['scan', '--no-deps']);
+    check('scan runs red then blue over every target and prints one table', r.code === 0 && /target\s+opened\s+confirmed/.test(r.out) && /\bfx\b/.test(r.out), r.out + r.err);
+
+    // intel: public exploit feeds against the lockfile
+    r = run(['add', 'vulnfx', '--repo', vulnfx]);
+    check('add accepts the lockfile fixture', r.code === 0, r.err);
+    reset();
+    r = run(['red', 'vulnfx', '--no-model', '--no-deps', '--dry-run', '--json']);
+    check('a dry run sends no package list to the intel feeds', r.code === 0 && !lines(reqLog).length && /not sent to OSV/.test(r.out), read(reqLog) + r.out);
+    reset();
+    r = run(['red', 'vulnfx', '--no-model', '--no-deps', '--json']);
+    const iv = JSON.parse(r.out || '{}');
+    const mal = (iv.opened || []).find((x) => x.class === 'malicious-package');
+    const kevHit = (iv.opened || []).find((x) => x.class === 'dependency-advisory' && x.severity === 'critical');
+    check('intel flags a malicious package as critical', r.code === 0 && !!mal && mal.severity === 'critical', r.out + r.err);
+    check('intel raises a moderate advisory to critical when CISA KEV lists its CVE', !!kevHit, JSON.stringify(iv.opened));
+    check('intel drops a dev-only advisory below high', (iv.opened || []).length === 2, JSON.stringify(iv.opened));
+    const oldF = JSON.parse(read(path.join(HOME, 'findings', `${kevHit.id}.json`)) || '{}');
+    check('intel groups a package: the KEV advisory leads, the rest are counted, the fix is the highest version', /GHSA-aaaa-bbbb-cccc/.test(oldF.claim) && /2 more high or worse/.test(oldF.claim) && /fixed in 10\.0\.0 or later/.test(oldF.claim), oldF.claim);
+    check('intel asks OSV, KEV and EPSS, nothing else', lines(reqLog).every((l) => /^(POST \/v1\/querybatch|GET \/v1\/vulns\/|GET \/kev\.json|GET \/epss)/.test(l)) && lines(reqLog).some((l) => /kev/.test(l)), read(reqLog));
+    reset();
+    r = run(['red', 'vulnfx', '--no-model', '--no-deps', '--json']);
+    check('a second run reads KEV and advisories from the cache', !lines(reqLog).some((l) => /kev|vulns/.test(l)), read(reqLog));
+    reset();
+    r = run(['blue', mal.id, '--json']);
+    const bi = JSON.parse(r.out || '{}');
+    check('blue reproduces an intel finding by asking OSV again', r.code === 0 && bi.verdict === 'confirm' && /OSV still lists MAL-2026-1/.test(bi.reproduction.detail), r.out + r.err);
+    fs.writeFileSync(path.join(vulnfx, 'package-lock.json'), JSON.stringify({ ...LOCK, packages: { '': {}, 'node_modules/oldlib': { version: '2.0.1' } } }));
+    reset();
+    r = run(['blue', kevHit.id, '--json']);
+    const bk = JSON.parse(r.out || '{}');
+    check('blue rejects an intel finding once the package is upgraded, with no model call', bk.verdict === 'reject' && /no longer installed/.test(bk.reproduction.detail) && !calls().length, r.out + r.err);
+    reset();
+    r = run(['intel', '--dry-run']);
+    check('intel --dry-run sends no Hacker News query', r.code === 0 && !lines(reqLog).length && /not sent/.test(r.out), r.out);
+    r = run(['intel', '--json']);
+    const il = JSON.parse(r.out || '{}');
+    check('intel keeps stories naming a shipped package or the stack and drops the rest', r.code === 0 && il.leads.length === 2 && il.leads[0].match.includes('evilpkg') && il.leads.some((l) => l.match.includes('next.js')), r.out + r.err);
+    check('intel records leads privately under the home folder', fs.existsSync(path.join(HOME, 'intel', 'leads.jsonl')));
+    r = run(['intel']);
+    check('intel prints a table on a repeat run', r.code === 0 && /fresh exploit stories/.test(r.out), r.out + r.err);
+
+    // the outbound scan, in process
+    const { scanOutbound, parseJsonAnswer, probe } = require(SCRIPT);
+    const sc = scanOutbound('mail ops@example.org from 10.2.3.4, call +40 721 000 111, id 3f2a1b4c-1d2e-4f3a-8b9c-0d1e2f3a4b5c');
+    check('the outbound scan redacts email, IP, phone and user id', sc.blocked.length === 0 && sc.redacted.length === 4 && !/example\.org|10\.2\.3\.4|721|3f2a1b4c/.test(sc.text), sc.text);
+    const jwt = ['eyJ', 'hbGciOiJIUzI1NiJ9', '.eyJ', 'zdWIiOiIxMjM0NTY3ODkwIn0', '.', 'Qw8Er7Ty6Ui5Op4As3Df2Gh1'].join('');
+    check('the outbound scan blocks a JWT and an assigned secret', scanOutbound(`a ${jwt}`).blocked.length === 1 && scanOutbound(`apiKey = "${'Zq9'.repeat(8)}"`).blocked.length === 1);
+    check('the outbound scan lets a placeholder through', scanOutbound('apiKey = "your-key-goes-here-please"').blocked.length === 0);
+    check('parseJsonAnswer reads a bare object and refuses prose', parseJsonAnswer('x {"a":1} y').a === 1 && parseJsonAnswer('no json') === null && parseJsonAnswer('') === null);
+    const fakeRun = { dryRun: false, config: { probeIntervalMs: 0, probeTimeoutMs: 2000 }, lastProbeAt: 0 };
+    const site = { url: base, hosts: [`127.0.0.1:${port}`] };
+    const refusedBy = async (req, t = site) => { try { await probe(fakeRun, t, req); return null; } catch (e) { return e.message; } };
+    check('a probe to another host is refused', /not one of the target's hosts/.test(await refusedBy({ url: 'https://example.org/' })));
+    check('a write method is refused', /not read-only/.test(await refusedBy({ method: 'POST', path: '/api/users' })));
+    check('a cron path is refused', /cron/.test(await refusedBy({ path: '/api/cron/daily' })));
+    check('a deny-check-only path refuses credentials', /deny check/.test(await refusedBy({ path: '/api/stripe-webhook', headers: { authorization: 'x' } })));
+    check('plain http to a public host is refused', /https only/.test(await refusedBy({ path: '/' }, { url: 'http://example.org', hosts: ['example.org'] })));
+    check('a malformed probe URL is refused', /not a URL/.test(await refusedBy({ path: '/' }, { url: 'not a url', hosts: ['x'] })));
+    const dead = await probe(fakeRun, { url: 'http://127.0.0.1:1', hosts: ['127.0.0.1:1'] }, { path: '/' });
+    check('a probe to a closed port reports status 0, not a crash', dead.status === 0);
+  } finally {
+    server.kill();
+  }
+  process.stdout.write(`\n${pass} passed, ${fail} failed\n`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  process.exitCode = fail ? 1 : 0;
+}
+
+main().catch((e) => { process.stdout.write(`crashed: ${e.stack}\n`); process.exitCode = 1; });
