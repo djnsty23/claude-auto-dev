@@ -44,7 +44,8 @@ function validSegment(seg) {
 }
 
 // Walk `segments` under the real project root. Returns
-//   { root, dir, file, exists, size }   when every existing component is safe
+//   { root, dir, file, exists, size, id } when every existing component is safe
+//                                       (id is the file's { dev, ino } when it exists)
 //   null                                when any component is a link, the wrong
 //                                       kind, or resolves outside the root.
 // `segments` names a FILE; every earlier segment names a directory. Missing
@@ -73,7 +74,7 @@ function resolveFile(cwd, segments) {
         let real;
         try { real = fs.realpathSync(cur); } catch { return null; }
         if (!inside(root, real)) return null;
-        if (last) return { root, dir: path.dirname(cur), file: cur, exists: true, size: st.size };
+        if (last) return { root, dir: path.dirname(cur), file: cur, exists: true, size: st.size, id: { dev: st.dev, ino: st.ino } };
     }
     return null;
 }
@@ -101,15 +102,19 @@ function ensureDir(cwd, dirSegments) {
     return cur;
 }
 
-// Open a resolved file for writing without following a link at the last step
-// (O_NOFOLLOW where the platform has it), then confirm what was opened is a
-// regular, singly linked file. Returns an fd or null.
-function openChecked(file, flags) {
+// Open a file resolveFile checked, never truncating at open: a truncating open
+// would empty whatever the path names by then, before the handle is checked.
+// A file that existed must be the same file (dev and ino) the walk saw. A file
+// that did not exist is created exclusively, so one that appeared since fails.
+// What was opened must be a regular, singly linked file. Returns an fd or null.
+function openChecked(r, flags) {
+    const c = fs.constants;
     let fd;
-    try { fd = fs.openSync(file, flags | NOFOLLOW, 0o644); } catch { return null; }
+    try { fd = fs.openSync(r.file, flags | NOFOLLOW | (r.exists ? 0 : c.O_CREAT | c.O_EXCL), 0o644); } catch { return null; }
     try {
         const st = fs.fstatSync(fd);
-        if (st.isFile() && st.nlink <= 1) return fd;
+        const same = !r.exists || (st.dev === r.id.dev && st.ino === r.id.ino);
+        if (same && st.isFile() && st.nlink <= 1) return fd;
     } catch { /* fall through and close */ }
     try { fs.closeSync(fd); } catch { /* already closed */ }
     return null;
@@ -122,7 +127,7 @@ function appendLine(cwd, segments, line) {
     const r = resolveFile(cwd, segments);
     if (!r) return false;
     const c = fs.constants;
-    const fd = openChecked(r.file, c.O_WRONLY | c.O_APPEND | c.O_CREAT);
+    const fd = openChecked(r, c.O_WRONLY | c.O_APPEND);
     if (fd === null) return false;
     try { fs.writeSync(fd, oneLine(line) + '\n'); return true; } catch { return false; } finally { try { fs.closeSync(fd); } catch { /* closed */ } }
 }
@@ -133,11 +138,9 @@ function writeFile(cwd, segments, content, { exclusive = false } = {}) {
     if (!ensureDir(cwd, segments.slice(0, -1))) return false;
     const r = resolveFile(cwd, segments);
     if (!r || (exclusive && r.exists)) return false;
-    const c = fs.constants;
-    const flags = c.O_WRONLY | c.O_CREAT | (exclusive ? c.O_EXCL : c.O_TRUNC);
-    const fd = openChecked(r.file, flags);
+    const fd = openChecked(r, fs.constants.O_WRONLY);
     if (fd === null) return false;
-    try { fs.writeSync(fd, String(content)); return true; } catch { return false; } finally { try { fs.closeSync(fd); } catch { /* closed */ } }
+    try { fs.ftruncateSync(fd, 0); fs.writeSync(fd, String(content)); return true; } catch { return false; } finally { try { fs.closeSync(fd); } catch { /* closed */ } }
 }
 
 function readFile(cwd, segments) {
@@ -162,6 +165,9 @@ function listDir(cwd, dirSegments) {
         const st = lstatOrNull(cur);
         if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
     }
+    let real;
+    try { real = fs.realpathSync(cur); } catch { return null; }
+    if (!inside(root, real)) return null;
     try { return fs.readdirSync(cur); } catch { return null; }
 }
 
