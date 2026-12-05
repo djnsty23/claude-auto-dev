@@ -208,7 +208,7 @@ if (!gitOk) {
             delete require.cache[require.resolve(copy)];
         }
         const bad = seen.filter((o) => o.windowsHide !== true || o.shell !== false || o.cwd !== path.dirname(copy));
-        check(`spawn options (${which}): config read, version, status and rev-parse all spawned`, seen.length >= 4, `${seen.length} spawns`);
+        check(`spawn options (${which}): config read, status and rev-parse all spawned`, seen.length >= 3, `${seen.length} spawns`);
         check(`spawn options (${which}): every spawn hides its window, uses no shell and runs from the module folder`,
             bad.length === 0, JSON.stringify(bad.map((o) => ({ windowsHide: o.windowsHide, shell: o.shell, cwd: o.cwd }))));
     }
@@ -217,11 +217,42 @@ if (!gitOk) {
 // ---- filters that cannot all be turned off: git is not run at all ----
 // The overrides travel in GIT_CONFIG_COUNT, which git before 2.31 ignores, and
 // they need the filter names, which an unreadable config does not give.
-{
-    const v = tg.versionTakesConfigEnv;
-    check('fail closed: git 2.30 cannot take the overrides', v('git version 2.30.9\n') === false);
-    check('fail closed: git 2.31 and a Windows build string can', v('git version 2.31.0\n') && v('git version 2.54.0.windows.1\n'));
-    check('fail closed: an unrecognised version string cannot', v('') === false && v('hub version 2.99') === false);
+// filterPairs reads the raw key list of `git config -z --name-only --list`.
+// Every byte must be accounted for: anything it cannot express is a refusal
+// (null), never a skipped record.
+check('parser: filterPairs is exported', typeof tg.filterPairs === 'function');
+if (typeof tg.filterPairs === 'function') {
+    const P = 'filter.probe-x.probe';
+    const keys = (...k) => Buffer.from(k.map((x) => x + '\0').join(''), 'latin1');
+    const fp = (buf) => tg.filterPairs(buf, P);
+    const ok = fp(keys('core.bare', P, 'filter.lfs.clean', 'filter.lfs.required', 'filter.a.b.smudge', 'filter.-.process'));
+    check('parser: allowed names get a command override and required=false each',
+        JSON.stringify(ok) === JSON.stringify([['filter.lfs.clean', ''], ['filter.lfs.required', 'false'],
+            ['filter.a.b.smudge', ''], ['filter.a.b.required', 'false'], ['filter.-.process', ''], ['filter.-.required', 'false']]), JSON.stringify(ok));
+    check('parser: no filter keys at all is an empty list', JSON.stringify(fp(keys('core.bare', P))) === '[]');
+    check('parser: empty output is an empty list', JSON.stringify(fp(Buffer.alloc(0))) === '[]');
+    check('parser: an upper-case variable is still overridden',
+        JSON.stringify(fp(keys(P, 'filter.x.Clean'))) === JSON.stringify([['filter.x.Clean', ''], ['filter.x.required', 'false']]));
+    const refusedKeys = {
+        'an empty name': 'filter..clean',
+        'a name that is not valid UTF-8': Buffer.from([0x66, 0x69, 0x6c, 0x74, 0x65, 0x72, 0x2e, 0x61, 0xe9, 0x2e, 0x63, 0x6c, 0x65, 0x61, 0x6e]).toString('latin1'),
+        'a valid UTF-8 name outside ASCII': Buffer.from('filter.café.clean', 'utf8').toString('latin1'),
+        'a name with a space': 'filter.a b.clean',
+        'a name with a quote': 'filter.a"b.clean',
+        'a name with a backslash': 'filter.a\\b.clean',
+        'a name with an equals sign': 'filter.x=y.clean',
+        'a name with a newline': 'filter.a\nb.clean',
+        'a filter key with no name': 'filter.clean',
+        'an inert variable under a bad name': 'filter.a b.required',
+        'an upper-case section with a bad name': 'FILTER.a b.clean',
+    };
+    for (const [what, key] of Object.entries(refusedKeys)) check(`parser: ${what} is refused`, fp(keys(P, 'filter.ok.clean', key)) === null);
+    check('parser: output not ending in NUL is refused', fp(Buffer.concat([keys(P), Buffer.from('filter.ok.clean', 'latin1')])) === null);
+    check('parser: an empty record is refused', fp(Buffer.from(P + '\0\0filter.ok.clean\0', 'latin1')) === null);
+    check('parser: a string instead of raw bytes is refused', fp('filter.ok.clean\0') === null);
+    check('parser: driver commands without the probe key are refused (an old git ignored the overrides)', fp(keys('filter.ok.clean')) === null);
+    check('parser: without the probe key and no driver command, nothing needs turning off', JSON.stringify(fp(keys('filter.ok.required'))) === '[]');
+    check('parser: a probe-shaped key the repository defines does not count', fp(keys('filter.probe-y.probe', 'filter.ok.clean')) === null);
 }
 if (!gitOk) {
     skip('fail closed', 'no git on PATH');
@@ -242,10 +273,91 @@ if (!gitOk) {
     g(d2, 'config', 'filter.ev.clean', s);
     fs.writeFileSync(path.join(d2, '.gitattributes'), '*.txt filter=ev\n');
     fs.writeFileSync(path.join(d2, 'f.txt'), 'changed\n');
+    // A non-ASCII file name shows whether the caller's core.quotePath=false
+    // survived: git prints the name as octal escapes unless it did.
+    const accented = 'café.txt';
+    fs.writeFileSync(path.join(d2, accented), 'new\n');
     const st = tg.spawnGit(d2, ['status', '--short'], { encoding: 'utf8',
         env: stockEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.quotePath', GIT_CONFIG_VALUE_0: 'false' }) });
     check('caller count: status runs with a caller GIT_CONFIG_COUNT set', st.status === 0 && /f\.txt/.test(st.stdout || ''), JSON.stringify(st.stdout));
     check('caller count: the filter still never ran', !fired(mk));
+    check("caller count: the caller's own GIT_CONFIG_KEY_0 still applies", (st.stdout || '').includes(accented), JSON.stringify(st.stdout));
+    const dflt = tg.spawnGit(d2, ['status', '--short'], { encoding: 'utf8', env: stockEnv() });
+    check('caller count: control, without the caller key the name is quoted',
+        dflt.status === 0 && !(dflt.stdout || '').includes(accented), JSON.stringify(dflt.stdout));
+    fired(mk);
+
+    // The config read runs under the caller's env, so a filter that env adds
+    // (here through a global config file) is turned off like a repository one.
+    const gl = repoAt('callerglobal');
+    const gfile = path.join(gl.d, 'global.cfg');
+    fs.writeFileSync(gfile, `[filter "gl"]\n\tclean = ${gl.s}\n`);
+    fs.writeFileSync(path.join(gl.d, '.gitattributes'), '* filter=gl\n');
+    // Same size, newer mtime: status must re-hash f.txt, through the filter.
+    const restale = () => { const t = new Date(Date.now() + 5000); fs.utimesSync(path.join(gl.d, 'f.txt'), t, t); };
+    const genv = stockEnv({ GIT_CONFIG_GLOBAL: gfile });
+    restale();
+    spawnSync(systemGit, ['-C', gl.d, 'status', '--short'], { env: genv, windowsHide: true, stdio: 'ignore' });
+    check('caller env: control, plain git runs the filter a caller GIT_CONFIG_GLOBAL defines', fired(gl.mk));
+    restale();
+    const gst = tg.spawnGit(gl.d, ['status', '--short'], { encoding: 'utf8', env: genv });
+    check('caller env: status runs under a caller GIT_CONFIG_GLOBAL', gst.status === 0, JSON.stringify(gst.stdout));
+    check('caller env: the filter that file defines never ran', !fired(gl.mk));
+}
+
+// ---- an old git: GIT_CONFIG_COUNT ignored, so no override would apply ----
+// Each copy is loaded fresh with child_process wrapped to behave like git
+// 2.30: --version answers 2.30.0, and every config read loses its
+// GIT_CONFIG_COUNT entries, as a git that ignores them would. No status or
+// diff may start. The control is the same wrap without the old-git behaviour.
+if (!gitOk) {
+    skip('old git', 'no git on PATH');
+} else {
+    const cp = require('child_process');
+    const { d, mk, s } = repoAt('oldgit');
+    g(d, 'config', 'filter.ev.clean', s);
+    fs.writeFileSync(path.join(d, '.gitattributes'), '*.txt filter=ev\n');
+    fs.writeFileSync(path.join(d, 'f.txt'), 'changed\n');
+    const isContent = (args) => (args || []).some((a) => a === 'status' || a === 'diff');
+    const dropConfigEnv = (o) => {
+        const env = { ...((o && o.env) || process.env) };
+        for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k];
+        return { ...o, env };
+    };
+    for (const copy of COPIES) {
+        const which = path.basename(path.dirname(path.dirname(copy)));
+        for (const old of [false, true]) {
+            const content = [];
+            const real = { execFileSync: cp.execFileSync, spawnSync: cp.spawnSync };
+            cp.execFileSync = (file, args, opts) => {
+                if (isContent(args)) content.push(args);
+                if (old && args && args.length === 1 && args[0] === '--version') {
+                    return opts && opts.encoding ? 'git version 2.30.0\n' : Buffer.from('git version 2.30.0\n');
+                }
+                return real.execFileSync(file, args, old && (args || []).includes('config') ? dropConfigEnv(opts) : opts);
+            };
+            cp.spawnSync = (file, args, opts) => { if (isContent(args)) content.push(args); return real.spawnSync(file, args, opts); };
+            delete require.cache[require.resolve(copy)];
+            let r = null;
+            let thrown = null;
+            try {
+                const fresh = require(copy);
+                r = fresh.spawnGit(d, ['status', '--short'], { encoding: 'utf8', env: stockEnv() });
+                try { fresh.runGit(d, ['diff', '--stat'], { encoding: 'utf8', env: stockEnv() }); } catch (e) { thrown = e; }
+            } finally {
+                Object.assign(cp, real);
+                delete require.cache[require.resolve(copy)];
+            }
+            if (old) {
+                check(`old git (${which}): no status or diff command was spawned`, content.length === 0, JSON.stringify(content));
+                check(`old git (${which}): both calls report the refusal as ENOENT`,
+                    !!r && r.status === null && !!r.error && r.error.code === 'ENOENT' && !!thrown && thrown.code === 'ENOENT');
+            } else {
+                check(`old git control (${which}): a current git runs status and diff`, content.length === 2 && !!r && r.status === 0, JSON.stringify(content));
+            }
+            check(`old git${old ? '' : ' control'} (${which}): the filter never ran`, !fired(mk));
+        }
+    }
 }
 
 // ---- a partial clone fetches a missing object through a program it names ----
@@ -300,6 +412,53 @@ if (!gitOk) {
             fs.appendFileSync(path.join(d, '.git', 'config'), `[filter "x=y"]\n\tclean = ${s}\n`);
             stale(d);
         }],
+        // Names outside [A-Za-z0-9._-] are refused whole, not overridden.
+        ['filter with an empty name', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=\n');
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[filter ""]\n\tclean = ${s}\n`);
+            stale(d);
+        }],
+        ['filter named with a byte that is not UTF-8', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), Buffer.concat([Buffer.from('* filter=a'), Buffer.from([0xe9]), Buffer.from('\n')]));
+            fs.appendFileSync(path.join(d, '.git', 'config'), Buffer.concat([Buffer.from('[filter "a'), Buffer.from([0xe9]), Buffer.from(`"]\n\tclean = ${s}\n`)]));
+            stale(d);
+        }],
+        // An attribute value ends at whitespace, so a project cannot select
+        // this driver. It is still a name outside the set, so it is refused.
+        ['filter named with a space', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=a b\n');
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[filter "a b"]\n\tclean = ${s}\n`);
+            stale(d);
+        }],
+        ['filter named with a quote', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=a"b\n');
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[filter "a\\"b"]\n\tclean = ${s}\n`);
+            stale(d);
+        }],
+        ['filter named with a backslash', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=a\\b\n');
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[filter "a\\\\b"]\n\tclean = ${s}\n`);
+            stale(d);
+        }],
+        // Allowed names, still turned off.
+        ['filter whose command holds a newline', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=nl\n');
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[filter "nl"]\n\tclean = "${s}\\ntrue"\n`);
+            stale(d);
+        }],
+        ['300 filters, the last one selected', ({ d, s }) => {
+            let cfg = '';
+            for (let i = 0; i < 300; i++) cfg += `[filter "f${i}"]\n\tclean = ${s}\n\tsmudge = ${s}\n`;
+            fs.appendFileSync(path.join(d, '.git', 'config'), cfg);
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=f299\n');
+            stale(d);
+        }],
+        ['filter defined only in an included file', ({ d, s }) => {
+            fs.writeFileSync(path.join(d, 'inc-only.cfg'), `[filter "inc"]\n\tclean = ${s}\n`);
+            fs.appendFileSync(path.join(d, '.git', 'config'), `[include]\n\tpath = ${fwd(path.join(d, 'inc-only.cfg'))}\n`);
+            fs.writeFileSync(path.join(d, '.gitattributes'), '* filter=inc\n');
+            stale(d);
+        }],
         ['post-index-change hook', ({ d, mk }) => { sh(path.join(d, '.git', 'hooks', 'post-index-change'), mk); stale(d); }],
         ['core.hooksPath hook', ({ d, mk }) => { const h = path.join(d, 'hk'); fs.mkdirSync(h); sh(path.join(h, 'post-index-change'), mk); g(d, 'config', 'core.hooksPath', fwd(h)); stale(d); }],
         ['core.fsmonitor', ({ d, s }) => g(d, 'config', 'core.fsmonitor', s)],
@@ -335,9 +494,22 @@ if (!gitOk) {
             const t = new Date(Date.now() + 5000); fs.utimesSync(path.join(sub, 'a.txt'), t, t);
         }],
     ];
+    // Routes whose filter name is outside [A-Za-z0-9._-]: the content command
+    // must be refused. Every other route must still run it. Asserting the
+    // outcome, not only the empty marker, keeps a refuse-everything helper red.
+    const REFUSED = new Set(['filter named with an equals sign', 'filter with an empty name', 'filter named with a byte that is not UTF-8',
+        'filter named with a space', 'filter named with a quote', 'filter named with a backslash']);
     let live = 0;
     const dead = [];
     ROUTES.forEach(([name, plant], i) => {
+        const outcome = repoAt('out' + i); plant(outcome);
+        const st = tg.spawnGit(outcome.d, ['status', '--short'], { encoding: 'utf8', env: stockEnv(), timeout: 15000 });
+        if (REFUSED.has(name)) {
+            check(`config route "${name}": status is refused (ENOENT)`, st.status === null && !!st.error && st.error.code === 'ENOENT', st.error ? st.error.message : `status ${st.status}`);
+        } else {
+            check(`config route "${name}": status still runs`, st.status === 0, st.error ? st.error.message : `status ${st.status}`);
+        }
+        check(`config route "${name}": nothing ran on the outcome call`, !fired(outcome.mk));
         const control = repoAt('ctl' + i); plant(control);
         let ctlFired = false;
         const env = stockEnv(); delete env.GIT_NO_LAZY_FETCH; delete env.GIT_ALLOW_PROTOCOL;
@@ -356,10 +528,13 @@ if (!gitOk) {
         check(`config route "${name}": no program ran through spawnGit`, hits.length === 0, hits.join(','));
     });
     console.log(`[population] config routes live in the control: ${live} of ${ROUTES.length}${dead.length ? `; not live here: ${dead.join('; ')}` : ''}`);
-    // Measured 2026-12-05 on git 2.5x for Windows: all eight fire in the control.
-    // Fewer than six live means the plants broke, and the zero-firing checks
+    // Measured 2026-12-05 on git 2.5x for Windows: 17 of the 18 routes fire in
+    // the control (a name with a space cannot be selected, so it never does).
+    // The floor leaves room for two routes another platform's git does not
+    // reach. Fewer live means the plants broke, and the zero-firing checks
     // above would then pass on nothing.
-    check('config routes: at least six routes are live in the control', live >= 6, `${live} live`);
+    const LIVE_FLOOR = 15;
+    check(`config routes: at least ${LIVE_FLOOR} routes are live in the control`, live >= LIVE_FLOOR, `${live} live`);
 
     // A real change is still reported: the hardening must not blind status.
     const pos = repoAt('positive');
