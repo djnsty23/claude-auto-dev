@@ -59,7 +59,7 @@ function run(args, env = {}, drop = []) {
   const full = { ...process.env, RED_BLUE_HOME: HOME, ...env };
   for (const k of Object.keys(full)) if (drop.some((d) => d.toLowerCase() === k.toLowerCase())) delete full[k];
   const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: full, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
-  return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
+  return { code: r.status, signal: r.signal, out: r.stdout || '', err: r.stderr || '' };
 }
 
 let BASE = 'http://127.0.0.1:1';
@@ -412,7 +412,7 @@ async function main() {
     const modelTrue = byClass('missing-auth', 'app/api/users/route.ts');
     const modelFalse = byClass('missing-auth', 'app/api/admin/route.ts');
     const dep = byClass('dependency-advisory', 'package-lock.json');
-    check('red exits 0 on a full run', r.code === 0, r.err);
+    check('red exits 0 on a full run', r.code === 0, `exit ${r.code} signal ${r.signal}; ${r.err}`);
     check('red finds the planted defect with the static rule', !!staticHit, JSON.stringify(red.opened));
     check('red finds the planted defect with a live probe', !!liveHit);
     check('red does not flag the protected route statically', !byClass('route-no-auth', 'app/api/admin/route.ts'));
