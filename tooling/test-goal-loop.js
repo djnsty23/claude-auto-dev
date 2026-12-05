@@ -329,6 +329,29 @@ try {
     const race = spawnSync(process.execPath, [driver, SCRIPT], { env: { ...process.env, ...G3, GOAL_LOOP_NOW: NOW }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     const q = JSON.parse(fs.readFileSync(path.join(G3.AUTODEV_GOALS_DIR, 'quebec.json'), 'utf8'));
     check('owner-write-survives-long-check', q.state === 'dropped' && /check exit/.test(race.stdout), `${q.state} ${race.stdout} ${race.stderr}`);
+    // The same race through done: the worker's done is refused and the owner's drop stands.
+    const G4 = { AUTODEV_GOALS_DIR: path.join(TMP, 'goals4') };
+    run(['add', 'quebec', '--title', 'Fixture goal quebec'], NOW, G4);
+    run(['condition', 'quebec', 'add', '--spec', JSON.stringify({ ...node('setTimeout(() => {}, 4000)'), quality: true })], NOW, G4);
+    fs.writeFileSync(driver, fs.readFileSync(driver, 'utf8').replace("[script, 'check']", "[script, 'done', 'quebec']").replace("stdio: 'ignore'", "stdio: 'inherit'"));
+    const race2 = spawnSync(process.execPath, [driver, SCRIPT], { env: { ...process.env, ...G4, GOAL_LOOP_NOW: NOW }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    const q2 = JSON.parse(fs.readFileSync(path.join(G4.AUTODEV_GOALS_DIR, 'quebec.json'), 'utf8'));
+    check('owner-write-survives-long-done', q2.state === 'dropped' && /changed while it was checked/.test(race2.stdout) && !/GOAL-DONE/.test(race2.stdout) && /check exit 2/.test(race2.stdout), `${q2.state} ${race2.stdout}`);
+
+    // A wait that expires inside the stale window fires at once, not a window later.
+    add2('romeo', [UNMET_CMD]);
+    run2(['wait', 'romeo', '--on', 'a reviewer', '--until', at(-2)]);
+    run2(['check', 'romeo']);
+    r = run2(['stalled'], at(-3));
+    check('expired-wait-fires-inside-window', /romeo \| stalled/.test(r.out), r.out);
+    // Clearing a dead owner does not restart the stale clock.
+    const before = goal2('romeo').last_progress_at;
+    run2(['assign', 'romeo', '--clear'], at(-5));
+    check('assign-clear-keeps-clock', goal2('romeo').last_progress_at === before, `${before} ${goal2('romeo').last_progress_at}`);
+    // A goal with no conditions says so.
+    run2(['add', 'sierra', '--title', 'Fixture goal sierra']);
+    r = run2(['stalled'], at(-30));
+    check('no-conditions-named', /sierra \| unmet \| no conditions yet/.test(r.out) && /sierra \| next \| add conditions/.test(r.out), r.out);
 
     // Population floor: the status listing saw every goal this suite made.
     r = run(['status', '--json']);
