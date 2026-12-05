@@ -313,6 +313,13 @@ if (!memDB.isAvailable()) {
     // file at the same path before the open and left there. The parent and the
     // path both check out after the open, so only the dev/ino comparison with
     // the walk refuses it: a write goes to the file the walk vetted or nowhere.
+    // The replacement is written first and renamed over the vetted file, so
+    // both inodes exist at once and their numbers differ. Unlinking first and
+    // then creating lets ext4 hand the freed number straight back (measured 5
+    // of 5), which makes the new file indistinguishable by dev/ino. Such a file
+    // is a fresh, singly linked inode in the vetted folder, so no write leaves
+    // the project through it. An attacker's existing file always keeps its own
+    // number.
     {
         const proj = project('p6-replaced');
         const dot = path.join(proj, '.claude');
@@ -320,7 +327,7 @@ if (!memDB.isAvailable()) {
         const file = path.join(dot, 'state.txt');
         fs.writeFileSync(file, 'vetted\n');
         const wrote = aroundOpen(
-            () => { fs.unlinkSync(file); fs.writeFileSync(file, 'replacement\n'); },
+            () => { fs.writeFileSync(file + '.new', 'replacement\n'); fs.renameSync(file + '.new', file); },
             null,
             () => ws.appendLine(proj, ['.claude', 'state.txt'], 'PLANTED'));
         check('P6: state file replaced before the open and left there: appendLine refuses', wrote === false);
