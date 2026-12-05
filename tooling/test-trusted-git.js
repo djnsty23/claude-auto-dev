@@ -282,7 +282,8 @@ if (!gitOk) {
     check('caller count: status runs with a caller GIT_CONFIG_COUNT set', st.status === 0 && /f\.txt/.test(st.stdout || ''), JSON.stringify(st.stdout));
     check('caller count: the filter still never ran', !fired(mk));
     check("caller count: the caller's own GIT_CONFIG_KEY_0 still applies", (st.stdout || '').includes(accented), JSON.stringify(st.stdout));
-    const dflt = tg.spawnGit(d2, ['status', '--short'], { encoding: 'utf8', env: stockEnv() });
+    // Pinned through GIT_CONFIG_PARAMETERS, not the machine's own global config.
+    const dflt = tg.spawnGit(d2, ['status', '--short'], { encoding: 'utf8', env: stockEnv({ GIT_CONFIG_PARAMETERS: "'core.quotepath'='true'" }) });
     check('caller count: control, without the caller key the name is quoted',
         dflt.status === 0 && !(dflt.stdout || '').includes(accented), JSON.stringify(dflt.stdout));
     fired(mk);
