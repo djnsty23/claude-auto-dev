@@ -17,8 +17,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const ws = require('./workspace-state.js');
 
 const DIR_NAME = 'memory-sessions';
+const DIR_SEGMENTS = ['.claude', DIR_NAME];
 
 function carrierDir(cwd) {
     return path.join(cwd, '.claude', DIR_NAME);
@@ -31,12 +33,20 @@ function carrierDir(cwd) {
 // the surrounding project's .gitignore says, which is the only version of this
 // guarantee worth having when the repo might be public, and it stays now the
 // prompts are gone: a stale `.prompt` from an older build is still a prompt.
-function ensureDir(dir) {
-    fs.mkdirSync(dir, { recursive: true });
-    const ignore = path.join(dir, '.gitignore');
-    if (!fs.existsSync(ignore)) {
-        fs.writeFileSync(ignore, '# Session state and verbatim user prompts. Never commit.\n*\n');
-    }
+//
+// Every path below <project>/.claude goes through workspace-state.js. The
+// project is a cloned repository and decides what .claude is; a write that
+// followed a committed symlink or junction would land outside the project.
+// A refused path reads as "no carrier", which the hooks already treat as a
+// session with nothing to capture.
+const IGNORE_BODY = '# Session state and verbatim user prompts. Never commit.\n*\n';
+
+function ensureDir(cwd) {
+    if (!ws.ensureDir(cwd, DIR_SEGMENTS)) return false;
+    // Exclusive create: an existing file is left alone, and a link in its
+    // place is refused rather than written through.
+    ws.writeFile(cwd, [...DIR_SEGMENTS, '.gitignore'], IGNORE_BODY, { exclusive: true });
+    return true;
 }
 
 // The harness session id is untrusted as a path segment — reduce it to a safe
@@ -49,38 +59,32 @@ function carrierPath(cwd, harnessSessionId) {
     return path.join(carrierDir(cwd), slug(harnessSessionId));
 }
 
+// Returns the carrier path, or null when the project's .claude cannot be
+// written safely.
 function write(cwd, harnessSessionId, memorySessionId) {
-    const file = carrierPath(cwd, harnessSessionId);
-    ensureDir(path.dirname(file));
-    fs.writeFileSync(file, memorySessionId);
-    return file;
+    if (!ensureDir(cwd)) return null;
+    if (!ws.writeFile(cwd, [...DIR_SEGMENTS, slug(harnessSessionId)], memorySessionId)) return null;
+    return carrierPath(cwd, harnessSessionId);
 }
 
 function read(cwd, harnessSessionId) {
-    try {
-        const v = fs.readFileSync(carrierPath(cwd, harnessSessionId), 'utf8').trim();
-        return v || null;
-    } catch {
-        return null;
-    }
+    const v = ws.readFile(cwd, [...DIR_SEGMENTS, slug(harnessSessionId)]);
+    return (v && v.trim()) || null;
 }
 
 function clear(cwd, harnessSessionId) {
-    try { fs.unlinkSync(carrierPath(cwd, harnessSessionId)); } catch { /* already gone */ }
+    ws.removeFile(cwd, [...DIR_SEGMENTS, slug(harnessSessionId)]);
     // A `.prompt` sibling written by a pre-2026-09-08 build holds verbatim user
     // text; remove it with the session so an upgrade never leaves one behind.
-    try { fs.unlinkSync(carrierPath(cwd, harnessSessionId) + '.prompt'); } catch { /* none */ }
+    ws.removeFile(cwd, [...DIR_SEGMENTS, slug(harnessSessionId) + '.prompt']);
     // Remove the directory when this was the last live session. The self-ignore
     // file is ours, so it does not count as "still in use" — drop it only when
     // nothing else remains, and never touch a directory another session is using.
-    try {
-        const dir = carrierDir(cwd);
-        const left = fs.readdirSync(dir).filter((f) => f !== '.gitignore');
-        if (left.length === 0) {
-            try { fs.unlinkSync(path.join(dir, '.gitignore')); } catch {}
-            fs.rmdirSync(dir);
-        }
-    } catch { /* other sessions still live, or already gone */ }
+    const left = ws.listDir(cwd, DIR_SEGMENTS);
+    if (left && left.filter((name) => name !== '.gitignore').length === 0) {
+        ws.removeFile(cwd, [...DIR_SEGMENTS, '.gitignore']);
+        ws.removeEmptyDir(cwd, DIR_SEGMENTS);
+    }
 }
 
 // Until 2026-09-08 a `<id>.prompt` file sat beside each session id, written by
