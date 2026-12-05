@@ -50,6 +50,7 @@ function runHook(hook, cwd, payload) {
         encoding: 'utf8',
         cwd,
         env: ENV,
+        windowsHide: true,
     });
 }
 const edit = (proj, rel) => runHook(CAPTURE, proj, {
@@ -269,6 +270,94 @@ if (!memDB.isAvailable()) {
             ws.writeFile(plain, ['.claude', 'state.txt'], 'first line that is longer\n')
             && ws.writeFile(plain, ['.claude', 'state.txt'], 'second\n')
             && fs.readFileSync(path.join(plain, '.claude', 'state.txt'), 'utf8') === 'second\n');
+    }
+
+    // ------------------------------------------------------------------
+    // The open itself. fs.openSync is wrapped so a swap happens straight
+    // before it, and optionally a swap back straight after it.
+    // ------------------------------------------------------------------
+    function aroundOpen(before, after, fn) {
+        const real = fs.openSync;
+        let done = false;
+        fs.openSync = function (...args) {
+            if (done) return real.apply(fs, args);
+            done = true;
+            before();
+            try { return real.apply(fs, args); } finally { if (after) after(); }
+        };
+        try { return fn(); } finally { fs.openSync = real; }
+    }
+    const unlinkDir = (p) => { try { fs.unlinkSync(p); } catch { fs.rmdirSync(p); } };
+
+    // P6: an EXISTING state file. .claude becomes a junction to an outside
+    // folder holding a file of the same name just before the open, and is put
+    // back just after it, so the parent directory looks untouched afterwards.
+    // Only the dev/ino comparison with the walk can refuse this write.
+    {
+        const out = outside('outside-p6', 'state.txt', 'OUTSIDE P6\n');
+        const before = snapshot(out);
+        const proj = project('p6-swap');
+        const dot = path.join(proj, '.claude');
+        fs.mkdirSync(dot);
+        fs.writeFileSync(path.join(dot, 'state.txt'), 'inside\n');
+        const wrote = aroundOpen(
+            () => { fs.renameSync(dot, dot + '-was'); dirLink(out, dot); },
+            () => { unlinkDir(dot); fs.renameSync(dot + '-was', dot); },
+            () => ws.appendLine(proj, ['.claude', 'state.txt'], 'PLANTED'));
+        check('P6: .claude swapped and restored around the open: appendLine refuses', wrote === false);
+        check('P6: .claude swapped and restored around the open: outside file is byte-identical', snapshot(out) === before);
+        check('P6: the inside file is unchanged too', fs.readFileSync(path.join(dot, 'state.txt'), 'utf8') === 'inside\n');
+    }
+
+    // U4: a state file that does NOT exist yet. .claude becomes a junction just
+    // before the exclusive create and stays one, so the create lands outside.
+    // The parent re-check after the open refuses it and removes what it made.
+    {
+        const out = outside('outside-u4', null, null);
+        const before = snapshot(out);
+        const proj = project('u4-swap');
+        const dot = path.join(proj, '.claude');
+        fs.mkdirSync(dot);
+        const wrote = aroundOpen(
+            () => { fs.renameSync(dot, dot + '-was'); dirLink(out, dot); },
+            null,
+            () => ws.appendLine(proj, ['.claude', 'new-state.txt'], 'PLANTED'));
+        check('U4: .claude swapped before a create: appendLine refuses', wrote === false);
+        check('U4: .claude swapped before a create: the outside directory holds no new file', snapshot(out) === before);
+        unlinkDir(dot);
+        fs.renameSync(dot + '-was', dot);
+        check('control: appendLine creates a new state file in a plain .claude',
+            ws.appendLine(proj, ['.claude', 'new-state.txt'], 'line') === true
+            && fs.readFileSync(path.join(dot, 'new-state.txt'), 'utf8') === 'line\n');
+    }
+
+    // P15: listDir refuses a directory link, and a directory swapped for a
+    // junction after its lstat (the real-path check catches that one).
+    {
+        const out = outside('outside-p15', 'secret.txt', 'S\n');
+        const linked = project('p15-linked');
+        dirLink(out, path.join(linked, '.claude'));
+        check('P15: listDir refuses a .claude junction', ws.listDir(linked, ['.claude']) === null);
+        const proj = project('p15-swap');
+        const dot = path.join(proj, '.claude');
+        fs.mkdirSync(dot);
+        fs.writeFileSync(path.join(dot, 'mine.txt'), 'm\n');
+        check('control: listDir lists a plain .claude', JSON.stringify(ws.listDir(proj, ['.claude'])) === '["mine.txt"]');
+        const listed = afterLstatOf(dot, () => { fs.renameSync(dot, dot + '-was'); dirLink(out, dot); },
+            () => ws.listDir(proj, ['.claude']));
+        check('P15: .claude swapped for a junction after its lstat: listDir refuses', listed === null);
+        unlinkDir(dot);
+        fs.renameSync(dot + '-was', dot);
+    }
+
+    // P13: every line break a reader honours becomes a space, NEL included.
+    {
+        const breaks = ['\r', '\n', '\u2028', '\u2029', '\u0085'];
+        check('P13: oneLine flattens CR, LF, LS, PS and NEL', breaks.every((b) => ws.oneLine('a' + b + 'b') === 'a b'));
+        const proj = project('p13-nel');
+        ws.appendLine(proj, ['.claude', 'nel.txt'], 'first\u0085second');
+        check('P13: appendLine writes a NEL value as one line',
+            fs.readFileSync(path.join(proj, '.claude', 'nel.txt'), 'utf8') === 'first second\n');
     }
 
     let failed = 0;

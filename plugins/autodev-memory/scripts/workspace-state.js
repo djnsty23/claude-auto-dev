@@ -44,8 +44,9 @@ function validSegment(seg) {
 }
 
 // Walk `segments` under the real project root. Returns
-//   { root, dir, file, exists, size, id } when every existing component is safe
-//                                       (id is the file's { dev, ino } when it exists)
+//   { root, dir, file, exists, size, id, dirId } when every existing component is safe
+//                                       (id is the file's { dev, ino } when it exists,
+//                                       dirId the parent directory's when it exists)
 //   null                                when any component is a link, the wrong
 //                                       kind, or resolves outside the root.
 // `segments` names a FILE; every earlier segment names a directory. Missing
@@ -54,13 +55,16 @@ function resolveFile(cwd, segments) {
     const root = realRoot(cwd);
     if (!root || !Array.isArray(segments) || segments.length === 0 || !segments.every(validSegment)) return null;
     let cur = root;
+    const idOf = (st) => (st ? { dev: st.dev, ino: st.ino } : null);
+    let parent = idOf(lstatOrNull(root));
     for (let i = 0; i < segments.length; i++) {
         cur = path.join(cur, segments[i]);
         const st = lstatOrNull(cur);
         if (st === null) return null;
         const last = i === segments.length - 1;
         if (st === undefined) {
-            return { root, dir: path.dirname(path.join(root, ...segments)), file: path.join(root, ...segments), exists: false, size: 0 };
+            return { root, dir: path.dirname(path.join(root, ...segments)), file: path.join(root, ...segments), exists: false, size: 0,
+                dirId: last ? parent : null };
         }
         if (st.isSymbolicLink()) return null;
         if (last) {
@@ -74,7 +78,8 @@ function resolveFile(cwd, segments) {
         let real;
         try { real = fs.realpathSync(cur); } catch { return null; }
         if (!inside(root, real)) return null;
-        if (last) return { root, dir: path.dirname(cur), file: cur, exists: true, size: st.size, id: { dev: st.dev, ino: st.ino } };
+        if (last) return { root, dir: path.dirname(cur), file: cur, exists: true, size: st.size, id: idOf(st), dirId: parent };
+        parent = idOf(st);
     }
     return null;
 }
@@ -106,17 +111,35 @@ function ensureDir(cwd, dirSegments) {
 // would empty whatever the path names by then, before the handle is checked.
 // A file that existed must be the same file (dev and ino) the walk saw. A file
 // that did not exist is created exclusively, so one that appeared since fails.
-// What was opened must be a regular, singly linked file. Returns an fd or null.
+// What was opened must be a regular, singly linked file.
+//
+// O_NOFOLLOW covers only the last component, so a parent directory swapped
+// for a link between the walk and the open still redirects it. After the open,
+// the parent must still be the directory the walk saw (dev and ino, not a
+// link) and the path must still name the opened file. A file this call created
+// through a swapped parent is removed again, so nothing is left outside.
+// Returns an fd or null.
+const sameId = (a, b) => !!a && !!b && a.dev === b.dev && a.ino === b.ino;
 function openChecked(r, flags) {
     const c = fs.constants;
+    if (!r.dirId) return null;
     let fd;
     try { fd = fs.openSync(r.file, flags | NOFOLLOW | (r.exists ? 0 : c.O_CREAT | c.O_EXCL), 0o644); } catch { return null; }
+    let st = null;
     try {
-        const st = fs.fstatSync(fd);
-        const same = !r.exists || (st.dev === r.id.dev && st.ino === r.id.ino);
-        if (same && st.isFile() && st.nlink <= 1) return fd;
+        st = fs.fstatSync(fd);
+        const same = !r.exists || sameId(st, r.id);
+        const dir = lstatOrNull(r.dir);
+        const dirSame = !!dir && !dir.isSymbolicLink() && dir.isDirectory() && sameId(dir, r.dirId);
+        const named = lstatOrNull(r.file);
+        const stillHere = !!named && !named.isSymbolicLink() && sameId(named, st);
+        if (same && dirSame && stillHere && st.isFile() && st.nlink <= 1) return fd;
     } catch { /* fall through and close */ }
     try { fs.closeSync(fd); } catch { /* already closed */ }
+    if (!r.exists && st) {
+        const named = lstatOrNull(r.file);
+        if (named && !named.isSymbolicLink() && sameId(named, st)) { try { fs.unlinkSync(r.file); } catch { /* best effort */ } }
+    }
     return null;
 }
 
