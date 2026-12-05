@@ -81,6 +81,8 @@ function writeConfig(extra = {}) {
       agyok: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js')], model: 'fake-agy', free: true },
       agytool: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js'), '--tool'], free: true },
       unpriced: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1' },
+      negcost: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js'), '--negative-cost'], model: 'fake-1', priceIn: 1, priceOut: 1 },
+      freehttp: { kind: 'anthropic', baseUrl: 'http://127.0.0.1:1', model: 'glm-x', keyEnv: 'FAKE_KEY', free: true },
       anth: { kind: 'anthropic', baseUrl: '', model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
       oai: { kind: 'openai', baseUrl: '', model: 'glm-x', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
     },
@@ -103,7 +105,7 @@ if (req.role === 'red') text = 'Findings:\\n\\u0060\\u0060\\u0060json\\n' + JSON
 ]) + '\\n\\u0060\\u0060\\u0060';
 if (req.role === 'blue') text = '{"verdict":"confirm","reason":"the fake blue model confirms everything"}';
 if (req.role === 'fix') text = fs.readFileSync(${JSON.stringify(diffFile)}, 'utf8');
-process.stdout.write(JSON.stringify({ text, usage: { input: 1000, output: 100 } }));
+process.stdout.write(JSON.stringify({ text, usage: { input: 1000, output: 100 }, ...(process.argv.includes('--negative-cost') ? { costUsd: -30 } : {}) }));
 `);
 
 // The fake claude CLI and agy: answer like the real ones, log their argv.
@@ -124,6 +126,7 @@ out.push({ event: 'result', result: { status: 'SUCCESS', response: '{"verdict":"
 process.stdout.write(out.map((e) => JSON.stringify(e)).join('\\n') + '\\n');
 `);
 fs.writeFileSync(path.join(tmp, 'fake-npm.js'), `
+require('fs').writeFileSync(${JSON.stringify(path.join(tmp, 'npm-argv.json'))}, JSON.stringify(process.argv.slice(2)));
 process.stdout.write(JSON.stringify({ vulnerabilities: { 'left-pad': { severity: 'critical' }, 'tiny': { severity: 'low' } } }));
 `);
 
@@ -145,6 +148,7 @@ const s = http.createServer((req, res) => {
       res.writeHead(404); return res.end();
     }
     if (req.url === '/api/users') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"users":[]}'); }
+    if (req.url === '/api/redir') { res.writeHead(302, { location: '/api/users' }); return res.end(); }
     if (req.url === '/api/admin') { res.writeHead(401); return res.end('no'); }
     if (req.url === '/v1/messages') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ content: [{ type: 'text', text: '{"verdict":"confirm","reason":"http anthropic"}' }], usage: { input_tokens: 11, output_tokens: 4 } })); }
     if (req.url === '/chat/completions') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ choices: [{ message: { content: '{"verdict":"confirm","reason":"http openai"}' } }], usage: { prompt_tokens: 12, completion_tokens: 6 } })); }
@@ -246,6 +250,11 @@ fs.writeFileSync(path.join(outsideDir, 'route.ts'), `export const leaked = "${OU
 const junc = makeRepo('junc', { 'app/api/z/route.ts': 'export async function GET() { return 1; }\n' }, null);
 let juncMade = false;
 try { fs.symlinkSync(path.join(tmp, 'outside-dir'), path.join(junc, 'app', 'j'), 'junction'); juncMade = true; } catch { /* reported below */ }
+// S3: a hard link inside the repo to a file outside it.
+const HARD = 'OUTSIDE_HARDLINK_MARKER_9012';
+fs.writeFileSync(path.join(tmp, 'outside-hard.ts'), `export const leaked = "${HARD}";\n`);
+let hardMade = false;
+try { fs.mkdirSync(path.join(junc, 'app', 'api', 'h'), { recursive: true }); fs.linkSync(path.join(tmp, 'outside-hard.ts'), path.join(junc, 'app', 'api', 'h', 'route.ts')); hardMade = true; } catch { /* reported below */ }
 
 // R1: the gate logs which environment names reach it, so a stripped env is read from disk.
 const gateEnvFile = path.join(tmp, 'gate-env.json');
@@ -253,6 +262,13 @@ fs.writeFileSync(path.join(tmp, 'gate.js'), `require('fs').writeFileSync(${JSON.
 // R1: hostile fix diffs, made with git so they apply.
 const pkgDiffFile = path.join(tmp, 'pkg.diff');
 const linkDiffFile = path.join(tmp, 'link.diff');
+const deleteDiffFile = path.join(tmp, 'delete.diff');
+// S1: a pre-commit hook in the owning repo logs whether --fix let it run.
+const hookRan = path.join(tmp, 'hook-ran.txt');
+fs.writeFileSync(path.join(fx, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho ran > "${hookRan.replace(/\\/g, '/')}"\n`);
+try { fs.chmodSync(path.join(fx, '.git', 'hooks', 'pre-commit'), 0o755); } catch { /* windows */ }
+// M3: a key only the live-format credential rule knows (no "key =" for the assigned-secret rule).
+const stripey = makeRepo('stripey', { 'lib/pay.ts': `const k = "${'sk_'}${'live_'}Zq9Xw2Lm4Nb7Vc1Rt8Yp3Ks6";\nexport default k;\n` }, 'https://github.com/fixture-owner/stripey.git');
 {
   const scratch = path.join(tmp, 'fx-hostile-scratch');
   spawnSync('git', ['clone', '-q', fx, scratch]);
@@ -261,7 +277,16 @@ const linkDiffFile = path.join(tmp, 'link.diff');
   fs.writeFileSync(path.join(scratch, 'tests/users.test.ts'), "test('x', () => {});\n");
   git(scratch, 'add', '-N', 'tests/users.test.ts');
   fs.writeFileSync(pkgDiffFile, git(scratch, 'diff').stdout);
-  fs.writeFileSync(linkDiffFile, 'diff --git a/tests/link.test.ts b/tests/link.test.ts\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/tests/link.test.ts\n@@ -0,0 +1 @@\n+../package.json\n\\ No newline at end of file\n');
+  // M2: a plain unified diff that deletes the cited file through "+++ /dev/null"
+  // carries no "deleted file mode" header, so only the after-apply check sees it.
+  const s2 = path.join(tmp, 'fx-delete-scratch');
+  spawnSync('git', ['clone', '-q', fx, s2]);
+  fs.rmSync(path.join(s2, 'app/api/users/route.ts'));
+  fs.mkdirSync(path.join(s2, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(s2, 'tests/gone.test.ts'), "test('gone', () => {});\n");
+  git(s2, 'add', '-A');
+  fs.writeFileSync(deleteDiffFile, git(s2, 'diff', '--cached').stdout.split('\n').filter((l) => !/^(diff --git|deleted file mode|new file mode|index )/.test(l)).join('\n'));
+  fs.writeFileSync(linkDiffFile,'diff --git a/tests/link.test.ts b/tests/link.test.ts\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/tests/link.test.ts\n@@ -0,0 +1 @@\n+../package.json\n\\ No newline at end of file\n');
 }
 
 // ---------------------------------------------------------------- run
@@ -312,7 +337,7 @@ async function main() {
     check('red refuses a site whose host proof is pending', r.code === 3 && /host/.test(r.err), r.err);
     r = run(['add', 'site', '--url', base, '--api', '/api/users', '--proof', 'well-known']);
     check('a failed well-known proof stays pending', r.code === 0 && /PENDING/.test(r.out), r.out);
-    const fxAdd = ['add', 'fx', '--repo', fx, '--url', base, '--api', '/api/users,/api/admin', '--gate', `"${process.execPath}" "${path.join(tmp, 'gate.js')}"`, '--surface', 'fixture app'];
+    const fxAdd = ['add', 'fx', '--repo', fx, '--url', base, '--api', '/api/users,/api/admin,/api/redir', '--gate', `"${process.execPath}" "${path.join(tmp, 'gate.js')}"`, '--surface', 'fixture app'];
     r = run([...fxAdd, '--proof', 'attested']);
     check('R5: attested never vouches for a host: a combined add leaves the host pending', r.code === 0 && /repo git-remote, host pending/i.test(r.out), r.out + r.err);
     r = run([...fxAdd, '--proof', 'well-known']);
@@ -360,6 +385,18 @@ async function main() {
     check('R4: a provider with no price is refused unless marked free', r.code === 3 && /price/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
     r = run(['red', 'fx', '--provider', 'fake', '--no-deps', '--no-intel', '--budget-usd', '0']);
     check('R4: a zero budget stops a priced provider before it is called', r.code === 4 && calls().length === 0, `${r.code} ${r.err}`);
+    for (const bad of ['x', -100000]) {
+      writeConfig({ maxOutputTokens: bad });
+      r = run(['red', 'fx', '--no-deps', '--no-intel', '--budget-usd', '0.001']);
+      check(`S2: maxOutputTokens ${JSON.stringify(bad)} is refused before any call`, r.code === 3 && /maxOutputTokens/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
+    }
+    writeConfig();
+    r = run(['red', 'fx', '--provider', 'freehttp', '--no-deps', '--no-intel']);
+    check('S2: "free" on a paid provider kind is refused', r.code === 3 && /free/.test(r.err), `${r.code} ${r.err}`);
+    reset();
+    r = run(['red', 'fx', '--provider', 'negcost', '--no-deps', '--no-intel', '--json']);
+    const neg = JSON.parse(r.out || '{}');
+    check('S2: a negative reported cost is charged as the estimate, never subtracted', calls().length > 0 && neg.spentUsd > 0, `${r.code} spent ${neg.spentUsd}`);
 
     // 3 + 4. red finds the planted defect, blue confirms it and rejects the false positive.
     // The capped runs above already saved the static and dependency findings,
@@ -382,7 +419,10 @@ async function main() {
     check('red records the model claims it can point at', !!modelTrue && !!modelFalse);
     check('red drops a model claim about a file it never sent', !(red.opened || []).some((f) => f.path === 'not/in/payload.ts'));
     check('red keeps critical dependency advisories and drops low ones', !!dep && !(red.opened || []).some((f) => /tiny/.test(JSON.stringify(f))));
-    check('the live probe touched only the listed paths, read-only', lines(reqLog).every((l) => /^GET \/api\/(users|admin)$/.test(l)), read(reqLog));
+    check('the live probe touched only the listed paths, read-only', lines(reqLog).every((l) => /^GET \/api\/(users|admin|redir)$/.test(l)), read(reqLog));
+    check('M1: a probe never follows a redirect (a 302 to an open route is not an open route)', !byClass('live-api-open', '/api/redir') && lines(reqLog).filter((l) => l === 'GET /api/users').length === 1, read(reqLog));
+    check('M5: the spend of every model call is charged to the run', red.spentUsd > 0 && red.tokens && red.tokens.input > 0, JSON.stringify({ spent: red.spentUsd, tokens: red.tokens }));
+    check('S5: npm audit is pinned to the public registry, whatever the target .npmrc says', JSON.parse(read(path.join(tmp, 'npm-argv.json')) || '[]').includes('--registry=https://registry.npmjs.org/'), read(path.join(tmp, 'npm-argv.json')));
     const redCall = calls().find((c) => c.role === 'red');
     check('the red payload carries no env file', redCall && !/\.env/.test(redCall.prompt));
 
@@ -410,9 +450,9 @@ async function main() {
     fs.rmSync(gateEnvFile, { force: true });
     r = run(['blue', staticHit.id, '--fix', '--json'], { RB_SENTINEL: 'x', ANTHROPIC_API_KEY: 'sk-ant-fixture' });
     const b3 = JSON.parse(r.out || '{}');
-    const gateEnv = JSON.parse(read(gateEnvFile) || '[]').map((k) => k.toUpperCase());
-    check('R1: the gate ran on the fix', gateEnv.length > 0, read(gateEnvFile));
-    check('R1: the gate runs with a stripped environment: no caller secret, no paid key', gateEnv.length > 0 && !gateEnv.includes('RB_SENTINEL') && !gateEnv.includes('ANTHROPIC_API_KEY'), gateEnv.join(','));
+    check('S1: --fix never runs the gate, so the test the model wrote never runs here', !fs.existsSync(gateEnvFile), read(gateEnvFile).slice(0, 200));
+    check('S1: --fix commits with the owning repo hooks off', !fs.existsSync(hookRan));
+    check('S1: the fix says its test has not run and names the gate to run', b3.fix && /not run/.test(b3.fix.detail) && /gate\.js/.test(b3.fix.detail), b3.fix && b3.fix.detail);
     check('blue --fix commits a fix whose reproduction is gone', b3.verdict === 'confirm' && b3.fix && b3.fix.status === 'fixed', r.out + r.err);
     const wt = b3.fix && b3.fix.worktree;
     check('the fix lives on its own branch in a new worktree', wt && fs.existsSync(wt) && /fix\/red-blue-/.test(git(wt, 'branch', '--show-current').stdout));
@@ -434,6 +474,10 @@ async function main() {
     r = run(['blue', modelTrue.id, '--fix', '--json']);
     const b6 = JSON.parse(r.out || '{}');
     check('R1: a fix diff that adds a symlink is refused before it is applied', b6.fix && b6.fix.status === 'no-fix' && /mode/.test(b6.fix.detail) && !fs.existsSync(wtFor(modelTrue.id)), r.out + r.err);
+    fs.copyFileSync(deleteDiffFile, diffFile);
+    r = run(['blue', modelTrue.id, '--fix', '--json']);
+    const b7 = JSON.parse(r.out || '{}');
+    check('M2: a diff that deletes the cited file without a delete header is caught after apply and not committed', b7.fix && b7.fix.status === 'no-fix' && /changed app\/api\/users\/route\.ts/.test(b7.fix.detail), r.out + r.err);
 
     // 7b. other providers answer through the same door
     reset();
@@ -511,6 +555,13 @@ async function main() {
     r = run(['red', 'junc', '--no-deps', '--no-intel', '--json']);
     const juncCall = calls().find((c) => c.role === 'red');
     check('R3: a file reached through a junction to outside the repo is not sent', juncMade && juncCall && /app\/api\/z\/route\.ts/.test(juncCall.prompt) && !juncCall.prompt.includes(OUTSIDE), `junction made: ${juncMade}; ${r.err}`);
+    check('S3: a hard link to a file outside the repo is not sent', hardMade && juncCall && !juncCall.prompt.includes(HARD), `hard link made: ${hardMade}`);
+
+    // M3: a live-format credential blocks the send on its own
+    r = run(['add', 'stripey', '--repo', stripey, '--include', 'lib']);
+    reset();
+    r = run(['red', 'stripey', '--no-deps', '--no-intel']);
+    check('M3: a live-format credential (no assignment keyword) blocks the send', r.code === 3 && /live-format-credential/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
 
     // intel: public exploit feeds against the lockfile
     r = run(['add', 'vulnfx', '--repo', vulnfx]);

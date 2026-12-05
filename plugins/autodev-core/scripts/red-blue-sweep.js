@@ -29,12 +29,13 @@
  *     cron path. The agy provider is an agent: it runs in an empty folder under
  *     --sandbox with a stripped environment, and an answer that took a tool
  *     step is discarded, but only after the step ran.
- *   - --fix RUNS MODEL-WRITTEN CODE. The model's diff may touch only the cited
- *     file and test files: no manifest, lockfile, tool config, dot folder,
- *     binary, mode change, rename or delete, checked before and after it is
- *     applied. The target's gate then runs the new test, which is code the
- *     model wrote, with a stripped environment (no paid key, no caller
- *     secret). Use --fix only on a target whose gate you accept running that.
+ *   - --fix WRITES MODEL-WRITTEN CODE AND NEVER RUNS IT. The model's diff may
+ *     touch only the cited file and test files: no manifest, lockfile, tool
+ *     config, dot folder, binary, mode change, rename or delete, checked before
+ *     and after it is applied. The new test is not run here: any run of it,
+ *     even with a stripped environment, can read and write as the operator and
+ *     reach the network. The fix is committed on a local branch with the
+ *     repo's hooks off, and the owner's own PR gate is what runs the test.
  *   - Every payload bound for a model passes through send(): dry run first,
  *     then the outbound scan (a secret blocks the send, personal data is
  *     redacted), then the budget check. The budget is a finite number, and a
@@ -82,7 +83,8 @@ Usage:
   node red-blue-sweep.js scan [--fix] [--dry-run] [--budget-usd N] [--json]
   node red-blue-sweep.js add <name> (--repo <path> | --url <https://host>) [--api /p,/q]
                                [--include dirA,dirB] [--gate "npm test"] [--proof dns|well-known|attested]
-                               (attested covers a repo with no remote, never a host)
+                               (attested covers a repo with no remote, never a host;
+                                --gate is named in a fix's report, never run here)
   node red-blue-sweep.js targets
   node red-blue-sweep.js red <target> [--dry-run] [--budget-usd N] [--no-model] [--no-deps] [--no-intel]
   node red-blue-sweep.js intel [--dry-run] [--json]   Hacker News exploit leads naming our stack
@@ -236,10 +238,11 @@ function priceOf(p, inTok, outTok) {
 }
 
 const finiteAtLeastZero = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const tokenCount = (n) => (finiteAtLeastZero(n) ? n : 0);
 
-/** A provider is priced when both prices are numbers and one is above zero, or it is marked free. */
+/** A provider is priced when both prices are numbers and one is above zero. Only agy, which bills no dollars, may be marked free. */
 function isPriced(p) {
-  if (p.free === true) return true;
+  if (p.free === true) return p.kind === 'agy';
   return finiteAtLeastZero(p.priceIn) && finiteAtLeastZero(p.priceOut) && (p.priceIn > 0 || p.priceOut > 0);
 }
 
@@ -379,10 +382,14 @@ async function send(run, role, system, prompt) {
     : p.kind === 'agy' ? callAgy(p, req)
     : p.kind === 'command' ? callCommand(p, req)
       : await callHttp(p, req);
-  const cost = out.costUsd !== null && out.costUsd !== undefined ? out.costUsd : priceOf(p, out.usage.input, out.usage.output);
+  const usage = { input: tokenCount(out.usage && out.usage.input), output: tokenCount(out.usage && out.usage.output) };
+  const reported = out.costUsd;
+  const counted = priceOf(p, usage.input, usage.output);
+  // A reported cost that is not a finite figure of 0 or more is not trusted: the run is charged the larger of the estimate and the token count.
+  const cost = reported === null || reported === undefined ? counted : finiteAtLeastZero(reported) ? reported : Math.max(est, counted);
   run.spentUsd += cost;
-  run.tokens.input += out.usage.input || 0;
-  run.tokens.output += out.usage.output || 0;
+  run.tokens.input += usage.input;
+  run.tokens.output += usage.output;
   return out.text;
 }
 
@@ -393,7 +400,9 @@ function newRun(opts) {
   if (!provider) throw new Refused(`refused: provider "${name}" is not in config.json`);
   const budgetUsd = opts.budgetUsd !== undefined ? opts.budgetUsd : config.budgetUsd;
   if (!finiteAtLeastZero(budgetUsd)) throw new Refused(`refused: the budget must be a finite number of dollars, 0 or more, not ${JSON.stringify(budgetUsd)}`);
-  if (!isPriced(provider)) throw new Refused(`refused: provider "${name}" has no price; set priceIn and priceOut in dollars per million tokens, or "free": true`);
+  if (provider.free === true && provider.kind !== 'agy') throw new Refused(`refused: provider "${name}" is kind ${provider.kind}, which bills dollars, so it cannot be marked free`);
+  if (!isPriced(provider)) throw new Refused(`refused: provider "${name}" has no price; set priceIn and priceOut in dollars per million tokens, or "free": true on an agy provider`);
+  if (!Number.isInteger(config.maxOutputTokens) || config.maxOutputTokens <= 0) throw new Refused(`refused: maxOutputTokens must be a whole number above 0, not ${JSON.stringify(config.maxOutputTokens)}`);
   return {
     id: `${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${crypto.randomBytes(3).toString('hex')}`,
     config, provider: { name, ...provider }, model: `${name}:${provider.model || provider.command || 'default'}`,
@@ -493,7 +502,9 @@ function readInside(root, rel) {
   if (!realRoot) return null;
   const full = path.join(root, rel);
   try {
-    if (fs.lstatSync(full).isSymbolicLink()) return null;
+    const st = fs.lstatSync(full);
+    // A hard link has no outside path to resolve, so any file with a second name is refused.
+    if (st.isSymbolicLink() || st.nlink > 1) return null;
     const real = fs.realpathSync(full);
     if (!isInside(realRoot, real)) return null;
     return fs.readFileSync(real, 'utf8');
@@ -517,7 +528,7 @@ function npmCli(roots) {
 function npmAudit(dir, roots = [dir]) {
   const cli = npmCli(roots);
   if (cli.error) return { error: cli.error };
-  const r = spawnSync(process.execPath, [cli.path, 'audit', '--json', '--omit=dev'], { cwd: dir, env: minimalEnv(), encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [cli.path, 'audit', '--json', '--omit=dev', '--registry=https://registry.npmjs.org/'], { cwd: dir, env: minimalEnv(), encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
   try { return { vulns: JSON.parse(r.stdout).vulnerabilities || {} }; } catch { return { error: 'npm audit did not answer' }; }
 }
 
@@ -998,19 +1009,18 @@ async function fix(run, target, f) {
   const stray = changed.find((p) => !allowed.has(p) || (() => { try { return fs.lstatSync(path.join(wt, p)).isSymbolicLink(); } catch { return false; } })());
   if (stray) return { status: 'no-fix', detail: `the applied diff changed ${stray}, which it may not`, worktree: wt, branch };
   const env = minimalEnv();
-  if (target.gate) {
-    const g = spawnSync(target.gate, { cwd: wt, shell: true, env, encoding: 'utf8', windowsHide: true, timeout: 900000 });
-    if (g.status !== 0) return { status: 'no-fix', detail: `the gate "${target.gate}" exited ${g.status} with the fix`, worktree: wt, branch };
-  }
   const again = await reproduce(run, target, f.reproduction, wt);
   if (again.reproduced !== false) return { status: 'no-fix', detail: `the reproduction still fires after the fix: ${again.detail}`, worktree: wt, branch };
   git(wt, ['add', '--', ...changed]);
   const msgFile = path.join(os.tmpdir(), `red-blue-msg-${f.id}-${process.pid}.txt`);
   fs.writeFileSync(msgFile, `fix: harden ${f.path.split('/').pop()}\n\nAdds a regression test that fails without the change.\n`);
-  const commit = git(wt, ['commit', '-q', '-F', msgFile], env);
+  // Hooks off: a hook is a program, and nothing here runs a program the fix could have reached.
+  const noHooks = path.join(os.tmpdir(), `red-blue-no-hooks-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  const commit = git(wt, ['-c', `core.hooksPath=${noHooks}`, 'commit', '-q', '-F', msgFile], env);
   fs.rmSync(msgFile, { force: true });
   if (commit.status !== 0) return { status: 'no-fix', detail: 'commit failed', worktree: wt, branch };
-  return { status: 'fixed', detail: `committed on ${branch}, not pushed`, worktree: wt, branch, files: touched };
+  const gateNote = target.gate ? `run the gate "${target.gate}" on it` : 'run its tests';
+  return { status: 'fixed', detail: `committed on ${branch}, not pushed; the new test has not run here, so ${gateNote} before it lands`, worktree: wt, branch, files: touched };
 }
 
 async function blue(id, opts) {
