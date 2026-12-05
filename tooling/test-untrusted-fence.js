@@ -3,7 +3,9 @@
 //
 //   plugins/autodev-core/hooks/session-start.js          (prd.json)
 //   plugins/autodev-core/scripts/inbox-watch.js          (filenames)
-//   plugins/autodev-memory/hooks/memory-session-start.js (stored notes)
+//   plugins/autodev-memory/scripts/untrusted-fence.js    (stored notes, edited
+//                                                          paths; shared by the
+//                                                          memory plugin's hooks)
 //
 // All three copy attacker-controlled bytes into additionalContext BEFORE the
 // first user turn, framed by the session's own header as state to reason about.
@@ -38,11 +40,13 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const SESSION_START = path.join(ROOT, 'plugins', 'autodev-core', 'hooks', 'session-start.js');
 const INBOX_WATCH = path.join(ROOT, 'plugins', 'autodev-core', 'scripts', 'inbox-watch.js');
-const MEMORY_START = path.join(ROOT, 'plugins', 'autodev-memory', 'hooks', 'memory-session-start.js');
+// autodev-memory keeps its one copy in a shared module, used by both
+// memory-session-start.js and memory-capture.js.
+const MEMORY_FENCE = path.join(ROOT, 'plugins', 'autodev-memory', 'scripts', 'untrusted-fence.js');
 const COPIES = [
     ['session-start', SESSION_START],
     ['inbox-watch', INBOX_WATCH],
-    ['memory-session-start', MEMORY_START],
+    ['autodev-memory untrusted-fence', MEMORY_FENCE],
 ];
 
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fence-test-')));
