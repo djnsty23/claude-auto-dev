@@ -290,7 +290,10 @@ const sameDir = (a, b) => {
 function git(repo, args, timeoutMs) {
     // windowsHide: under a detached (console-less) parent such as the reconcile verify child, an
     // unhidden console program gets a new VISIBLE console window on Windows.
-    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, windowsHide: true });
+    // A trusted git (trusted-git.js), never `git` by bare name: on Windows that is
+    // looked up in the current directory first, which a hook can inherit from an
+    // untrusted session folder. trustRepo: this is the fleet's own repository.
+    const r = require('./trusted-git.js').spawnGit(repo, args, { encoding: 'utf8', timeout: timeoutMs, trustRepo: true });
     // A timed-out git is a failed step the caller reports, not a missing git.
     if (r.error && r.error.code === 'ETIMEDOUT') return { status: null, stdout: '', stderr: `timed out after ${timeoutMs} ms` };
     if (r.error) fault('git-unavailable', r.error.message);

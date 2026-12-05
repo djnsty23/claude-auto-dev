@@ -60,7 +60,6 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawnSync } = require('child_process');
 
 const MARKER = '.autodev-shared.json';
 const LOCKFILE = 'package-lock.json';
@@ -90,7 +89,10 @@ function parseArgs(argv) {
 }
 
 function git(cwd, args) {
-    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+    // A trusted git (trusted-git.js), never `git` by bare name: on Windows that is
+    // looked up in the current directory first, which a hook can inherit from an
+    // untrusted session folder. trustRepo: this is the fleet's own repository.
+    const r = require('./trusted-git.js').spawnGit(cwd, args, { encoding: 'utf8', timeout: 0, trustRepo: true });
     return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 

@@ -29,7 +29,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const IS_WIN = process.platform === 'win32';
 // Only real executables: a .cmd or .bat needs a shell to run.
@@ -106,12 +106,13 @@ const BASE_ARGS = [
     '-c', 'status.submoduleSummary=false',
 ];
 
-function spawnOpts(extra) {
+function spawnOpts(extra, trustRepo) {
+    const env = (extra && extra.env) || process.env;
     return {
         cwd: __dirname, shell: false, windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000,
         ...extra,
-        env: gitEnv(extra && extra.env),
+        env: trustRepo ? env : gitEnv(env),
     };
 }
 
@@ -121,7 +122,7 @@ function filterOff(git, repoDir) {
     let out = '';
     try {
         out = execFileSync(git, ['-C', repoDir, ...BASE_ARGS, 'config', '--name-only', '--get-regexp', '^filter\\.'],
-            spawnOpts({ encoding: 'utf8', timeout: 5000 }));
+            spawnOpts({ encoding: 'utf8', timeout: 5000 }, false));
     } catch { return []; /* status 1: no filter configured */ }
     const off = [];
     for (const key of out.split(/\r?\n/)) {
@@ -135,17 +136,54 @@ function filterOff(git, repoDir) {
 const CONTENT_COMMANDS = new Set(['status', 'diff', 'diff-files', 'diff-index', 'add', 'stash', 'checkout', 'restore', 'reset']);
 const resolved = new Map();
 
-// Run `git <args>` on repoDir with a trusted git. Throws when there is none or
-// git fails, like execFileSync. opts: git (already resolved), untrusted, slugs,
-// and any execFileSync option (encoding, timeout, maxBuffer, env).
-function runGit(repoDir, args, opts = {}) {
-    const { git: given, untrusted, slugs, ...exec } = opts;
+// No git qualified. The code is ENOENT, what a spawn of a missing program
+// reports, so a caller that names the spawn error reads the same either way.
+const noGit = () => Object.assign(new Error('no trusted git on PATH'), { code: 'ENOENT' });
+
+// The trusted git for repoDir, resolved once per process for each set of
+// untrusted folders and slugs. null when PATH holds none.
+function gitFor(repoDir, { git, untrusted, slugs } = {}) {
+    if (git) return git;
     const want = { untrusted: untrusted || [repoDir], slugs: slugs || [] };
     const key = JSON.stringify(want);
-    if (!given && !resolved.has(key)) resolved.set(key, resolveGit(want));
-    const git = given || resolved.get(key);
-    if (!git) throw new Error('no trusted git on PATH');
-    return execFileSync(git, ['-C', repoDir, ...BASE_ARGS, ...(CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir) : []), ...args], spawnOpts(exec));
+    if (!resolved.has(key)) resolved.set(key, resolveGit(want));
+    return resolved.get(key);
 }
 
-module.exports = { resolveGit, runGit, gitEnv, insideWorkspace, slugOf, BASE_ARGS };
+// plain keeps only --no-pager, for a caller that reads a setting the hardened
+// list overrides (core.hooksPath). It still uses a trusted git.
+//
+// trustRepo is for the fleet's own repositories, which a tool fetches from and
+// writes to on purpose: plain arguments and no network block, so only WHICH git
+// runs is guarded. Never pass it for a folder the session merely opened.
+function argsFor(git, repoDir, args, plain) {
+    if (plain) return ['-C', repoDir, '--no-pager', ...args];
+    return ['-C', repoDir, ...BASE_ARGS, ...(CONTENT_COMMANDS.has(args[0]) ? filterOff(git, repoDir) : []), ...args];
+}
+
+// Run `git <args>` on repoDir with a trusted git. Throws when there is none or
+// git fails, like execFileSync. opts: git (already resolved), untrusted, slugs,
+// plain, trustRepo, and any execFileSync option (encoding, timeout, maxBuffer, env).
+function runGit(repoDir, args, opts = {}) {
+    const { git: given, untrusted, slugs, plain, trustRepo, ...exec } = opts;
+    const dir = path.resolve(repoDir);
+    const git = gitFor(dir, { git: given, untrusted, slugs });
+    if (!git) throw noGit();
+    return execFileSync(git, argsFor(git, dir, args, plain || trustRepo), spawnOpts(exec, trustRepo));
+}
+
+// The same call shaped like spawnSync: { status, stdout, stderr, error }, and
+// it never throws. With no trusted git, status is null and error says so.
+function spawnGit(repoDir, args, opts = {}) {
+    const { git: given, untrusted, slugs, plain, trustRepo, ...exec } = opts;
+    try {
+        const dir = path.resolve(repoDir);
+        const git = gitFor(dir, { git: given, untrusted, slugs });
+        if (!git) return { status: null, stdout: '', stderr: '', error: noGit() };
+        return spawnSync(git, argsFor(git, dir, args, plain || trustRepo), spawnOpts({ stdio: ['ignore', 'pipe', 'pipe'], ...exec }, trustRepo));
+    } catch (error) {
+        return { status: null, stdout: '', stderr: '', error };
+    }
+}
+
+module.exports = { resolveGit, runGit, spawnGit, gitEnv, insideWorkspace, slugOf, BASE_ARGS };

@@ -85,7 +85,7 @@ function runPowerShell(script, timeoutMs = PROBE_TIMEOUT_MS) {
     try {
         const encoded = Buffer.from(`$ProgressPreference='SilentlyContinue'\n${script}`, 'utf16le').toString('base64');
         const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-            { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024 });
+            { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, cwd: __dirname });
         if (r.error) return { ok: false, stdout: '', why: `powershell could not run (${r.error.code || r.error.message})` };
         if (r.status !== 0) return { ok: false, stdout: r.stdout || '', why: `powershell exited ${r.status}` };
         return { ok: true, stdout: r.stdout || '', why: null };
@@ -233,7 +233,7 @@ function posixBoot() {
         if (m) return { id: `${os.hostname().toLowerCase()}|${iso7(Number(m[1]) * 1000)}`, source: '/proc/stat btime' };
     } catch { /* not Linux */ }
     try {
-        const r = spawnSync('sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 5000 });
+        const r = spawnSync('sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 5000, windowsHide: true, cwd: __dirname });
         const m = !r.error && r.status === 0 ? /sec = (\d+)/.exec(r.stdout || '') : null;
         if (m) return { id: `${os.hostname().toLowerCase()}|${iso7(Number(m[1]) * 1000)}`, source: 'sysctl kern.boottime' };
     } catch { /* no sysctl */ }
@@ -244,7 +244,7 @@ function posixSnapshot() {
     const boot = posixBoot();
     if (!boot) return { ok: false, why: 'no boot time source answered' };
     const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,lstart='],
-        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024 });
+        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024, windowsHide: true, cwd: __dirname });
     if (r.error || r.status !== 0) return { ok: false, why: `ps could not run (${r.error ? r.error.code : `exit ${r.status}`})` };
     const list = [];
     for (const line of (r.stdout || '').split(/\r?\n/)) {
@@ -312,9 +312,10 @@ function resolvePs() {
     if (psCommand !== undefined) return psCommand;
     psCommand = null;
     try {
-        const probe = spawnSync('ps', ['-W'], { encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 64 * 1024 * 1024 });
+        const probe = spawnSync('ps', ['-W'], { encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 64 * 1024 * 1024, cwd: __dirname });
         if (!probe.error && /\bWINPID\b/.test(probe.stdout || '')) { psCommand = 'ps'; return psCommand; }
-        const ex = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+        // A trusted git, never `git` by bare name from an inherited cwd.
+        const ex = require('./trusted-git.js').spawnGit(__dirname, ['--exec-path'], { encoding: 'utf8', timeout: 15000, trustRepo: true });
         if (!ex.error && ex.status === 0) {
             const candidate = path.resolve(ex.stdout.trim(), '..', '..', '..', 'usr', 'bin', 'ps.exe');
             if (fs.existsSync(candidate)) psCommand = candidate;
@@ -515,7 +516,10 @@ function canonicalPath(p) {
 
 function gitIn(dir, args) {
     try {
-        const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+        // A trusted git (trusted-git.js), never `git` by bare name: on Windows that is
+        // looked up in the current directory first, which a hook can inherit from an
+        // untrusted session folder. trustRepo: this is the fleet's own repository.
+        const r = require('./trusted-git.js').spawnGit(dir, args, { encoding: 'utf8', timeout: 15000, trustRepo: true });
         return !r.error && r.status === 0 ? r.stdout.trim() : null;
     } catch { return null; }
 }

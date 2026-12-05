@@ -642,8 +642,10 @@ const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pac
 /** The branch `dir` has checked out, or null. Never throws. */
 function currentBranch(dir) {
     try {
-        const r = require('child_process').spawnSync('git', ['-C', dir, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
-            { encoding: 'utf8', timeout: 3000, windowsHide: true });
+        // trusted-git.js, never `git` by bare name: this hook's cwd is the
+        // session's folder, which is untrusted.
+        const r = require(path.join(__dirname, '..', 'scripts', 'trusted-git.js'))
+            .spawnGit(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { encoding: 'utf8', timeout: 3000 });
         return r.status === 0 ? r.stdout.trim() : null;
     } catch {
         return null;

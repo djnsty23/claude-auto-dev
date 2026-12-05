@@ -172,7 +172,7 @@ function probeCommit({ platform = process.platform, timeoutMs = PROBE_TIMEOUT_MS
         if (platform === 'win32') {
             const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
                 '(Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).FreeVirtualMemory'],
-            { encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
+            { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, cwd: __dirname });
             if (r.error) return { ok: false, why: r.error.code === 'ETIMEDOUT' ? `powershell timed out after ${timeoutMs} ms` : `powershell could not run (${r.error.code || r.error.message})` };
             if (r.status !== 0) return { ok: false, why: `powershell exited ${r.status}` };
             const s = String(r.stdout || '').trim();

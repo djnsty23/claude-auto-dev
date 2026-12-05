@@ -60,6 +60,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+// cmd.exe finds taskkill, tasklist, wmic and powershell in its current
+// directory before PATH, and this hook starts in the session's folder, which
+// is untrusted. Every shell spawn runs from this hook's own folder instead.
+const SAFE_CWD = __dirname;
+
 const isWin = process.platform === 'win32';
 
 // ---------------------------------------------------------------- POSIX reaping
@@ -128,6 +133,7 @@ function readProcessTable() {
     return execFileSync('ps', ['-e', '-ww', '-o', 'pid=,ppid=,uid=,command='], {
         encoding: 'utf8',
         windowsHide: true,
+        cwd: SAFE_CWD,
         maxBuffer: 8 * 1024 * 1024,
     });
 }
@@ -137,6 +143,7 @@ function readOneProcess(pid) {
     return execFileSync('ps', ['-p', String(pid), '-ww', '-o', 'pid=,ppid=,uid=,command='], {
         encoding: 'utf8',
         windowsHide: true,
+        cwd: SAFE_CWD,
     });
 }
 
@@ -255,7 +262,7 @@ function killZombies() {
             try {
                 execSync(
                     'wmic process where "CommandLine like \'%agent-browser%eval%\'" delete',
-                    { stdio: 'ignore', windowsHide: true },
+                    { stdio: 'ignore', windowsHide: true, cwd: SAFE_CWD },
                 );
             } catch {
                 // wmic is deprecated on Win11 23H2+ — fall back to PS.
@@ -265,7 +272,7 @@ function killZombies() {
                 try {
                     execSync(
                         `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
-                        { stdio: 'ignore', windowsHide: true },
+                        { stdio: 'ignore', windowsHide: true, cwd: SAFE_CWD },
                     );
                 } catch {
                     // best-effort
@@ -281,6 +288,7 @@ function killZombies() {
             execSync('taskkill /F /T /IM "agent-browser-win32-x64.exe"', {
                 stdio: 'ignore',
                 windowsHide: true,
+                cwd: SAFE_CWD,
             });
             // No crashpad_handler sweep. It was `taskkill /F /IM
             // crashpad_handler.exe`, machine-wide, which killed the crash
@@ -326,6 +334,7 @@ function restoreSnippingToolHotkey() {
             execSync(`taskkill /F /IM "${procName}"`, {
                 stdio: 'ignore',
                 windowsHide: true,
+                cwd: SAFE_CWD,
             });
         } catch {
             // Process may not be running — that's the desired state, no-op.
@@ -351,6 +360,7 @@ function removeWindowsAutostartRegistry() {
         execSync(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, {
             stdio: 'ignore',
             windowsHide: true,
+            cwd: SAFE_CWD,
         });
     } catch {
         // Best-effort.
@@ -431,6 +441,7 @@ function agentBrowserLive() {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
             windowsHide: true,
+            cwd: SAFE_CWD,
         });
         return String(out).toLowerCase().includes(WIN_BINARY);
     } catch {
