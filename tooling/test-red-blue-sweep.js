@@ -73,6 +73,8 @@ function writeConfig(extra = {}) {
     providers: {
       fake: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1, priceOut: 1 },
       pricey: { kind: 'command', command: process.execPath, args: [path.join(tmp, 'fake-provider.js')], model: 'fake-1', priceIn: 1e6, priceOut: 1e6 },
+      clinew: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', configDir: path.join(tmp, 'profile-b'), configDirUntil: '2999-01-01' },
+      cliold: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', configDir: path.join(tmp, 'profile-b'), configDirUntil: '2000-01-01' },
       cli: { kind: 'claude-cli', bin: process.execPath, binArgs: [path.join(tmp, 'fake-claude.js')], model: 'fake-claude', priceIn: 1, priceOut: 1 },
       agyok: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js')], model: 'fake-agy' },
       agytool: { kind: 'agy', bin: process.execPath, binArgs: [path.join(tmp, 'fake-agy.js'), '--tool'] },
@@ -105,7 +107,7 @@ process.stdout.write(JSON.stringify({ text, usage: { input: 1000, output: 100 } 
 fs.writeFileSync(path.join(tmp, 'fake-claude.js'), `
 const fs = require('fs');
 const input = fs.readFileSync(0, 'utf8');
-fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: 'cli', argv: process.argv.slice(2), input }) + '\\n');
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: 'cli', argv: process.argv.slice(2), input, profile: process.env.CLAUDE_CONFIG_DIR || null }) + '\\n');
 process.stdout.write(JSON.stringify({ is_error: false, result: '{"verdict":"reject","reason":"cli says public by design"}', total_cost_usd: 0.002, usage: { input_tokens: 10, output_tokens: 5 } }));
 `);
 fs.writeFileSync(path.join(tmp, 'fake-agy.js'), `
@@ -364,6 +366,13 @@ async function main() {
     const cliCall = calls().find((c) => c.role === 'cli');
     check('the claude-cli provider runs with no tools and no MCP', cliCall && cliCall.argv.includes('--tools') && cliCall.argv[cliCall.argv.indexOf('--tools') + 1] === '' && cliCall.argv.includes('--strict-mcp-config'), cliCall && cliCall.argv.join(' '));
     check('the claude-cli answer is read (reject)', /"verdict": "reject"/.test(r.out), r.out + r.err);
+    check('the claude-cli provider uses the default login when no profile is set', cliCall && cliCall.profile === null, cliCall && cliCall.profile);
+    reset();
+    r = run(['blue', liveHit.id, '--provider', 'clinew', '--json']);
+    check('a profile directory is used before its end date', (calls().find((c) => c.role === 'cli') || {}).profile === path.join(tmp, 'profile-b'), r.err);
+    reset();
+    r = run(['blue', liveHit.id, '--provider', 'cliold', '--json'], { CLAUDE_CONFIG_DIR: path.join(tmp, 'inherited') });
+    check('after its end date the profile is dropped and the default login is used', (calls().find((c) => c.role === 'cli') || { profile: 'missing' }).profile === null, r.err);
     r = run(['blue', liveHit.id, '--provider', 'agyok', '--json']);
     const agyCall = calls().find((c) => c.role === 'agy');
     check('the agy provider runs sandboxed in an empty scratch folder', agyCall && agyCall.argv.includes('--sandbox') && !agyCall.cwd.startsWith(fx), agyCall && agyCall.cwd);
@@ -436,6 +445,25 @@ async function main() {
     check('intel records leads privately under the home folder', fs.existsSync(path.join(HOME, 'intel', 'leads.jsonl')));
     r = run(['intel']);
     check('intel prints a table on a repeat run', r.code === 0 && /fresh exploit stories/.test(r.out), r.out + r.err);
+
+    // the CLI is never spawned through a Windows shell
+    const { resolveBin, profileDir, lockPackages } = require(SCRIPT);
+    const binDir = path.join(tmp, 'bin-a');
+    fs.mkdirSync(path.join(binDir, 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'shim.cmd'), '@ECHO off\r\n"%dp0%' + '\\' + 'pkg' + '\\' + 'shim.exe"   %*\r\n');
+    fs.writeFileSync(path.join(binDir, 'direct.exe'), '');
+    check('resolveBin follows an npm .cmd shim to its .exe', resolveBin('shim', 'win32', binDir) === path.join(binDir, 'pkg', 'shim.exe'), resolveBin('shim', 'win32', binDir));
+    check('resolveBin prefers an .exe on PATH', resolveBin('direct', 'win32', binDir) === path.join(binDir, 'direct.exe'));
+    let binErr = null; try { resolveBin('absent', 'win32', binDir); } catch (e) { binErr = e.message; }
+    check('resolveBin refuses rather than fall back to a shell', /no absent\.exe on PATH/.test(binErr || ''), binErr);
+    check('resolveBin leaves a path with an extension and other platforms alone', resolveBin('claude', 'linux', binDir) === 'claude' && resolveBin('x.exe', 'win32', '') === 'x.exe');
+    check('profileDir honours the end date inclusively', profileDir({ configDir: 'P', configDirUntil: '2026-12-21' }, new Date('2026-12-21T23:00:00Z')) === 'P' && profileDir({ configDir: 'P', configDirUntil: '2026-12-21' }, new Date('2026-12-22T00:00:00Z')) === null && profileDir({}) === null);
+    const v1 = path.join(tmp, 'lock-v1');
+    fs.mkdirSync(v1, { recursive: true });
+    fs.writeFileSync(path.join(v1, 'package-lock.json'), JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: '1.0.0', dependencies: { b: { version: '2.0.0', dev: true } } } } }));
+    const v1p = lockPackages(v1);
+    check('lockPackages reads a v1 lockfile with nested dependencies', v1p.length === 2 && v1p.some((p) => p.name === 'b' && p.version === '2.0.0' && p.dev), JSON.stringify(v1p));
+    check('lockPackages reads a folder with no lockfile as empty', lockPackages(path.join(tmp, 'nowhere')).length === 0);
 
     // the outbound scan, in process
     const { scanOutbound, parseJsonAnswer, probe } = require(SCRIPT);

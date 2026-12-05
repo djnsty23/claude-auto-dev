@@ -218,11 +218,37 @@ function priceOf(p, inTok, outTok) {
   return ((inTok * (p.priceIn || 0)) + (outTok * (p.priceOut || 0))) / 1e6;
 }
 
+/**
+ * A Windows shell drops the empty `--tools ''` and splits the system prompt,
+ * so the CLI is always spawned without one: a bare name is resolved to its
+ * .exe on PATH, or through the .exe an npm .cmd shim launches.
+ */
+function resolveBin(bin, platform = process.platform, pathVar = process.env.PATH || '') {
+  if (platform !== 'win32' || path.extname(bin)) return bin;
+  for (const dir of pathVar.split(path.delimiter).filter(Boolean)) {
+    const exe = path.join(dir, `${bin}.exe`);
+    if (fs.existsSync(exe)) return exe;
+    const m = /"%dp0%\\([^"]+\.exe)"/i.exec(readText(path.join(dir, `${bin}.cmd`)));
+    if (m) return path.join(dir, ...m[1].split('\\'));
+  }
+  throw new Error(`no ${bin}.exe on PATH; set the provider's "bin" to the full path of the executable`);
+}
+
+/** A profile directory, honoured only until its end date, then the default login. */
+function profileDir(p, now = new Date()) {
+  if (!p.configDir) return null;
+  if (p.configDirUntil && now.toISOString().slice(0, 10) > p.configDirUntil) return null;
+  return p.configDir;
+}
+
 function callClaudeCli(p, req) {
   const env = guard.stripPaidKeys(process.env);
+  const dir = profileDir(p);
+  if (dir) env.CLAUDE_CONFIG_DIR = dir;
+  else delete env.CLAUDE_CONFIG_DIR;
   const args = ['-p', '--output-format', 'json', '--model', p.model, '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--append-system-prompt', req.system];
-  const bin = p.bin || 'claude';
-  const r = spawnSync(bin, [...(p.binArgs || []), ...args], { input: req.prompt, encoding: 'utf8', env, windowsHide: true, timeout: p.timeoutMs || 600000, shell: process.platform === 'win32' && !/\.(exe|js)$/i.test(bin), maxBuffer: 64 * 1024 * 1024 });
+  const bin = resolveBin(p.bin || 'claude');
+  const r = spawnSync(bin, [...(p.binArgs || []), ...args], { input: req.prompt, encoding: 'utf8', env, windowsHide: true, timeout: p.timeoutMs || 600000, maxBuffer: 64 * 1024 * 1024 });
   if (r.error) throw new Error(`claude-cli could not run: ${r.error.code || r.error.message}`);
   let j;
   try { j = JSON.parse(r.stdout); } catch { throw new Error(`claude-cli answered without JSON (exit ${r.status})`); }
@@ -1098,4 +1124,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { scanOutbound, parseJsonAnswer, probe, main, EXIT };
+module.exports = { scanOutbound, parseJsonAnswer, probe, main, EXIT, resolveBin, profileDir, lockPackages };
