@@ -115,7 +115,7 @@ function openChecked(file, flags) {
     return null;
 }
 
-const oneLine = (s) => String(s == null ? '' : s).replace(/[\r\n\u2028\u2029]+/g, ' ');
+const oneLine = (s) => String(s == null ? '' : s).replace(/[\r\n\u2028\u2029\u0085]+/g, ' ');
 
 function appendLine(cwd, segments, line) {
     if (!ensureDir(cwd, segments.slice(0, -1))) return false;
