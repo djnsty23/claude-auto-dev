@@ -179,17 +179,24 @@ try {
                                 ...(g.bugfixes || []),
                                 ...(g.changes || [])
                             ].slice(0, 3);
-                            const trunc = (s) => {
-                                s = String(s || '').replace(/\s+/g, ' ').trim();
-                                return s.length > 100 ? s.slice(0, 97) + '...' : s;
-                            };
-                            const out = [
-                                `[Memory] Domain knowledge for ${area} (${brief.total} note${brief.total === 1 ? '' : 's'}):`
-                            ];
+                            // UNTRUSTED TEXT, FENCED. The area is a directory name
+                            // from the open repository, and titles and concepts are
+                            // stored observations that can quote anything a repo
+                            // contained. Each value is flattened to one line, stripped
+                            // of decoy fence tags and capped (area 80, title and
+                            // concept 100, whole line 140 characters), then the brief
+                            // goes inside the same nonce-tagged fence
+                            // memory-session-start.js prints.
+                            const { clip, createFence } = require(path.join(PLUGIN_ROOT, 'scripts', 'untrusted-fence.js'));
+                            const LINE_CAP = 140;
+                            const capLine = (s) => (s.length > LINE_CAP ? s.slice(0, LINE_CAP - 3) + '...' : s);
+                            const out = [capLine(
+                                `[Memory] Domain knowledge for ${clip(area, 80)} (${brief.total} note${brief.total === 1 ? '' : 's'}):`
+                            )];
                             for (const r of items) {
-                                let line = `[Memory]   - ${trunc(r.title)}`;
-                                if (r.concept) line += `: ${trunc(r.concept)}`;
-                                out.push(line.length > 140 ? line.slice(0, 137) + '...' : line);
+                                let line = `[Memory]   - ${clip(r.title, 100)}`;
+                                if (r.concept) line += `: ${clip(r.concept, 100)}`;
+                                out.push(capLine(line));
                             }
                             // The brief is for the MODEL, so it goes where the model
                             // reads: stdout JSON additionalContext. It went to stderr
@@ -198,7 +205,7 @@ try {
                             process.stdout.write(JSON.stringify({
                                 hookSpecificOutput: {
                                     hookEventName: 'PostToolUse',
-                                    additionalContext: out.join('\n'),
+                                    additionalContext: createFence('project memory database').fence(out),
                                 },
                             }) + '\n');
                         }
