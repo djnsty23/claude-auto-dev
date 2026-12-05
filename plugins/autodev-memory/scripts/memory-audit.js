@@ -17,7 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { configDir } = require('./config-dir');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
@@ -89,6 +89,64 @@ function decodeProjectDir(slug) {
     const drive = /^([A-Za-z])--(.*)$/.exec(slug);
     if (drive) return drive[1] + ':/' + drive[2].replace(/-/g, '/');
     return '/' + slug.replace(/^-/, '').replace(/-/g, '/');
+}
+
+// THE PROJECTS ARE UNTRUSTED. Each one is a repository the user opened, so its
+// files are whatever that repository shipped. Running `git` by bare name with
+// the project as the working directory lets the project choose which program
+// runs: a shell looks in the current directory first on stock Windows, and a
+// PATH entry can point into the project too. So git is resolved once to an
+// absolute path from PATH entries that are absolute and outside the project,
+// run without a shell, from this script's own directory, and pointed at the
+// project with -C. Repository config that can launch a program is switched off
+// for the call.
+const IS_WIN = process.platform === 'win32';
+// Only real executables: a .cmd or .bat needs a shell to run, which is the
+// thing being avoided.
+const EXE_SUFFIXES = IS_WIN ? ['.exe', '.com'] : [''];
+
+function isUnder(dir, root) {
+    const rel = path.relative(root, dir);
+    return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
+}
+
+function resolveGit(untrustedDir) {
+    const realOf = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+    const untrusted = realOf(untrustedDir) || path.resolve(untrustedDir);
+    const pathVar = process.env[Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH'] || '';
+    for (const raw of pathVar.split(path.delimiter)) {
+        const entry = raw.replace(/^"|"$/g, '');
+        if (!entry || !path.isAbsolute(entry)) continue;
+        const dir = realOf(entry);
+        if (!dir || isUnder(dir, untrusted)) continue;
+        for (const suffix of EXE_SUFFIXES) {
+            const candidate = path.join(dir, 'git' + suffix);
+            try {
+                const st = fs.statSync(candidate);
+                if (st.isFile() && (IS_WIN || (st.mode & 0o111))) return candidate;
+            } catch { /* not here */ }
+        }
+    }
+    return null;
+}
+
+// Seconds since the epoch of the project's last commit, or null when there is
+// no repository, no trusted git, or git fails.
+function lastCommitSeconds(projectPath) {
+    const git = resolveGit(projectPath);
+    if (!git) return null;
+    try {
+        const out = execFileSync(git, [
+            '-C', projectPath, '--no-pager',
+            '-c', 'core.fsmonitor=false',
+            'log', '-1', '--format=%ct',
+        ], {
+            cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+            shell: false, windowsHide: true, timeout: 15000,
+        }).trim();
+        const n = Number(out);
+        return Number.isFinite(n) && n > 0 ? n : null;
+    } catch { return null; /* not a git repo */ }
 }
 
 function daysSince(ms) {
@@ -262,12 +320,8 @@ for (const slug of fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : []) {
     // "Active" = memory touched recently, or the repo itself has recent commits.
     let repoIdleDays = null;
     if (projectExists) {
-        try {
-            const ts = execSync('git log -1 --format=%ct', {
-                cwd: projectPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-            }).trim();
-            if (ts) repoIdleDays = daysSince(Number(ts) * 1000);
-        } catch { /* not a git repo */ }
+        const ts = lastCommitSeconds(projectPath);
+        if (ts) repoIdleDays = daysSince(ts * 1000);
     }
     const active = (idleDays !== null && idleDays <= staleDays) ||
                    (repoIdleDays !== null && repoIdleDays <= staleDays);
