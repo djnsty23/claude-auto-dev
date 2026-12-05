@@ -87,6 +87,11 @@ function plantNodeGit(dir, marker) {
     }
 }
 const idleIsNumeric = (projects, dir) => { const row = rowFor(projects, dir); return !!row && typeof row.repoIdleDays === 'number'; };
+// Every real repository made so far. A planted git on PATH must not answer for
+// ANY of them: the audit scans them all in one run, and a guard that only
+// excludes the project being asked about still trusts the others' folders.
+const REPOS = [];
+const allReposNumeric = (projects) => REPOS.length > 0 && REPOS.every((d) => idleIsNumeric(projects, d));
 
 // ---- positive control: a real repository still gets a commit age ----
 let controlRan = false;
@@ -95,6 +100,7 @@ if (!gitOk) {
 } else {
     const real = makeProject('realrepo');
     makeRepo(real);
+    REPOS.push(real);
     const { r, projects } = audit();
     const row = rowFor(projects, real);
     check('control: audit exits 0', r.status === 0);
@@ -120,7 +126,7 @@ if (!WIN) {
 } else {
     const dir = makeProject('plantedexe');
     const marker = path.join(dir, 'MARKER-exe');
-    if (gitOk) makeRepo(dir);
+    if (gitOk) { makeRepo(dir); REPOS.push(dir); }
     plantNodeGit(dir, marker);
     const { r, projects } = audit();
     check('planted git.exe: audit exits 0', r.status === 0);
@@ -132,7 +138,7 @@ if (!WIN) {
 {
     const dir = makeProject('onpath');
     const marker = path.join(dir, 'MARKER-path');
-    if (gitOk) makeRepo(dir);
+    if (gitOk) { makeRepo(dir); REPOS.push(dir); }
     if (WIN) {
         // A .cmd needs a shell and is never a candidate, so the PATH guard is
         // tested by the .exe, which the resolver would otherwise pick first.
@@ -146,6 +152,7 @@ if (!WIN) {
     check('project dir on PATH: audit exits 0', r.status === 0);
     check('project dir on PATH: the planted program did not run', !fs.existsSync(marker));
     if (gitOk) check('project dir on PATH: a real git reported the commit age', idleIsNumeric(projects, dir));
+    if (gitOk) check('project dir on PATH: a real git answered for every other scanned repository too', allReposNumeric(projects));
 }
 
 // ---- every platform: repository config that names a program ----
