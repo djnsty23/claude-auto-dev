@@ -110,7 +110,9 @@ function ensureDir(cwd, dirSegments) {
 // Open a file resolveFile checked, never truncating at open: a truncating open
 // would empty whatever the path names by then, before the handle is checked.
 // A file that existed must be the same file (dev and ino) the walk saw. A file
-// that did not exist is created exclusively, so one that appeared since fails.
+// deleted and recreated in between can get the freed number back (ext4 does),
+// which passes, but that file is new, singly linked and in the vetted folder,
+// so the write still stays inside the project. A file that did not exist is created exclusively, so one that appeared since fails.
 // What was opened must be a regular, singly linked file.
 //
 // O_NOFOLLOW covers only the last component, so a parent directory swapped
