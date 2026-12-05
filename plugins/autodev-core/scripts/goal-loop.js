@@ -56,7 +56,7 @@ function nowMs() {
 }
 function iso(ms = nowMs()) { return new Date(ms).toISOString(); }
 function hoursSince(at, ms = nowMs()) { const t = Date.parse(at || ''); return Number.isFinite(t) ? (ms - t) / 3600e3 : Infinity; }
-function expand(p) { return typeof p === 'string' && p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p; }
+function expand(p) { return typeof p === 'string' && /^~(?=$|[\\/])/.test(p) ? path.join(os.homedir(), p.slice(1)) : p; }
 function clip(s, n) { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
 
 // ---------- storage ----------
@@ -333,9 +333,10 @@ function owner(g, ms = nowMs()) {
 function isOpen(g) { return !g.corrupt && (g.state === 'open' || g.state === 'waiting'); }
 
 /** Open goals with unmet conditions, nobody live on them, past their stale window. */
-function stalledGoals(goals, ms = nowMs()) {
+function stalledGoals(goals, ms = nowMs(), deadline = Infinity) {
     const out = [];
     const errors = [];
+    let deferred = 0;
     for (const g of goals) {
         if (g.corrupt) { errors.push({ id: g.id, error: g.corrupt }); continue; }
         if (!isOpen(g)) continue;
@@ -346,12 +347,14 @@ function stalledGoals(goals, ms = nowMs()) {
         const idle = hoursSince(g.last_progress_at || g.created_at, ms);
         const waitExpired = g.state === 'waiting' && !!g.waiting;
         if (idle < win && !waitExpired) continue;
+        // An owner read can call gh: past the deadline the rest wait for the next tick.
+        if (Date.now() > deadline) { deferred++; continue; }
         const o = owner(g, ms);
         if (o.live) continue;
         if (o.unknown) { errors.push({ id: g.id, error: o.unknown, rev: Number(g.rev) || 0 }); continue; }
         out.push({ goal: g, unmet, idleHours: Math.round(idle), owner: o.why });
     }
-    return { stalled: out, errors };
+    return { stalled: out, errors, deferred };
 }
 
 /** Goals whose only unmet conditions are manual wait on a person: they batch into one daily line. */
@@ -654,6 +657,11 @@ function cmdDrop(args) {
     return 0;
 }
 
+/** Seconds one goal's check can take at most. */
+function worstCaseS(g) {
+    return g.done_when.reduce((s, c) => s + (c.kind === 'command' ? Math.min(c.timeout_s || CMD_TIMEOUT_S, MAX_CMD_TIMEOUT_S) : c.kind === 'pr' ? 30 : 0), 0);
+}
+
 function cmdTick(args) {
     const every = Number(takeFlag(args, 'every-minutes') || 60);
     const b = Number(takeFlag(args, 'budget-s'));
@@ -673,10 +681,12 @@ function cmdTick(args) {
     const goals = listGoals().sort((a, b) => String(a.last_check_at || '').localeCompare(String(b.last_check_at || '')));
     let checked = 0;
     let skipped = 0;
+    const skippedIds = new Set();
     for (const g of goals) {
         if (g.corrupt) { emit(`- goal | ${g.id} | error | ${g.corrupt}`); code = 2; continue; }
         if (!isOpen(g)) continue;
-        if (checked && (Date.now() - started) / 1000 >= budgetS) { skipped++; continue; }
+        // Reserve the goal's worst case, not just the time so far: a tick must end inside its caller's window.
+        if (checked && (Date.now() - started) / 1000 + worstCaseS(g) > budgetS) { skipped++; skippedIds.add(g.id); continue; }
         checked++;
         const res = checkGoal(g);
         const closed = closeIfMet(g, res, 'tick');
@@ -704,7 +714,9 @@ function cmdTick(args) {
         save(g);
     }
     if (skipped) emit(`- goal | more | ${skipped} open goal(s) not checked within ${budgetS}s | the next tick checks them first`);
-    const { stalled, errors } = stalledGoals(listGoals(), ms);
+    // A goal skipped this tick has no fresh result to judge it on.
+    const { stalled, errors, deferred } = stalledGoals(listGoals().filter((g) => !skippedIds.has(g.id)), ms, started + (budgetS + 60) * 1000);
+    if (deferred) emit(`- goal | more | ${deferred} owner read(s) left past the time budget | the next tick reads them`);
     for (const e of errors) {
         if (lines.some((l) => l.startsWith(`- goal | ${e.id} | error`))) continue;
         let g = null;
