@@ -174,6 +174,11 @@ if (!gitOk) {
     check('memory copy: runGit throws ENOENT when no git qualifies', !!thrown && thrown.code === 'ENOENT');
     check('memory copy: gitEnv sets both network blocks',
         tgm.gitEnv({}).GIT_NO_LAZY_FETCH === '1' && tgm.gitEnv({}).GIT_ALLOW_PROTOCOL === 'none');
+    const bad = repoAt('memcopy-badconfig');
+    fs.appendFileSync(path.join(bad.d, '.git', 'config'), '[filter "unterminated\n');
+    const refusedRun = tgm.spawnGit(bad.d, ['status', '--short'], { encoding: 'utf8', env: stockEnv() });
+    check('memory copy: an unreadable config runs no status and reports ENOENT',
+        refusedRun.status === null && !!refusedRun.error && refusedRun.error.code === 'ENOENT' && /cannot be turned off/.test(refusedRun.error.message));
 }
 
 // ---- the options every git spawn receives, read from the calls themselves ----
