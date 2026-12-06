@@ -74,6 +74,13 @@ try {
     check('a paused twin is in sync', r.status === 0, r.out);
     r = run({ routines: [row('shared', '37 */3 * * *', { altIds: ['shared-2'] })] }, []);
     check('an altId already recorded is never reused', r.out.actions[0].taskId === 'shared-3', r.out);
+    // Each taken id below is known to one source only, so each half of the check is held alone.
+    fs.mkdirSync(path.join(tasks, 'alpha-2'));
+    r = run(base, without('alpha'));
+    check('a folder on disk that nobody registered is skipped', r.out.actions[0].taskId === 'alpha-3', r.out);
+    r = run(base, [...without('alpha'), task('alpha-3', '0 2 * * *')]);
+    check('an unmanaged live task with no folder is skipped', r.out.actions[0].taskId === 'alpha-4', r.out);
+    fs.rmdirSync(path.join(tasks, 'alpha-2'));
     r = run(base, synced, ['--include-manual']);
     check('manual rows count only on request, and a missing prompt file is the owner\'s', r.status === 1 && r.out.owner[0].routine === 'oneshot' && r.out.actions.length === 0, r.out);
     r = run({ routines: [row('alpha', 'manual')] }, synced, ['--include-manual']);
