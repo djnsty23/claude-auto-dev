@@ -68,7 +68,7 @@ try {
 
     let r = run(PINS);
     check('no edit: exit 0, 3 of 3 pins hashed, the older stale pin counted and not failed',
-        r.code === 0 && /PASS, 3 of 3 parallel pins hashed, 0 made stale by this diff, 1 stale before it/.test(r.out), r.out);
+        r.code === 0 && /PASS, 3 of 3 parallel pins hashed, 0 stale in this diff, 1 stale outside it/.test(r.out), r.out);
 
     put(S, AFTER);
     r = run(PINS);
@@ -84,7 +84,7 @@ try {
 
     put(M, manifest(sha(AFTER)));
     r = run(PINS);
-    check('re-pinned: exit 0', r.code === 0 && /0 made stale/.test(r.out), r.out);
+    check('re-pinned: exit 0', r.code === 0 && /0 stale in this diff/.test(r.out), r.out);
     r = run(GATE_FAST);
     check('gate-fast re-pinned: exit 0 and the population is printed', r.code === 0 && /suite pins: PASS, 3 of 3 parallel pins hashed/.test(r.out), r.out);
     reset();
@@ -94,6 +94,40 @@ try {
     r = run(PINS);
     check('a committed edit is caught too', r.code === 1 && r.out.includes(S), r.out);
     g('reset', '-q', '--keep', 'base');
+
+    // Only the manifest is edited: no suite file is in the diff.
+    put(M, manifest(sha(BEFORE), { 'test-serial.js': entry('1'.repeat(64)) }));
+    r = run(PINS);
+    check('a suite promoted to parallel with a wrong hash: exit 1, naming it alone', r.code === 1 && r.out.includes(`tooling/test-serial.js: pin ${'1'.repeat(64)}, file ${sha(OLD)}`) && (r.out.match(/✗/g) || []).length === 1, r.out);
+    put(M, manifest(sha(BEFORE), { 'test-serial.js': entry('0'.repeat(64)) }));
+    r = run(PINS);
+    check('  also when only its isolation changed', r.code === 1 && r.out.includes('✗ tooling/test-serial.js'), r.out);
+    put(M, manifest(sha(BEFORE), { 'test-drifted.js': entry('1'.repeat(64)) }));
+    r = run(PINS);
+    check('a stale pin replaced by another wrong hash: exit 1', r.code === 1 && r.out.includes(`tooling/test-drifted.js: pin ${'1'.repeat(64)}`), r.out);
+    r = run(GATE_FAST);
+    check('  and gate-fast fails on it too, on nothing else', r.code === 1 && /FAIL — 1 step\(s\) or touched suite\(s\) failed: suite pins/.test(r.out), r.out);
+    put(M, manifest(sha(BEFORE), { 'test-drifted.js': entry(sha(OLD)) }));
+    r = run(PINS);
+    check('a stale pin corrected: exit 0 and none left', r.code === 0 && /0 stale in this diff, 0 stale outside it/.test(r.out), r.out);
+    put(M, manifest(sha(BEFORE), { 'test-steady.js': { ...entry(sha(OLD)), reason: 'reworded' }, 'test-drifted.js': { ...entry('0'.repeat(64)), reason: 'reworded' } }));
+    r = run(PINS);
+    check('a reworded reason changes no pin: the older stale pin is still not failed', r.code === 0 && /1 stale outside it/.test(r.out), r.out);
+    reset();
+
+    g('rm', '-q', '--cached', M);
+    g('commit', '-q', '-m', 'no manifest');
+    g('branch', 'bare');
+    g('add', M);
+    g('commit', '-q', '-m', 'manifest added');
+    const added = spawnSync(process.execPath, [PINS, '--root', repo, '--base', 'bare'], { encoding: 'utf8', windowsHide: true });
+    check('a manifest the base does not have: every pin is this diff\'s', added.status === 1 && added.stdout.includes('✗ tooling/test-drifted.js') && /0 stale outside it/.test(added.stdout), added.stdout);
+    g('reset', '-q', '--keep', 'base');
+
+    put('tooling/test-drifted.js', AFTER);
+    r = run(PINS);
+    check('editing a suite that was already stale: exit 1, and not called made stale by this diff', r.code === 1 && /1 stale in this diff, 0 stale outside it/.test(r.out) && !/made stale/.test(r.out), r.out);
+    reset();
 
     put('tooling/test-serial.js', AFTER);
     r = run(PINS);
