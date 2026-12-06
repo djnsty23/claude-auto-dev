@@ -89,16 +89,6 @@ jobs:
         run: |
           for f in plugins/*/hooks/*.js; do node --check "$f"; done
 
-      # A green suite that executes nothing is this repo's worst historical bug:
-      # test-all.js once spawned a bare `node` for every suite and CI passed on
-      # an empty run. This stubs each suite's subject and asserts the suite goes
-      # red. It rewrites files in place and restores them, so it runs only on
-      # Linux — one clean checkout is enough, and three would just triple a
-      # 40-second job for the same answer.
-      - name: Prove every suite can fail
-        if: matrix.os == 'ubuntu-latest'
-        run: npm run check:suites
-
       # A gate as of this commit: the count is 0 and mutation-verified. It
       # fails on a script that announces an absence without printing a
       # population or carrying a runtime control. It runs here so a regression
@@ -189,3 +179,27 @@ jobs:
       - name: Coverage floor (never-entered plugin functions do not grow)
         if: matrix.os == 'ubuntu-latest'
         run: npm run check:coverage
+
+  # A green suite that executes nothing is this repo's worst historical bug:
+  # test-all.js once spawned a bare `node` for every suite and CI passed on an
+  # empty run. This stubs each suite's subject and asserts the suite goes red.
+  # Linux only: one clean checkout is enough.
+  #
+  # Its own job, in three parallel parts. `[measured 2026-12-06]` as a step after
+  # `npm test` it took 68 to 81 of a run's 95 to 113 minutes. Three, not more: part
+  # 1 is one whole run of test-all.js (26 minutes measured), about what the test job
+  # takes, so further parts would not end the run sooner. What each part holds is
+  # in check-suites-can-fail.js.
+  sweep:
+    name: Prove every suite can fail (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/3', '2/3', '3/3']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm run check:suites -- --shard ${{ matrix.part }}
