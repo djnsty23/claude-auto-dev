@@ -78,7 +78,8 @@ function gateEvidenceFault(rec) {
 /**
  * Complete evidence for one gate-fast run record (tooling/gate-fast.js): every fast step and
  * every touched suite carries a status and an exit or signal, a failed one its output tail,
- * and the selection either ran or says why it could not.
+ * and the selection either ran or says why it could not. A failed coverage or suite-pin row
+ * names what failed it.
  */
 function fastEvidenceFault(rec) {
     const steps = Array.isArray(rec.evidence) ? rec.evidence : [];
@@ -89,12 +90,19 @@ function fastEvidenceFault(rec) {
     const suites = t.error ? [] : (Array.isArray(t.evidence) ? t.evidence : null);
     if (!suites) return 'no touched-suite evidence';
     if (!t.error && (!Array.isArray(t.selected) || t.selected.length !== suites.length)) return `selected ${(t.selected || []).length} suites but recorded ${suites.length}`;
+    // Two rows grade the diff itself and can fail the run with every step and suite green.
+    const rows = [['coverage of the diff', t.coverage, (c) => [...(c.unentered || []), ...(c.neverLoaded || [])]], ['suite pins', t.pins, (p) => p.stale || []]]
+        .filter(([, row]) => row).map(([step, row, named]) => ({ step, status: String(row.status).toLowerCase(), named: named(row).length }));
+    for (const r of rows) {
+        if (!['pass', 'fail', 'indeterminate'].includes(r.status)) return `${r.step} reads ${r.status}`;
+        if (r.status === 'fail' && r.named === 0) return `${r.step} failed and names nothing`;
+    }
     for (const e of [...steps, ...suites]) {
         if (!['pass', 'fail', 'indeterminate'].includes(e.status)) return `${e.step} reads ${e.status}`;
         if (!(Number.isInteger(e.exit) || e.signal) && e.status !== 'indeterminate') return `${e.step} has no exit or signal`;
         if (e.status === 'fail' && (!e.tail || typeof e.tail.text !== 'string')) return `${e.step} failed with no output tail`;
     }
-    const all = [...steps, ...suites];
+    const all = [...steps, ...suites, ...rows];
     if (rec.exit === 0 && all.some((e) => e.status !== 'pass')) return `exit 0 but ${all.find((e) => e.status !== 'pass').step} reads ${all.find((e) => e.status !== 'pass').status}`;
     if (rec.exit === 1 && !all.some((e) => e.status === 'fail')) return 'exit 1 with no failed step';
     return null;
