@@ -23,7 +23,7 @@ const WIN = process.platform === 'win32';
 // No dashes in the prefix: the slug encoding replaces every character that is
 // not a letter or digit with '-', so a dash in the temp path would decode to a
 // different directory and the scanned rows could not be matched to folders.
-const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memauditgit')));
+const TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'memauditgit')));
 const CONFIG = path.join(TMP, 'claudeconfig');
 fs.mkdirSync(path.join(CONFIG, 'projects'), { recursive: true });
 
