@@ -22,6 +22,12 @@
 //
 // Usage: node tooling/check-suites-can-fail.js [--verbose] [--all-subjects]
 //        [--cache | --cache-shadow | --no-cache] [--cache-report <file>]
+//        [--shard <i>/<n>]
+//
+// --shard runs one of n disjoint parts whose union is the whole sweep, so CI can
+// run them as parallel jobs. Only all n together are a verdict. Shard 1 is the
+// runner canary plus validate.js: that canary is one whole run of test-all.js, the
+// longest single item, so the other shards split the suites without it.
 //
 // The pair cache (suite-pair-cache.js) runs in SHADOW mode by default: every
 // pair runs fresh and the summary says what the cache would have answered.
@@ -54,7 +60,7 @@ const ROOT = path.resolve(__dirname, '..');
 // returned. So the answer comes before the first git call, and its suite runs
 // it inside a real repository.
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    console.log('usage: node tooling/check-suites-can-fail.js [--verbose] [--all-subjects]\n' +
+    console.log('usage: node tooling/check-suites-can-fail.js [--verbose] [--all-subjects] [--shard <i>/<n>]\n' +
         'Stubs the subject of every tooling/test-*.js suite and asserts the suite goes red.\n' +
         'Grades HEAD in a private git worktree under the OS temp dir; refuses a dirty tree.\n' +
         '--verbose: print the note on every row, not only on rows that are not ok.\n' +
@@ -62,9 +68,22 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
         '--cache: reuse a stub run whose cache entry is still valid (AUTODEV_SUITE_CACHE=on).\n' +
         '--cache-shadow: the default; run every pair and report what the cache would have said.\n' +
         '--no-cache: no tracing, no lookups (AUTODEV_SUITE_CACHE=off). --cache-report <file>: JSON per pair.\n' +
+        '--shard <i>/<n>: run part i of n. Only all n parts together verify every suite.\n' +
         'Exit: 0 every suite verified, 1 at least one NOT verified, 2 indeterminate\n' +
         '      (dirty tree, no worktree, or a mid-sweep conflict).');
     process.exitCode = 0;
+    return;
+}
+
+// Refused before any work. Read as "no shard" a typo would cost a whole sweep, and
+// read as an empty shard it would pass having checked nothing.
+const shardArgs = process.argv.filter((a) => a.startsWith('--shard'));
+const shardText = shardArgs.length ? String(process.argv[process.argv.indexOf('--shard') + 1]) : '1/1';
+const shardMatch = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shardText);
+const SHARD = shardMatch && { i: Number(shardMatch[1]), n: Number(shardMatch[2]) };
+if (shardArgs.length > 1 || (shardArgs.length && shardArgs[0] !== '--shard') || !SHARD || SHARD.i > SHARD.n) {
+    console.error('INDETERMINATE: --shard takes one <i>/<n> with 1 <= i <= n, such as --shard 2/3. Nothing was checked.');
+    process.exitCode = 2;
     return;
 }
 
@@ -750,9 +769,17 @@ function checkValidator() {
     }
 }
 
-rows.push(checkValidator());
+// `suites` stays whole: the runner canary picks its victim from it, and a
+// NOT_JAVASCRIPT row names a canary that may run in another shard.
+const others = suites.filter((s) => s !== 'test-all.js');
+const mine = SHARD.n === 1 ? suites
+    : SHARD.i === 1 ? suites.filter((s) => s === 'test-all.js')
+    : others.filter((_, k) => k % (SHARD.n - 1) === SHARD.i - 2);
 
-for (const suite of suites) {
+if (SHARD.i === 1) rows.push(checkValidator());
+else if (!mine.length) conflict(`shard ${SHARD.i}/${SHARD.n} holds no suite: there are fewer suites than shards`);
+
+for (const suite of mine) {
     if (suite === 'test-all.js') { rows.push(checkRunner(suite)); continue; }
 
     // A non-JavaScript subject, and the claim is CHECKED rather than believed.
@@ -1053,6 +1080,7 @@ console.log(`\n${rows.length} suite(s) · ${sum.verified} verified able to fail 
             // since that is the part a reader actually wants and the part
             // `git status` cannot answer.
             (conflicts.length ? '' : ' · sweep worktree clean, source tree refs unmoved') + '\n');
+if (SHARD.n > 1) console.log(`PART ${SHARD.i} of ${SHARD.n}: ${mine.length} of ${suites.length} suite(s)${SHARD.i === 1 ? ' plus validate.js' : ''}. Only all ${SHARD.n} parts are a verdict.\n`);
 
 // The cache's populations, in every mode, so a reader can see what it skipped
 // (--cache), what it would have skipped (shadow), or that it was off.
