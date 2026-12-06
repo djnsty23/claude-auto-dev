@@ -118,12 +118,13 @@ function prune(now) {
 }
 
 // A session has one phase, and work-cost.js books all of its spend under it.
-// The first valid phase recorded stays, so a resume under another
-// AUTODEV_PHASE cannot relabel the spend already made.
+// Only a NEW record takes AUTODEV_PHASE. A record that already exists keeps
+// the phase it has, and one that is untagged or predates the phase field stays
+// untagged, so a resume under any AUTODEV_PHASE cannot relabel spend already made.
 function phaseOf(existing) {
     if (!phaseTag) return null;
-    const kept = phaseTag.valid(existing && existing.phase);
-    return kept || phaseTag.fromEnv(process.env);
+    if (existing) return phaseTag.normalise(existing.phase);
+    return phaseTag.fromEnv(process.env);
 }
 
 function main() {
@@ -150,8 +151,9 @@ function main() {
             pid: process.ppid,
             headless: process.env.AUTODEV_HEADLESS === '1',
             workerCode: process.env.AUTODEV_WORKER_CODE || null,
-            // The phase an earlier leg recorded, else AUTODEV_PHASE when it names
-            // a phase, else untagged. Never a default of build.
+            // An existing record keeps its phase (untagged when it has none). A
+            // new one takes AUTODEV_PHASE when it names a phase, else untagged.
+            // Never a default of build.
             phase: phaseOf(existing),
             transcriptPath: typeof payload.transcript_path === 'string' ? payload.transcript_path : null,
             startedAt: (existing && existing.startedAt) || null,
