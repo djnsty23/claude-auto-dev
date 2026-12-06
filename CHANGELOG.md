@@ -1,5 +1,38 @@
 # Changelog
 
+## [8.204.0]
+
+### Workers and the Brain
+
+- `authority-audit.js` audits a worker against the outbox it was given. It took
+  the ledger path as the report root, so every normal report write counted as a
+  boundary escape. A row now names the tool and rule of each escape.
+- `goal-loop.js` keeps a ledger of goals, checked until each is done or dropped.
+- `routine-sync.js` carries the manifest's routines across desktop accounts.
+- Every worker run and session can record a phase tag, and `work-cost --by phase`
+  splits spend into build, verify, review and untagged.
+- `merge-lock.js` records one merge event for every completed merge.
+
+### Security
+
+- Hook-reachable code runs git only from a trusted path, with repository filters
+  off and submodules left out.
+- `autodev-memory` refuses to write project state through a link, and fences the
+  knowledge brief as untrusted data.
+- The untrusted fence strips control, bidi, tag-block and lone surrogate
+  characters, and branch names are cleaned before they reach context.
+- `security-gate.js` counts Vercel `api/` functions and refuses a deploy it
+  could not read.
+
+### Pages and checks
+
+- `live-edit` shows pending changes and a measured ETA on a localhost page, and
+  takes a change request with drawn choices. Free-text asks are off by default.
+- `unslop` flags a slider that changes size or moves its controls.
+- `memory-consolidate` reports contradictions, duplicates and stale references.
+- The Stop typecheck never lets npx download biome.
+- `shared-install.js` compares lockfiles with line endings normalised.
+
 ## [8.203.0]
 
 ### Headless workers
