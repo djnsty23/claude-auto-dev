@@ -250,12 +250,12 @@ function resolverOf(file) {
     const install = (dir) => {
         const at = path.join(dir, 'node_modules', '@biomejs', 'biome');
         fs.mkdirSync(at, { recursive: true });
-        fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: '@biomejs/biome', version: '0.0.0', bin: { biome: 'b.js' } }));
-        fs.writeFileSync(path.join(at, 'b.js'), '#!/usr/bin/env node\nconsole.log("LOCAL_BIOME " + process.argv.slice(2).join(" ")); process.exit(1);\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: '@biomejs/biome', version: '0.0.0', bin: { biome: 'fake-biome.js' } }));
+        fs.writeFileSync(path.join(at, 'fake-biome.js'), '#!/usr/bin/env node\nconsole.log("LOCAL_BIOME " + process.argv.slice(2).join(" ")); process.exit(1);\n', { mode: 0o755 });
         const dotBin = path.join(dir, 'node_modules', '.bin');
         fs.mkdirSync(dotBin, { recursive: true });
-        fs.writeFileSync(path.join(dotBin, 'biome.cmd'), '@node "%~dp0..\\@biomejs\\biome\\b.js" %*\r\n');
-        fs.writeFileSync(path.join(dotBin, 'biome'), '#!/bin/sh\nexec node "$(dirname "$0")/../@biomejs/biome/b.js" "$@"\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(dotBin, 'biome.cmd'), '@node "%~dp0..\\@biomejs\\biome\\fake-biome.js" %*\r\n');
+        fs.writeFileSync(path.join(dotBin, 'biome'), '#!/bin/sh\nexec node "$(dirname "$0")/../@biomejs/biome/fake-biome.js" "$@"\n', { mode: 0o755 });
     };
     const biome = () => project({ scripts: {}, pending: ['src/app.ts'], extraFiles: { 'biome.json': '{}' } });
 

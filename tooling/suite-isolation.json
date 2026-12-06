@@ -838,7 +838,7 @@
       "accepted": [
         "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
       ],
-      "sha256": "877599fff805f672c87af6d93d7f794d950222534e5026a6a1ec4e7d581a26de"
+      "sha256": "2c290dfff7815f681d936ab30ecb5befa07400d9f95391473dfc76283401f9be"
     },
     "test-stop-workflow-wall-note.js": {
       "isolation": "serial",
