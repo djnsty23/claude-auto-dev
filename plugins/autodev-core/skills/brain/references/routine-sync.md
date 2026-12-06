@@ -4,7 +4,7 @@ The app stores scheduled tasks per account, so a second account starts without t
 fleet's routines. One manifest, `~/.claude/autodev/routines.manifest.json`, is the source.
 Run this at session start on whichever account is signed in.
 
-1. Call `mcp__scheduled-tasks__list_scheduled_tasks` and save its JSON array unchanged to a
+1. Call `list_scheduled_tasks` (scheduled-tasks server) and save its JSON array unchanged to a
    scratch file.
 2. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/routine-sync.js" --live <file> --manifest
    ~/.claude/autodev/routines.manifest.json`. Add `--model <id>` to limit the scope, and
