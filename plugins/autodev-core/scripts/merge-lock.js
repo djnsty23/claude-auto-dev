@@ -19,6 +19,8 @@
  *                            [--wait-timeout-ms N]
  *   node merge-lock.js merge ... --review-override "<reason, 10+ characters>"
  *                            in place of --review-receipt
+ *   node merge-lock.js merge ... --builder-model <id>
+ *                            optional, the model that wrote the change (step 6b)
  *   node merge-lock.js status --repo OWNER/NAME
  *   node merge-lock.js --help
  *
@@ -61,6 +63,18 @@
  *      the tree of --head. A difference exits 1 loudly. The merge stands:
  *      nothing here undoes it. The base branch is read only to report a writer
  *      that moved it after this merge.
+ *   6b. Once the merged tree matches, and before the base is read again for the
+ *      report, appends one event of kind "merge" through
+ *      deploy-ledger.js's appendEvent, which stamps schema and `at`: repo, pr,
+ *      head, mergeCommit (the merge commit read back from GitHub), receipt
+ *      ("gate" or "fast-lane"), reviewer ("code-reviewer" when an escalation
+ *      receipt was given, else "override" or "cheap-review"), reviewerModel and
+ *      reviewerVendor (the `model` and `vendor` of that reviewer's receipt, null
+ *      when absent or blank, and null under an override alone), builderModel
+ *      (--builder-model, else null) and override (true or false). A refused or
+ *      unfinished merge writes none. The merge has already happened, so a write
+ *      that fails prints `merge-lock: merge event NOT recorded (<code>)` on
+ *      stderr and leaves the exit code as the merge set it.
  *   7. Releases the lock in a finally block: to the next queued merger, else by
  *      rename to `.released-HHMM`.
  *
@@ -153,7 +167,7 @@
  *   AUTODEV_GH_BIN=PATH                 the gh binary (default gh)
  *   AUTODEV_MERGE_LOCK_POLL_MS=N        a waiter's poll interval (default 3000)
  *   AUTODEV_MERGE_LOCK_READBACK_MS=N    how long to wait for the PR to read MERGED (default 60000)
- *   AUTODEV_DEPLOY_EVENTS=FILE          where a review override is appended (deploy-ledger.js's events file by default)
+ *   AUTODEV_DEPLOY_EVENTS=FILE          where review-override and merge events are appended (deploy-ledger.js's events file by default)
  */
 'use strict';
 
@@ -418,6 +432,45 @@ function appendDeployEvent(event, env = process.env) {
     return r.file;
 }
 
+/** A receipt's string field, or null when it is absent, not a string or blank: never a guess, never "". */
+function receiptField(r, key) {
+    const v = r && r[key];
+    return typeof v === 'string' && v.trim() ? v : null;
+}
+
+/**
+ * Who reviewed this merge, for its `merge` event. An escalation receipt names
+ * the code-reviewer even beside an override, because opus did review the diff;
+ * `override` records the override itself. Model and vendor are copied from the
+ * receipt that names the reviewer, and are null when it does not carry them.
+ */
+function reviewerOf({ override, reviewFile, escalationFile }) {
+    const fields = (file) => {
+        const r = file ? readJsonReceipt(file, '').receipt : null;
+        return { reviewerModel: receiptField(r, 'model'), reviewerVendor: receiptField(r, 'vendor') };
+    };
+    if (escalationFile) return { reviewer: 'code-reviewer', ...fields(escalationFile) };
+    if (override) return { reviewer: 'override', reviewerModel: null, reviewerVendor: null };
+    return { reviewer: 'cheap-review', ...fields(reviewFile) };
+}
+
+/**
+ * Appends the `merge` event once the merge and its tree readback succeeded.
+ * The merge has already happened, so a failed write prints one stderr line and
+ * returns false: it never throws and never changes the exit code.
+ */
+function recordMerge(event, env, log, warn = (line) => console.error(line)) {
+    let file;
+    try {
+        file = appendDeployEvent(event, env);
+    } catch (e) {
+        warn(`${TAG} merge event NOT recorded (${(e && (e.code || e.message)) || 'unknown error'}): ${event.repo}#${event.pr} merged as ${event.mergeCommit}`);
+        return false;
+    }
+    log(`${TAG} merge event recorded in ${file}`);
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // gh.
 // ---------------------------------------------------------------------------
@@ -609,7 +662,7 @@ function checkFastLane({ repo, baseRef, base, head, cmp, provedTree, receipt, pk
         + `steps green on tree ${provedTree.slice(0, 12)}`);
 }
 
-async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false }) {
+async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false, record = null }) {
     const view = ghJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,baseRefName,state'],
         `reading ${repo}#${pr}`, env);
     if (view.state !== 'OPEN') throw refuse(`${repo}#${pr} is ${view.state}, not OPEN`);
@@ -693,6 +746,9 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
             + `the gated head ${head} has tree ${provedTree}. The merge stands and nothing undoes it: `
             + `gate ${baseRef} at ${after.oid} now`);
     }
+    // Recorded before the base is read again: that read only feeds the note
+    // below, and a gh failure there must not leave a completed merge unrecorded.
+    if (record) recordMerge({ kind: 'merge', repo, pr, head, mergeCommit: after.oid, ...record }, env, log);
     const now = branchHead(repo, baseRef, env);
     const since = now.sha === after.oid ? '' : `; ${baseRef} has since moved to ${now.sha}, past this merge`;
     log(`${TAG} merged ${repo}#${pr} as ${after.oid}: tree ${mergedTree.slice(0, 12)} matches the proved tree${since}`);
@@ -705,12 +761,13 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
 function parseArgs(argv) {
     const out = {
         cmd: null, repo: null, pr: null, head: null, receipt: null, fastLane: null, timeoutMs: null,
-        reviewReceipt: null, reviewOverride: null, escalation: null, help: false, bad: null,
+        reviewReceipt: null, reviewOverride: null, escalation: null, builderModel: null, help: false, bad: null,
     };
     const takes = {
         '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt',
         '--fast-lane-receipt': 'fastLane', '--wait-timeout-ms': 'timeoutMs',
         '--review-receipt': 'reviewReceipt', '--review-override': 'reviewOverride', '--escalation-receipt': 'escalation',
+        '--builder-model': 'builderModel',
     };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
@@ -735,6 +792,7 @@ function help() {
     console.log('       node merge-lock.js merge --repo OWNER/NAME --pr N --head SHA --fast-lane-receipt FILE --review-receipt FILE');
     console.log('                                  [--escalation-receipt FILE] [--wait-timeout-ms N]');
     console.log('       node merge-lock.js merge ... --review-override "<reason>"   (in place of --review-receipt)');
+    console.log('       node merge-lock.js merge ... --builder-model <id>   (optional: the model that wrote the change, for the merge event)');
     console.log('       node merge-lock.js status --repo OWNER/NAME');
     console.log('');
     console.log('Merges one PR under a per-repo lock (<home>/.claude/autodev/locks/merge-<owner>__<name>.lock),');
@@ -763,6 +821,10 @@ function help() {
     console.log('model containing "opus", verdict:"approve"}, which the code-reviewer agent prints. An override does not');
     console.log('waive it. The same holds for a diff in a risk class, which merge-lock derives from GitHub\'s own diff with');
     console.log('cheap-review.js (paid call, job, link token, over 1000 lines, or a diff it cannot read). It never reads a receipt\'s risk_classes.');
+    console.log('Every merge whose tree reads back equal appends one "merge" event to the deploy ledger events file:');
+    console.log('repo, pr, head, mergeCommit, receipt (gate or fast-lane), reviewer (cheap-review, code-reviewer or override),');
+    console.log('reviewerModel and reviewerVendor from the receipt or null, builderModel from --builder-model or null, override.');
+    console.log('A failed write prints "merge event NOT recorded" on stderr and leaves the exit code alone.');
     console.log('Exit 0 merged with the proved tree, 1 refused or a different tree, 2 indeterminate.');
     console.log('env: AUTODEV_GH_BIN (default gh), AUTODEV_MERGE_LOCK_POLL_MS, AUTODEV_MERGE_LOCK_READBACK_MS, AUTODEV_DEPLOY_EVENTS');
 }
@@ -817,6 +879,14 @@ async function main() {
         const why = escalationReceiptProblem(args.escalation, target);
         if (why) return fail(1, why);
     }
+    // Read now, straight after the receipts were checked, not after a lock wait
+    // in which a receipt file could be rewritten.
+    const record = {
+        receipt: fastReceipt ? 'fast-lane' : 'gate',
+        ...reviewerOf({ override, reviewFile: args.reviewReceipt, escalationFile: args.escalation }),
+        builderModel: receiptField(args, 'builderModel'),
+        override: override !== null,
+    };
 
     const pollMs = Math.max(50, Number(env.AUTODEV_MERGE_LOCK_POLL_MS) || 3000);
     const readbackMs = Math.max(0, Number(env.AUTODEV_MERGE_LOCK_READBACK_MS) || 60000);
@@ -831,7 +901,7 @@ async function main() {
         if (!got) return fail(2, `lock ${path.basename(lockPath)} not taken within ${timeoutMs} ms; nothing was merged`);
         state.held = true;
         log(`${TAG} lock taken: ${lockPath} (pid ${process.pid})`);
-        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null });
+        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null, record });
     } catch (e) {
         if (e instanceof Stop) return fail(e.exit, e.message);
         return fail(2, `internal error (${e && e.message}); read ${args.repo}#${pr} before retrying`);

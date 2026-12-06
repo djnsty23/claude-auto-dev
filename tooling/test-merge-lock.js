@@ -77,6 +77,7 @@ if (args[0] === 'api') {
     const p = args[1];
     let m;
     if ((m = /^repos\\/[^/]+\\/[^/]+\\/branches\\/(.+)$/.exec(p))) {
+        if (st.branchDownAfterMerge && st.pr.state === 'MERGED') { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
         const b = st.branches[m[1]];
         out({ name: m[1], commit: { sha: b.sha, commit: { tree: { sha: b.tree } } } });
         return;
@@ -157,6 +158,11 @@ function env(stateFile, who, extra = {}) {
     return {
         ...process.env,
         HOME, USERPROFILE: HOME,
+        // deploy-ledger.js puts its events file under CLAUDE_CONFIG_DIR when it is
+        // set, so an inherited one would send this suite's events to a real profile.
+        CLAUDE_CONFIG_DIR: path.join(HOME, '.claude'),
+        // An inherited events file would win over both. Empty reads as unset; section H sets its own.
+        AUTODEV_DEPLOY_EVENTS: '',
         AUTODEV_GH_BIN: STUB,
         AUTODEV_MERGE_LOCK_POLL_MS: '100',
         AUTODEV_MERGE_LOCK_READBACK_MS: '1500',
@@ -758,6 +764,7 @@ async function main() {
         const refusedEarly = (who, r, re) => r.exit === 1 && calls(who).length === 0 && re.test(r.err) && lockGone();
         const eventsFile = path.join(HOME, '.claude', 'autodev', 'deploy-ledger-events.jsonl');
         const events = () => { try { return fs.readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+        const lastOverride = () => events().filter((e) => e.kind === 'review-override').slice(-1)[0] || {};
         const escalationOf = (over = {}) => {
             const file = path.join(root, `escalation-${++reviewNo}.json`);
             fs.writeFileSync(file, JSON.stringify({ schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'code-reviewer', model: 'claude-opus-5-5', verdict: 'approve', ...over }));
@@ -863,7 +870,8 @@ async function main() {
         const ov = runG('ov-ok', ['--review-override', reason]);
         const cleaned = 'reviewer was down; read the diff by hand';
         const asideTexts = asides('released').map((n) => { try { return fs.readFileSync(path.join(path.dirname(LOCK), n), 'utf8'); } catch { return ''; } });
-        const ev = events().slice(before);
+        // A completed merge also appends a `merge` event (section H), so only the override events are counted here.
+        const ev = events().slice(before).filter((e) => e.kind === 'review-override');
         check('G10. a review override merges, and its reason is in the lock meta line and one deploy ledger event',
             ov.exit === 0 && mergedCount('ov-ok') === 1 && lockGone()
             && asideTexts.some((t) => t.split('\n')[1] && t.split('\n')[1].includes(`REVIEW OVERRIDE "${cleaned}"`))
@@ -918,7 +926,7 @@ async function main() {
             && /matches the proved tree/.test(happy.out) && lockGone(), detail(happy));
         const happyOv = runG('happy-ov', ['--review-override', 'reviewer down; escalation done', '--escalation-receipt', escalationOf()], { files: AUTH_FILES });
         check('G16. a sensitive diff merges on an override plus an opus escalation receipt, and the ledger event says sensitive',
-            happyOv.exit === 0 && mergedCount('happy-ov') === 1 && events().slice(-1)[0].sensitive === true, detail(happyOv));
+            happyOv.exit === 0 && mergedCount('happy-ov') === 1 && lastOverride().sensitive === true, detail(happyOv));
 
         // G16b-G16q. merge-lock derives the risk classes from GitHub's own diff and reads none from a receipt.
         const hunk = (file, line) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1 @@\n+${line}\n`;
@@ -935,7 +943,7 @@ async function main() {
         check('G16d. a cron diff with an opus escalation receipt merges', riskEsc.exit === 0 && mergedCount('risk-esc') === 1 && lockGone(), detail(riskEsc));
         const riskOvEsc = runG('risk-ov-esc', ['--review-override', 'reviewer down; escalation done', '--escalation-receipt', escalationOf()], { diff: CRON_DIFF });
         check('G16e. an override plus an opus escalation receipt merges a cron diff', riskOvEsc.exit === 0 && mergedCount('risk-ov-esc') === 1, detail(riskOvEsc));
-        const lastEvent = events()[events().length - 1] || {};
+        const lastEvent = lastOverride();
         check('G16e2. that override records the risk class in the deploy ledger', lastEvent.kind === 'review-override' && JSON.stringify(lastEvent.risk_classes) === '["job"]', JSON.stringify(lastEvent).slice(0, 300));
         const clean = runG('risk-clean', ['--review-receipt', REVIEW]);
         check('G16f. a diff in no risk class merges on the review receipt alone, and GitHub was asked for the diff',
@@ -962,7 +970,7 @@ async function main() {
         check('G16m. a diff GitHub is too slow to generate (HTTP 422) counts as unreadable, names the cause and needs the escalation receipt',
             riskSlow.exit === 1 && mergedCount('risk-422') === 0 && /diff-unreadable \(gh: The diff is taking too long.*needs --escalation-receipt/.test(riskSlow.err) && lockGone(), detail(riskSlow));
         const outageWith = runG('risk-ov-esc-502', ['--review-override', 'reviewer down; escalation done', '--escalation-receipt', escalationOf()], { diffDown: true });
-        const outageEvent = events()[events().length - 1] || {};
+        const outageEvent = lastOverride();
         check('G16n. an outage on the diff read does not stop a merge whose bar is met by override plus escalation, and the ledger records risk_classes null',
             outageWith.exit === 0 && mergedCount('risk-ov-esc-502') === 1 && outageEvent.kind === 'review-override' && outageEvent.risk_classes === null && lockGone(), detail(outageWith));
         const outageEvents = events().length;
@@ -1005,6 +1013,107 @@ async function main() {
         check('G18. the exported checkers accept the exact receipts (digit-string PR, upper-case head, UTF-16LE, any-case opus), and the classifier ignores size and flags auth, billing, migrations and an unreadable list',
             okRev && okRevStr && okRevU16 && okEsc && plain && money && mig && huge && big && ovs.every(Boolean),
             `review ${okRev}/${okRevStr}/${okRevU16}, escalation ${okEsc}, classifier ${plain}/${money}/${mig}/${huge}/${big}, override ${ovs.join('/')}`);
+    }
+
+    // -----------------------------------------------------------------------
+    // H. Every completed merge appends exactly one `merge` event through
+    //    deploy-ledger.js. Each case gets its own events file, named by
+    //    AUTODEV_DEPLOY_EVENTS, so the counts below belong to that case alone.
+    // -----------------------------------------------------------------------
+    {
+        let evNo = 0;
+        const readEv = (file) => { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+        const mergeEv = (file) => readEv(file).filter((e) => e.kind === 'merge');
+        const runH = (who, args, state = {}, file = path.join(root, `events-h${++evNo}.jsonl`)) => {
+            const r = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, ...args],
+                { encoding: 'utf8', env: env(writeState(state), who, { AUTODEV_DEPLOY_EVENTS: file }), timeout: 120000, windowsHide: true });
+            return { exit: r.status, out: r.stdout || '', err: r.stderr || '', file };
+        };
+        const merged = (who) => calls(who).filter((c) => c.what.startsWith('pr merge')).length;
+        const gate = ['--gate-receipt', RECEIPT];
+        const escalation = (over = {}) => {
+            const file = path.join(root, `h-escalation-${++evNo}.json`);
+            fs.writeFileSync(file, JSON.stringify({ schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'code-reviewer', model: 'claude-opus-5-5', verdict: 'approve', ...over }));
+            return file;
+        };
+        const show = (r) => `${detail(r)}; events ${JSON.stringify(readEv(r.file)).slice(0, 400)}`;
+        // Every field the brief names, compared whole, so an extra or a missing key fails too.
+        const shape = (e, want) => {
+            const { schema, at, ...rest } = e || {};
+            return schema === 1 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(at))
+                && JSON.stringify(rest) === JSON.stringify({
+                    kind: 'merge', repo: REPO, pr: 7, head: HEAD, mergeCommit: MERGED, receipt: 'gate', reviewer: 'cheap-review',
+                    reviewerModel: 'cheap-model', reviewerVendor: null, builderModel: null, override: false, ...want,
+                });
+        };
+
+        const t1 = runH('h-t1', [...gate, '--review-receipt', REVIEW]);
+        const t1ev = mergeEv(t1.file);
+        check('H1 (T1). a gate-receipt merge with a cheap-review receipt writes exactly one merge event: receipt gate, reviewer cheap-review, override false',
+            t1.exit === 0 && merged('h-t1') === 1 && readEv(t1.file).length === 1 && t1ev.length === 1 && shape(t1ev[0], {})
+            && /merge event recorded/.test(t1.out) && !t1.err.trim(), show(t1));
+
+        const fast = path.join(root, 'h-fast.json');
+        fs.writeFileSync(fast, JSON.stringify({
+            kind: 'autodev-fast-lane-receipt', version: 1, head: HEAD, tree: TREE, base: { ref: 'origin/main', sha: BASE0 },
+            classifier: { eligible: true, changedLines: 4, maxLines: 100, files: 1, reasons: [] },
+            steps: ['lint', 'typecheck', 'test', 'build'].map((s) => ({ step: s, script: s, command: `npm run ${s}`, exit: 0, ms: 5 })),
+            exit: 0, finishedAt: '2026-10-07T00:00:00.000Z',
+        }));
+        const t2 = runH('h-t2', ['--fast-lane-receipt', fast, '--review-receipt', REVIEW]);
+        const t2ev = mergeEv(t2.file);
+        check('H2 (T2). a fast-lane merge writes one merge event with receipt fast-lane',
+            t2.exit === 0 && merged('h-t2') === 1 && t2ev.length === 1 && shape(t2ev[0], { receipt: 'fast-lane' }), show(t2));
+
+        const t3 = runH('h-t3', [...gate, '--review-receipt', REVIEW, '--escalation-receipt', escalation({ vendor: 'anthropic' })]);
+        const t3ev = mergeEv(t3.file);
+        check('H3 (T3). a merge with an escalation receipt writes reviewer code-reviewer, with the model and vendor that receipt carries',
+            t3.exit === 0 && t3ev.length === 1 && shape(t3ev[0], { reviewer: 'code-reviewer', reviewerModel: 'claude-opus-5-5', reviewerVendor: 'anthropic' }), show(t3));
+
+        const t4 = runH('h-t4', [...gate, '--review-override', 'the reviewer was down for an hour']);
+        const t4all = readEv(t4.file);
+        check('H4 (T4). an override merge writes the review-override event, then one merge event with override true and reviewer override',
+            t4.exit === 0 && t4all.length === 2 && t4all[0].kind === 'review-override' && t4all[0].reason === 'the reviewer was down for an hour'
+            && shape(t4all[1], { reviewer: 'override', reviewerModel: null, override: true }), show(t4));
+
+        const refusedCases = [
+            ['behind its base', { behindBy: 2 }, 1],
+            ['GitHub refused the merge', { mergeExit: 1 }, 1],
+            ['a merged tree that differs', { afterMerge: { sha: MERGED, tree: sha('9') } }, 1],
+            ['gh unreachable', { down: true }, 2],
+        ].map(([label, st, exit], i) => {
+            const r = runH(`h-t5-${i}`, [...gate, '--review-receipt', REVIEW], st);
+            return { label, ok: r.exit === exit && mergeEv(r.file).length === 0, r };
+        });
+        const early = runH('h-t5-early', [...gate, '--review-receipt', reviewOf({ verdict: 'request_changes' })]);
+        check('H5 (T5). a refused or unfinished merge (behind, GitHub refused, tree differs, gh down, bad review receipt) writes no merge event',
+            refusedCases.every((x) => x.ok) && early.exit === 1 && mergeEv(early.file).length === 0,
+            refusedCases.filter((x) => !x.ok).map((x) => `${x.label}: ${show(x.r)}`).join(' | ') || detail(early));
+
+        const blocked = path.join(root, 'h-events-is-a-dir');
+        fs.mkdirSync(blocked, { recursive: true });
+        const t6 = runH('h-t6', [...gate, '--review-receipt', REVIEW], {}, blocked);
+        const notRecorded = t6.err.split(/\r?\n/).filter((l) => l.startsWith('merge-lock: merge event NOT recorded'));
+        check('H6 (T6). an events file that cannot be written leaves the merge exit 0 and prints one "merge event NOT recorded" line naming the code',
+            t6.exit === 0 && merged('h-t6') === 1 && /matches the proved tree/.test(t6.out) && notRecorded.length === 1
+            && /\b[A-Z][A-Z0-9_]{2,}\b/.test(notRecorded[0].slice('merge-lock: merge event NOT recorded'.length)) && lockGone(), `${detail(t6)}; stderr ${JSON.stringify(t6.err.slice(0, 300))}`);
+
+        const t7 = runH('h-t7', [...gate, '--review-receipt', reviewOf({ model: undefined })]);
+        const t7b = runH('h-t7b', [...gate, '--review-receipt', reviewOf({ model: '', vendor: '  ' })]);
+        check('H7 (T7). a review receipt with no model or vendor, or empty ones, gives reviewerModel null and reviewerVendor null',
+            t7.exit === 0 && mergeEv(t7.file).length === 1 && shape(mergeEv(t7.file)[0], { reviewerModel: null })
+            && t7b.exit === 0 && mergeEv(t7b.file).length === 1 && shape(mergeEv(t7b.file)[0], { reviewerModel: null }), `${show(t7)} | ${show(t7b)}`);
+
+        const t8 = runH('h-t8', [...gate, '--review-receipt', reviewOf({ vendor: 'google' }), '--builder-model', 'claude-opus-5-5']);
+        const t8ev = mergeEv(t8.file);
+        check('H8. --builder-model is recorded as builderModel, and a vendor the review receipt carries is copied',
+            t8.exit === 0 && t8ev.length === 1 && shape(t8ev[0], { reviewerVendor: 'google', builderModel: 'claude-opus-5-5' }), show(t8));
+
+        // The base is read once more after the tree matches, only to report a later writer.
+        // gh failing on that read leaves the run indeterminate, but the merge happened.
+        const t9 = runH('h-t9', [...gate, '--review-receipt', REVIEW], { branchDownAfterMerge: true });
+        check('H9. a gh failure on the base read after a matching tree still leaves exactly one merge event (the run itself stays exit 2)',
+            t9.exit === 2 && merged('h-t9') === 1 && mergeEv(t9.file).length === 1 && shape(mergeEv(t9.file)[0], {}), show(t9));
     }
 
     fs.rmSync(root, { recursive: true, force: true });
