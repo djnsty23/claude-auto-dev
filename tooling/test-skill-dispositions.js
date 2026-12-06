@@ -162,9 +162,15 @@ check(`no orphan references: ${orphans.hits.length}`, orphans.hits.length === 0,
 const drills = D.drillsRetained(inv, manifest, REQUIRED_DRILLS);
 for (const name of REQUIRED_DRILLS) check(`drill ${name} retained`, !drills.problems.some((p) => p.startsWith(`${name}:`)), drills.problems.join('; '));
 
-for (const l of lines) console.log(l);
 const inventoried = c.problems.length === 0 ? 'classified' : `UNCLASSIFIED(${c.problems.length})`;
-console.log(`inventoried=${inventoried} orphan_references=${orphans.hits.length} retained_emergency_drills=${drills.verdict} hooks_with_because=${hc.problems.length ? `PROBLEMS(${hc.problems.length})` : `${hc.listed}/${hc.wired}`}`);
+const summary = `inventoried=${inventoried} orphan_references=${orphans.hits.length} retained_emergency_drills=${drills.verdict}`;
+const hooksLine = `hooks_with_because=${hc.problems.length ? `PROBLEMS(${hc.problems.length})` : `${hc.listed}/${hc.wired}`}`;
+// docs/scorecard-criteria.json is frozen and reads the summary line whole, so nothing may be added to it.
+const criterion = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'scorecard-criteria.json'), 'utf8')).aspects.flatMap((a) => a.criteria).find((x) => x.id === 'skill-dispositions');
+if (failures.length === 0) check('the summary is the line the scorecard criterion reads', !!criterion && new RegExp(criterion.expect, 'm').test(summary), summary);
+for (const l of lines) console.log(l);
+console.log(hooksLine);
+console.log(summary);
 if (failures.length) {
     process.stderr.write(`FAIL ${failures.length} check(s): ${failures.join('; ')}\n`);
     process.exitCode = 1;
