@@ -1231,6 +1231,15 @@ async function main() {
       const wt = isFn(exported.walkTarget) && isFn(exported.emptyPopulation) ? exported.walkTarget(junc, exported.emptyPopulation()).map((f) => f.rel) : [];
       check('P15: the walk lists no hard link and nothing through a junction', juncMade && hardMade && wt.includes('app/api/z/route.ts') && !wt.includes('app/api/h/route.ts') && !wt.some((p) => p.startsWith('app/j/')), JSON.stringify(wt));
     }
+    {
+      // A pattern too long to judge matches everything, so the walk over-excludes rather than sends.
+      const longRoot = path.join(tmp, 'long-glob');
+      fs.mkdirSync(path.join(longRoot, 'app', 'api', 'q'), { recursive: true });
+      fs.writeFileSync(path.join(longRoot, '.gitignore'), `${'a'.repeat(1001)}\n`);
+      fs.writeFileSync(path.join(longRoot, 'app', 'api', 'q', 'route.ts'), 'export const LONG_GLOB_MARKER = 1\n');
+      const lw = isFn(exported.walkTarget) && isFn(exported.emptyPopulation) ? exported.walkTarget(longRoot, exported.emptyPopulation()).map((f) => f.rel) : null;
+      check('F4: an ignore pattern over 1000 characters excludes every file', Array.isArray(lw) && !lw.includes('app/api/q/route.ts'), JSON.stringify(lw));
+    }
 
     // lockfiles in process
     const { lockPackages, scanOutbound, parseJsonAnswer, probe } = exported;
