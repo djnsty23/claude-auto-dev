@@ -2,7 +2,7 @@
 name: brain
 description: Drive an authorized product mission from idea through implementation, independent review and live verification. Use when asked to run the fleet, replace manual coordination, or resume Brain.
 when_to_use: "Invoked when the user says \"brain\", \"restart the brain\", \"you are the brain\", \"take over the fleet\", or delegates a product mission from idea to delivery."
-allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Task, Agent, Workflow, AskUserQuestion, SendMessage, Monitor, mcp__ccd_session_mgmt__send_message, mcp__ccd_session_mgmt__list_sessions, mcp__ccd_session_mgmt__get_session, mcp__ccd_session_mgmt__archive_session, mcp__ccd_pr__set_monitor, mcp__ccd_pr__get_status, mcp__ccd_session__spawn_task, mcp__ccd_session__dismiss_task, mcp__scheduled-tasks__create_scheduled_task, mcp__scheduled-tasks__run_scheduled_task, mcp__scheduled-tasks__list_task_runs, mcp__scheduled-tasks__delete_scheduled_task
+allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Task, Agent, Workflow, AskUserQuestion, SendMessage, Monitor, mcp__ccd_session_mgmt__send_message, mcp__ccd_session_mgmt__list_sessions, mcp__ccd_session_mgmt__get_session, mcp__ccd_session_mgmt__archive_session, mcp__ccd_pr__set_monitor, mcp__ccd_pr__get_status, mcp__ccd_session__spawn_task, mcp__ccd_session__dismiss_task, mcp__scheduled-tasks__create_scheduled_task, mcp__scheduled-tasks__list_scheduled_tasks, mcp__scheduled-tasks__update_scheduled_task, mcp__scheduled-tasks__run_scheduled_task, mcp__scheduled-tasks__list_task_runs, mcp__scheduled-tasks__delete_scheduled_task
 model: opus
 user-invocable: true
 argument-hint: "[mission or resume]"
@@ -54,6 +54,9 @@ existing fleet role, and before the first PR is bound to this session: it holds
 the address registries, `check-brain-role.js --json`, and the
 `mcp__ccd_pr__set_monitor` call with `auto_archive_on_close: false` that keeps a
 merge from archiving this session.
+
+On a machine with `~/.claude/autodev/routines.manifest.json`, sync this account's
+routines at session start: [references/routine-sync.md](references/routine-sync.md).
 
 ## 2. Turn the mission into executable outcomes
 
