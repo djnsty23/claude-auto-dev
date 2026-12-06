@@ -1114,6 +1114,26 @@ async function main() {
         const t9 = runH('h-t9', [...gate, '--review-receipt', REVIEW], { branchDownAfterMerge: true });
         check('H9. a gh failure on the base read after a matching tree still leaves exactly one merge event (the run itself stays exit 2)',
             t9.exit === 2 && merged('h-t9') === 1 && mergeEv(t9.file).length === 1 && shape(mergeEv(t9.file)[0], {}), show(t9));
+
+        // The documented precedence: an escalation receipt names the code-reviewer even beside
+        // an override, and `override` still records the override.
+        const t10 = runH('h-t10', [...gate, '--review-override', 'the reviewer was down for an hour', '--escalation-receipt', escalation({ vendor: 'anthropic' })]);
+        const t10all = readEv(t10.file);
+        check('H10. an override plus an escalation receipt writes reviewer code-reviewer with that receipt\'s model and vendor, and override true',
+            t10.exit === 0 && merged('h-t10') === 1 && t10all.length === 2 && t10all[0].kind === 'review-override'
+            && shape(t10all[1], { reviewer: 'code-reviewer', reviewerModel: 'claude-opus-5-5', reviewerVendor: 'anthropic', override: true }), show(t10));
+
+        const t11 = runH('h-t11', [...gate, '--review-receipt', REVIEW, '--builder-model', '']);
+        const t11b = runH('h-t11b', [...gate, '--review-receipt', REVIEW, '--builder-model', '   ']);
+        check('H11. a blank --builder-model (empty, or whitespace only) records builderModel null and does not refuse the merge',
+            t11.exit === 0 && merged('h-t11') === 1 && mergeEv(t11.file).length === 1 && shape(mergeEv(t11.file)[0], {})
+            && t11b.exit === 0 && merged('h-t11b') === 1 && mergeEv(t11b.file).length === 1 && shape(mergeEv(t11b.file)[0], {}),
+            `${show(t11)} | ${show(t11b)}`);
+
+        const t12 = runH('h-t12', [...gate, '--review-receipt', reviewOf({ model: '  cheap-model\t', vendor: ' google ' }), '--builder-model', '  claude-opus-5-5  ']);
+        const t12ev = mergeEv(t12.file);
+        check('H12. a padded receipt model and vendor and a padded --builder-model are stored trimmed',
+            t12.exit === 0 && t12ev.length === 1 && shape(t12ev[0], { reviewerVendor: 'google', builderModel: 'claude-opus-5-5' }), show(t12));
     }
 
     fs.rmSync(root, { recursive: true, force: true });
