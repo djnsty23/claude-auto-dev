@@ -139,7 +139,7 @@ if (!gitOk) {
     skip('child env', 'no git on PATH');
 } else {
     const { d } = repoAt('envrepo');
-    const alias = ['-c', 'alias.penv=!printenv GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL', 'penv'];
+    const alias = ['-c', 'alias.penv=!printenv GIT_NO_LAZY_FETCH; printenv GIT_ALLOW_PROTOCOL', 'penv'];
     const r = tg.spawnGit(d, alias, { encoding: 'utf8', env: stockEnv({ GIT_ALLOW_PROTOCOL: 'file:https', GIT_NO_LAZY_FETCH: '0' }) });
     const lines = (r.stdout || '').trim().split(/\r?\n/);
     check('child env: GIT_NO_LAZY_FETCH=1 reaches the child, over a caller value', lines[0] === '1', JSON.stringify(r.stdout));
