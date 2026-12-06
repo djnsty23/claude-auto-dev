@@ -90,13 +90,13 @@ function plan(manifest, liveDoc, opts = {}) {
             continue;
         }
         const on = found.filter((t) => t.enabled);
+        if (!r.enabled) {
+            for (const t of on) actions.push({ op: 'pause', routine: r.taskId, taskId: t.taskId, reason: r.pausedReason || 'paused in the manifest' });
+            continue;
+        }
         // Two registrations of one routine would run it twice: the first id listed stays.
         for (const t of on.slice(1)) actions.push({ op: 'pause', routine: r.taskId, taskId: t.taskId, reason: `${on[0].taskId} already runs this routine` });
         const t = on[0] || found[0];
-        if (!r.enabled) {
-            if (on[0]) actions.push({ op: 'pause', routine: r.taskId, taskId: t.taskId, reason: r.pausedReason || 'paused in the manifest' });
-            continue;
-        }
         if (!on[0]) {
             if (r.ownerConfirm !== true) owner.push({ routine: r.taskId, taskId: t.taskId, why: 'manifest wants it running, paused here: record the pause in the manifest or have the owner switch it on' });
             continue;
