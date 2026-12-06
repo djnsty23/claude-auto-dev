@@ -34,7 +34,7 @@
  *       verifies a backup's hashes and writes its files back under the lock.
  *   run <script.js> [args...]       the launcher: verifies the active release, then runs
  *                                   <root>/<script.js> with the args and returns its exit code.
- *                                   A refusal is one runtime.refused event per distinct reason.
+ *                                   A refusal is one runtime.refused event per distinct reason per UTC day.
  *   status                          the pointer, the releases and the active release's check.
  *
  * The lock is brain-clock.js's operating lock, taken through its takeLock and dropLock, so no
@@ -305,11 +305,14 @@ function rollback(opts) {
 function refuse(code, message) {
     const st = readJsonOr(LAUNCH_STATE, {}) || {};
     const reason = `${code}: ${message}`.slice(0, 400);
-    if (st.lastRefusal !== reason) {
+    const at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const day = at.slice(0, 10);
+    if (st.lastRefusal !== reason || st.lastRefusalDay !== day) {
         try {
             fs.mkdirSync(AUTODEV, { recursive: true });
-            fs.appendFileSync(EVENTS, JSON.stringify({ at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), type: 'runtime.refused', source: 'runtime-release', key: code, detail: { reason } }) + '\n');
+            fs.appendFileSync(EVENTS, JSON.stringify({ at, type: 'runtime.refused', source: 'runtime-release', key: code, detail: { reason } }) + '\n');
             st.lastRefusal = reason;
+            st.lastRefusalDay = day;
             writeJson(LAUNCH_STATE, st);
         } catch { /* the refusal still prints */ }
     }
@@ -327,7 +330,7 @@ function run(argv) {
     if (!v.ok) refuse('release-mismatch', verifyText(v));
     if (!(script in loaded.manifest.files)) refuse('not-in-release', `release ${cur.version} has no ${script}`);
     const st = readJsonOr(LAUNCH_STATE, null);
-    if (st && st.lastRefusal) { delete st.lastRefusal; writeJson(LAUNCH_STATE, st); }
+    if (st && st.lastRefusal) { delete st.lastRefusal; delete st.lastRefusalDay; writeJson(LAUNCH_STATE, st); }
     const r = spawnSync(process.execPath, [path.join(loaded.manifest.root, script), ...argv.slice(1)], {
         stdio: 'inherit', windowsHide: true, timeout: RUN_TIMEOUT_MS,
         env: { ...process.env, AUTODEV_RUNTIME_RELEASE: cur.version },

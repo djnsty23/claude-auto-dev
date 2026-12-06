@@ -180,7 +180,8 @@ const quotaState = (home) => path.join(home, 'state', 'quota-tripwire-state.json
 function envFor(home, extra = {}) {
     const env = { ...process.env };
     // AUTODEV_FLEET_DIR would move the heartbeat store out of the fixture.
-    for (const k of Object.keys(env)) if (/^AUTODEV_FLEET_DIR$/i.test(k)) delete env[k];
+    // The other two would point the clock check at the live runtime.
+    for (const k of Object.keys(env)) if (/^(AUTODEV_FLEET_DIR|AUTODEV_RUNTIME_DIR|BRAIN_CLOCK_CLAUDE_DIR)$/i.test(k)) delete env[k];
     return Object.assign(env, {
         HOME: home,
         USERPROFILE: home,
@@ -864,8 +865,98 @@ function quotaCases() {
         ((readJson(quotaState(hR)) || {}).samples || []).length === 1, `state=${JSON.stringify(readJson(quotaState(hR)))}`);
 }
 
+/** The operating layer's files, as the launcher and the clock write them. null removes one. */
+function clock(home, { current, refusal, passAt, notifiedAt, awakeSince } = {}) {
+    const put = (f, v) => {
+        if (v === undefined) return;
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        if (v === null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, typeof v === 'string' ? v : JSON.stringify(v));
+    };
+    const rt = path.join(autodev(home), 'runtime');
+    put(path.join(rt, 'current.json'), current);
+    put(path.join(rt, 'launch-state.json'), refusal === undefined ? undefined : refusal === null ? {} : { lastRefusal: refusal });
+    put(path.join(autodev(home), 'brain-clock', 'last.json'), passAt && { at: passAt, status: 'ok' });
+    // The notifier's own previous pass, so the machine reads as awake since then.
+    put(markerFile(home), notifiedAt && { at: notifiedAt, awakeSince });
+}
+const clockIn = (r) => { const m = outOf(r).match(/^ {2}clock: (.+)$/m); return m ? m[1].trim() : null; };
+const ACTIVE = { version: '8.0.0', activatedAt: '2026-01-01T00:00:00.000Z' };
+const AWAKE = () => ({ notifiedAt: minutesAgo(2), awakeSince: minutesAgo(300) });
+
+function clockCases() {
+    // =====================================================================
+    console.log('\n=== the clock: a refused launch or a missed pass toasts once a day ===');
+    // =====================================================================
+    const hN = makeHome('clock-none');
+    const n1 = drive(hN, 'count');
+    check('no operating layer on this machine is silent', n1.status === 0 && firedIn(n1) === 0 && clockIn(n1) === 'not installed', summarise(n1));
+    clock(hN, { passAt: minutesAgo(9000), ...AWAKE() });
+    check('old passes with nothing active and no refusal are silent', firedIn(drive(hN, 'count')) === 0, 'it fired');
+
+    const hH = makeHome('clock-ok');
+    clock(hH, { current: ACTIVE, refusal: null, passAt: minutesAgo(14), ...AWAKE() });
+    const h1 = drive(hH, 'count');
+    check('a pass 14 minutes ago is healthy and silent', firedIn(h1) === 0 && clockIn(h1) === 'ok', summarise(h1));
+
+    const hF = makeHome('clock-refused');
+    const reason = 'release-mismatch: changed: brain-judge.js';
+    clock(hF, { current: ACTIVE, refusal: reason, passAt: minutesAgo(1) });
+    const f0 = drive(hF, 'throw');
+    check('a refused toast leaves the day unmarked', firedIn(f0) === 0 && !(readJson(stateFile(hF)) || {}).clock, summarise(f0));
+    const f1 = drive(hF, 'count');
+    check('a refused launch toasts at once, with the reason',
+        firedIn(f1) === 1 && (toastsIn(f1)[0] || {}).title === 'The Brain clock is not running'
+        && ((toastsIn(f1)[0] || {}).body || '').includes(reason), summarise(f1));
+    check('and the marker records it', (readJson(markerFile(hF)) || {}).clock === 'refused', JSON.stringify(readJson(markerFile(hF))));
+    check('the next pass of the day is silent', firedIn(drive(hF, 'count')) === 0, 'it fired');
+    clock(hF, { refusal: 'manifest-changed: another reason' });
+    check('another reason the same day is silent', firedIn(drive(hF, 'count')) === 0, 'it fired');
+    clock(hF, { refusal: null });
+    drive(hF, 'count');
+    clock(hF, { refusal: reason });
+    check('a refusal that clears and returns the same day is silent', firedIn(drive(hF, 'count')) === 0, 'it fired');
+    fs.writeFileSync(stateFile(hF), JSON.stringify({ clock: '2026-01-01' }));
+    check('the same reason on a later day toasts again', firedIn(drive(hF, 'count')) === 1, 'it did not fire');
+    fs.writeFileSync(stateFile(hF), '{}');
+    clock(hF, { current: null });
+    check('a refusal with nothing active still toasts', firedIn(drive(hF, 'count')) === 1, 'it did not fire');
+
+    const hS = makeHome('clock-stale');
+    clock(hS, { current: ACTIVE, refusal: null, passAt: minutesAgo(16), ...AWAKE() });
+    const s1 = drive(hS, 'count');
+    check('no pass for 16 minutes toasts with no refusal recorded',
+        firedIn(s1) === 1 && clockIn(s1) === 'stale' && /no pass for 16 minutes/.test((toastsIn(s1)[0] || {}).body || ''), summarise(s1));
+    check('once', firedIn(drive(hS, 'count')) === 0, 'it fired');
+
+    const hP = makeHome('clock-never');
+    clock(hP, { current: ACTIVE, ...AWAKE() });
+    const p1 = drive(hP, 'count');
+    check('an active release with no pass on record toasts', firedIn(p1) === 1 && clockIn(p1) === 'stale', summarise(p1));
+    const hB = makeHome('clock-broken');
+    clock(hB, { current: ACTIVE, ...AWAKE() });
+    fs.mkdirSync(path.join(autodev(hB), 'brain-clock'), { recursive: true });
+    fs.writeFileSync(path.join(autodev(hB), 'brain-clock', 'last.json'), '{"at":');
+    check('and so does an unreadable one', firedIn(drive(hB, 'count')) === 1, 'it did not fire');
+
+    // A machine that slept: the clock and the notifier both missed their passes.
+    const hW = makeHome('clock-woke');
+    clock(hW, { current: ACTIVE, refusal: null, passAt: minutesAgo(480), notifiedAt: minutesAgo(480), awakeSince: minutesAgo(900) });
+    const w1 = drive(hW, 'count');
+    check('the first pass after a sleep is silent, so the clock gets its turn', firedIn(w1) === 0 && clockIn(w1) === 'waiting after a sleep', summarise(w1));
+    const woke = Date.parse((readJson(markerFile(hW)) || {}).awakeSince);
+    check('and it records when the machine woke', Date.now() - woke < 60000, JSON.stringify(readJson(markerFile(hW))));
+    clock(hW, { notifiedAt: minutesAgo(2), awakeSince: minutesAgo(16) });
+    check('a clock still stopped 16 minutes after waking toasts', firedIn(drive(hW, 'count')) === 1, 'it did not fire');
+
+    const hD = makeHome('clock-dry');
+    clock(hD, { current: ACTIVE, refusal: reason });
+    const dr = drive(hD, 'real', ['--dry']);
+    check('--dry prints the toast and records nothing', /\[dry\] The Brain clock is not running/.test(outOf(dr)) && !fs.existsSync(stateFile(hD)), summarise(dr));
+}
+
 try {
     run();
+    clockCases();
 } catch (e) {
     check('the suite ran to completion', false, `crashed: ${e && e.stack ? e.stack.split('\n')[0] : e}`);
 } finally {

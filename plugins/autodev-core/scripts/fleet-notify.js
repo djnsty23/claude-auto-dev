@@ -37,6 +37,12 @@
  *     next pass by themselves and never toast.
  * Silence from the tripwire stays silent. `AUTODEV_QUOTA_TRIPWIRE=off` skips it.
  *
+ * A STOPPED BRAIN CLOCK RIDES IT TOO. The clock cannot report that it is not
+ * running: a launch the pinned runtime refuses runs none of the clock's code, and
+ * the hidden launcher reports 0 to Task Scheduler. On a machine with an active
+ * runtime release, each pass reads what the launcher and the clock last wrote and
+ * toasts a refusal, or no pass for 15 minutes, once per local day until it clears.
+ *
  * Usage:
  *   node fleet-notify.js                # one pass
  *   node fleet-notify.js --watch 120    # every 120s until stopped
@@ -48,6 +54,7 @@
  */
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const claudePaths = require('./claude-paths.js');
 const { execFile, execFileSync, spawnSync } = require('child_process');
@@ -69,6 +76,13 @@ const QUOTA_STATE = process.env.AUTODEV_QUOTA_STATE
 // Diagnostics the next pass clears without anyone acting: a first sample after
 // a rollover or a sleep, or two samples too close together to rate.
 const SELF_CLEARING = new Set(['insufficient-samples', 'span-too-short']);
+
+// The operating layer's folders, resolved as runtime-release.js resolves them.
+const AUTODEV = path.join(process.env.BRAIN_CLOCK_CLAUDE_DIR || path.join(os.homedir(), '.claude'), 'autodev');
+const RUNTIME = process.env.AUTODEV_RUNTIME_DIR || path.join(AUTODEV, 'runtime');
+const MARKER = path.join(path.dirname(STATE), '.notify-last-run.json');
+// brain-clock.js's own health limit: three of its five-minute passes.
+const CLOCK_LIMIT_MIN = 15;
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
@@ -98,8 +112,11 @@ const MAX_INDIVIDUAL = 3;
 // tail, i.e. genuinely waiting rather than mid-conversation.
 const MIN_AGE_MIN = Number(val('--min-age', 15));
 
+function readJson(p) {
+    try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; }
+}
 function readState() {
-    try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return {}; }
+    return readJson(STATE) || {};
 }
 function writeState(s) {
     try {
@@ -238,7 +255,7 @@ function quotaItems() {
     try { firedAt = JSON.parse(fs.readFileSync(QUOTA_STATE, 'utf8')).firedAt; } catch { /* no state yet */ }
     if (Number.isFinite(firedAt)) {
         items.push({
-            key: 'quota:alert', stamp: String(firedAt), due: true, quota: true,
+            key: 'quota:alert', stamp: String(firedAt), due: true, alone: true,
             title: 'Quota: prep handover',
             body: alert ? alert.slice('QUOTA TRIPWIRE  PREP HANDOVER  '.length, 240)
                 : `the tripwire fired at ${new Date(firedAt).toISOString()}. Run quota-tripwire.js --status`,
@@ -247,7 +264,7 @@ function quotaItems() {
     }
     if (diag && !SELF_CLEARING.has(diag.code)) {
         items.push({
-            key: 'quota:diag', stamp: `${diag.code} week of ${localWeek()}`, due: true, quota: true,
+            key: 'quota:diag', stamp: `${diag.code} week of ${localWeek()}`, due: true, alone: true,
             title: 'Quota tripwire cannot project',
             body: `code=${diag.code}: ${diag.detail}`.slice(0, 240),
             short: 'quota', name: `quota tripwire diagnostic ${diag.code}`,
@@ -257,22 +274,57 @@ function quotaItems() {
     return { items, status };
 }
 
+/**
+ * The Brain clock as at most one toast item, stamped with the local day. A
+ * machine with no active release and no refusal has no clock to miss.
+ *
+ * A machine that slept missed its passes for a good reason. Two notifier passes
+ * further apart than the limit mean it was off, so the clock's time counts from
+ * the later of its last pass and the moment the notifier came back (awakeSince).
+ * A refusal needs no such wait: the launcher ran and said no.
+ */
+function clockItems() {
+    const now = Date.now();
+    const last = readJson(MARKER) || {};
+    const awake = now - Date.parse(last.at) <= CLOCK_LIMIT_MIN * 60000;
+    const awakeSince = awake ? Date.parse(last.awakeSince) || now : now;
+    const found = (status, problem) => ({
+        status, awakeSince: new Date(awakeSince).toISOString(),
+        items: problem ? [{
+            key: 'clock', stamp: localDay(), due: true, alone: true,
+            title: 'The Brain clock is not running', body: problem.slice(0, 240),
+            short: 'clock', name: `Brain clock ${status}`,
+        }] : [],
+    });
+    const refusal = (readJson(path.join(RUNTIME, 'launch-state.json')) || {}).lastRefusal;
+    if (refusal) return found('refused', `Its launch is refused. ${refusal}`);
+    if (!fs.existsSync(path.join(RUNTIME, 'current.json'))) return found('not installed');
+    const passAt = Date.parse((readJson(path.join(AUTODEV, 'brain-clock', 'last.json')) || {}).at);
+    const minutes = (t) => (now - t) / 60000;
+    if (minutes(passAt) <= CLOCK_LIMIT_MIN) return found('ok');
+    if (minutes(awakeSince) <= CLOCK_LIMIT_MIN) return found('waiting after a sleep');
+    return found('stale', Number.isFinite(passAt) ? `It has made no pass for ${Math.round(minutes(passAt))} minutes.`
+        : 'A release is active and no pass is on record.');
+}
+
 /** One scan-and-notify pass. Returns how many notifications fired. */
 function pass() {
     const fleet = scanFleet(DAYS);
     const blocked = fleet.sessions.filter((s) => s.pending);
     const asks = askItems();
     const quota = quotaItems();
-    const items = [...blocked.map(panelItem), ...asks.items, ...quota.items];
+    const clock = clockItems();
+    const items = [...blocked.map(panelItem), ...asks.items, ...quota.items, ...clock.items];
     const state = readState();
 
     // Drop state for anything no longer waiting, so a later block re-notifies.
     // This week's diagnostic key stays until the week ends: a diagnostic that
-    // clears and comes back within the week must not toast a second time.
+    // clears and comes back within the week must not toast a second time. Nor
+    // must a clock that stops twice in one day.
     const liveKeys = new Set(items.map((i) => i.key));
     const before = Object.keys(state).length;
     for (const k of Object.keys(state)) {
-        if (liveKeys.has(k) || (k === 'quota:diag' && String(state[k]).endsWith(' week of ' + localWeek()))) continue;
+        if (liveKeys.has(k) || (k === 'clock' && state[k] === localDay()) || (k === 'quota:diag' && String(state[k]).endsWith(' week of ' + localWeek()))) continue;
         delete state[k];
     }
     const didPrune = Object.keys(state).length !== before;
@@ -309,6 +361,7 @@ function pass() {
     // apart from a probe that returned nothing.
     console.log(`${new Date().toISOString()}  ${fleet.population.transcripts} transcripts, `
         + `${blocked.length} blocked, ${asks.items.length} asking, ${fresh.length} new, quota ${quota.status}`);
+    console.log(`  clock: ${clock.status}`);
 
     // A run marker, written EVERY pass whether or not anything fired.
     //
@@ -319,7 +372,7 @@ function pass() {
     // from never having run. The marker is the artifact to check.
     try {
         fs.mkdirSync(path.dirname(STATE), { recursive: true });
-        fs.writeFileSync(path.join(path.dirname(STATE), '.notify-last-run.json'),
+        fs.writeFileSync(MARKER,
             JSON.stringify({
                 at: new Date().toISOString(),
                 transcripts: fleet.population.transcripts,
@@ -331,6 +384,8 @@ function pass() {
                 // so each source says here what it read or why it could not.
                 askSources: asks.sources,
                 quota: quota.status,
+                clock: clock.status,
+                awakeSince: clock.awakeSince,
             }) + '\n');
     } catch { /* an unwritable marker must not stop a notification */ }
 
@@ -342,14 +397,14 @@ function pass() {
         return 0;
     }
 
-    // A quota toast always stands alone: "4 sessions are waiting on you" must
-    // never be where a PREP HANDOVER ends up.
-    const waiting = fresh.filter((i) => !i.quota);
+    // A quota or clock toast always stands alone: "4 sessions are waiting on
+    // you" must never be where a PREP HANDOVER ends up.
+    const waiting = fresh.filter((i) => !i.alone);
     // os-submitted means the notifier returned. It is not a delivery: owner-asks reads UNKNOWN until a receipt.
     const via = notifier ? 'notifier-seam' : 'toast.ps1';
     let fired = 0;
     try {
-        for (const i of fresh.filter((x) => x.quota)) {
+        for (const i of fresh.filter((x) => x.alone)) {
             toast(i.title, i.body);
             fired++;
         }
@@ -381,7 +436,7 @@ function main() {
     // probe that fell through to pass() would put a real toast on the screen.
     if (has('--help') || has('-h')) {
         console.log([
-            'fleet-notify.js - toast when a session blocks, a worker asks, or the quota tripwire fires',
+            'fleet-notify.js - toast when a session blocks, a worker asks, the quota tripwire fires, or the Brain clock stops',
             '',
             '  node fleet-notify.js                # one pass',
             '  node fleet-notify.js --watch 120    # every 120s until stopped',

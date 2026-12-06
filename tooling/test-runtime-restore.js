@@ -212,8 +212,19 @@ async function main() {
         const refused = events().filter((e) => e.type === 'runtime.refused');
         check('selected_hash', 'a changed file is refused, names the file, and runs nothing', t1.code !== 0 && t1.json && t1.json.ok === false && t1.json.error.code === 'release-mismatch' && /changed: brain-judge\.js/.test(t1.json.error.message) && calls().length === n0, t1.out);
         check('selected_hash', 'a repeated refusal is one runtime.refused event', t2.code !== 0 && refused.length === 1 && refused[0].key === 'release-mismatch', J(refused));
+        // The same reason on a later day, and a state file written before days were recorded.
+        const lsFile = path.join(RUNTIME, 'launch-state.json');
+        const reason = (readJson(lsFile) || {}).lastRefusal;
+        const count = () => events().filter((e) => e.type === 'runtime.refused').length;
+        fs.writeFileSync(lsFile, J({ lastRefusal: reason, lastRefusalDay: '2026-01-01' }));
+        pass(); pass();
+        check('selected_hash', 'a refusal that lasts into another day is one more event that day', !!reason && count() === 2, J(events()));
+        fs.writeFileSync(lsFile, J({ lastRefusal: reason }));
+        pass(); pass();
+        check('selected_hash', 'a refusal recorded with no day is one more event', count() === 3, J(events()));
         fs.writeFileSync(judge, good);
         const ok = pass();
+        check('selected_hash', 'a run clears the recorded refusal', J(readJson(lsFile)) === '{}', J(readJson(lsFile)));
         check('selected_hash', 'the restored bytes run again', ok.code === 0 && ok.json && ok.json.ok && calls().length === n0 + 2, ok.out);
 
         const extra = path.join(v1, 'planted-extra.js');
