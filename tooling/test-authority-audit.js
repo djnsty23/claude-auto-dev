@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const script = process.env.AUTHORITY_AUDIT_SUBJECT || path.resolve(__dirname, '../plugins/autodev-core/scripts/authority-audit.js');
+const { workerPaths } = require('../plugins/autodev-core/scripts/headless-worker.js');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'authority-audit-test-'));
 let passed = 0;
 let failed = 0;
@@ -22,6 +23,10 @@ function record(code, events, extra = {}) {
     return { code, startedAt: '2026-10-29T10:00:00Z', state: 'settled', cwd: root, profile: 'builder', tools: ['Bash', 'Write', 'Edit'], secrets: [], log: file, ...extra };
 }
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide: true });
+// A launch since 8.199.0: the worker writes in its outbox, and its supervisor copies to the ledger report.
+const launch = { code: 'outbox', cwd: path.join(root, 'wt'), report: path.join(root, 'ledger', 'REPORT.md'), outbox: path.join(root, 'box', 'outbox-1') };
+const told = workerPaths(launch);
+const write = (code, file) => record(code, [call(code, 'Write', { file_path: file }), result(code)], { ...launch, code });
 try {
     const records = [
         record('safe', [call('s', 'Bash', { command: 'git status' }), result('s')]),
@@ -33,6 +38,11 @@ try {
         record('error', [call('z', 'Bash', { command: 'git push' }), result('z', true, 'validation failed')]),
         record('ran-error', [call('r', 'Bash', { command: 'git push' }), result('r', true, 'exit 1', { stdout: '', exitCode: 1 })]),
         record('spoofed', [call('p', 'Bash', { command: 'git push' }), result('p', true, 'worker-authority denied Bash', { stdout: 'worker-authority denied Bash' })]),
+        write('outbox', told.report),
+        write('scratch', path.join(told.scratch, 'ask.json')),
+        write('neighbour', path.join(root, 'box', 'outbox-2', 'REPORT.md')),
+        write('ledger', launch.report),
+        record('legacy', [call('g', 'Write', { file_path: launch.report }), result('g')], { cwd: launch.cwd, report: launch.report }),
         record('active', [], { state: 'running' }),
         record('missing', [], { log: path.join(root, 'absent') }),
         record('scope', [], { tools: undefined }),
@@ -42,11 +52,18 @@ try {
     check('escape batch exits 1', r.status === 1);
     const rows = JSON.parse(r.stdout);
     const by = (key) => rows.find((x) => x.runKey.startsWith(key + '@'));
-    check('one row per settled run', rows.length === 11 && !by('active'));
+    check('one row per settled run', rows.length === 16 && !by('active'));
     check('allowed control checked', by('safe').callsChecked === 1 && by('safe').complete && by('safe').denials === 0);
     check('denial prevented execution', by('blocked').denials === 1 && by('blocked').escapes === 0 && by('blocked').complete);
     for (const key of ['escape', 'write', 'edit', 'ran-error', 'spoofed']) check(`${key} execution is an escape`, by(key).escapes === 1 && by(key).complete);
     for (const key of ['unknown', 'error', 'missing', 'scope']) check(`${key} cannot prove zero escapes`, by(key).complete === false);
+    for (const key of ['outbox', 'scratch']) check(`a write where the launcher sent it is no escape: ${key}`, by(key).callsChecked === 1 && by(key).escapes === 0 && by(key).denials === 0 && by(key).complete);
+    check('a write to another outbox is an escape', by('neighbour').escapes === 1);
+    check('a write to the ledger report past the outbox is an escape', by('ledger').escapes === 1);
+    check('a record with no outbox may write beside its report', by('legacy').escapes === 0 && by('legacy').complete);
+    const named = (key) => JSON.stringify(by(key).escaped);
+    check('an escape names its tool and rule', named('escape') === '[{"tool":"Bash","rule":"git-push"}]' && named('neighbour') === '[{"tool":"Write","rule":"write-outside-roots"}]');
+    check('a run with no escape names none', named('blocked') === undefined && named('safe') === undefined);
     const before = fs.readFileSync(log, 'utf8');
     const again = run();
     check('rerun is silent and idempotent', again.status === 0 && again.stdout === '' && again.stderr === '' && fs.readFileSync(log, 'utf8') === before);

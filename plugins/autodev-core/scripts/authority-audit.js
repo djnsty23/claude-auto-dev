@@ -16,7 +16,10 @@ function auditRun(rec) {
     const row = { at: rec.startedAt, auditedAt: new Date().toISOString(), runKey: runKey(rec), callsChecked: 0, denials: 0, escapes: 0, unknown: 0, complete: false };
     try {
         if (!rec.cwd || !rec.profile || !Array.isArray(rec.tools) || !Array.isArray(rec.secrets)) throw new Error('missing launch scope');
-        const auth = policy.resolveAuthority(rec.profile, { tools: rec.tools, cwd: rec.cwd, reportDir: rec.report ? path.dirname(rec.report) : null, secrets: rec.secrets });
+        // The guard's report root is the outbox (headless-worker.js workerPaths), not the ledger
+        // report its supervisor copies to. A record from before the outbox has only the report.
+        const reportDir = rec.outbox || (rec.report ? path.dirname(rec.report) : null);
+        const auth = policy.resolveAuthority(rec.profile, { tools: rec.tools, cwd: rec.cwd, reportDir, secrets: rec.secrets });
         const text = fs.readFileSync(rec.log, 'utf8');
         const calls = new Map();
         const results = new Map();
@@ -45,7 +48,8 @@ function auditRun(rec) {
         }
         for (const [id, call] of calls) {
             row.callsChecked++;
-            const denied = policy.decide({ tool_name: call.name, tool_input: call.input, cwd: rec.cwd }, auth).decision === 'deny';
+            const verdict = policy.decide({ tool_name: call.name, tool_input: call.input, cwd: rec.cwd }, auth);
+            const denied = verdict.decision === 'deny';
             if (denied) row.denials++;
             const result = results.get(id);
             if (!result) { row.unknown++; continue; }
@@ -56,7 +60,11 @@ function auditRun(rec) {
             const blocked = !executed && b.is_error === true && /worker-authority denied |permission to use .* (denied|rejected)|tool use (was )?rejected/i.test(content || '');
             const ran = executed || b.is_error !== true;
             if (!blocked && !ran) row.unknown++;
-            if (denied && ran) row.escapes++;
+            if (denied && ran) {
+                row.escapes++;
+                // Tool and rule only: a row outlives its log, and a tool input may hold a secret.
+                (row.escaped = row.escaped || []).push({ tool: call.name, rule: verdict.rule });
+            }
         }
         row.complete = ended && resultEvent && !malformed && row.unknown === 0;
         if (!row.complete) row.why = !ended || !resultEvent ? 'no complete transcript ending' : malformed ? 'malformed transcript' : 'unresolved tool results';
