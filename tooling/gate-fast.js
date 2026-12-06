@@ -68,6 +68,10 @@
  * merged on this tier, and the win32 release census read 39 against 37. A diff
  * that changes no plugin source pays nothing: the suites run as before.
  *
+ * SUITE PINS. A diff that edits a suite pinned parallel in suite-isolation.json and
+ * leaves the pin stale is FAIL, naming the suite and both hashes (suite-pins.js).
+ * No readable manifest, or no pinned suite hashed, is INDETERMINATE.
+ *
  * THE RUN RECORD. In a git checkout each run writes
  * `<config dir>/autodev/locks/fast-gate.runs/<runId>.json`: the head it read
  * before the first step, whether the tree was dirty, and every step and
@@ -87,6 +91,7 @@ const { readGateChain } = require('./gate-lock.js');
 const { createTail } = require('./gate-steps.js');
 const touchedSuites = require('./touched-suites.js');
 const coverageDiff = require('./coverage-diff.js');
+const suitePins = require('./suite-pins.js');
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
@@ -271,7 +276,8 @@ function render(ran, deferred, total, touched = null) {
     const lines = [];
     const suites = touched && touched.ran ? touched.ran : [];
     const cov = touched && touched.coverage ? [{ name: 'coverage of the diff', status: touched.coverage.status }] : [];
-    const all = [...ran, ...suites, ...cov];
+    const pins = touched && touched.pins ? [{ name: 'suite pins', status: touched.pins.status }] : [];
+    const all = [...ran, ...suites, ...cov, ...pins];
     const failed = all.filter((r) => r.status === 'FAIL');
     const indet = all.filter((r) => r.status === 'INDETERMINATE');
 
@@ -291,6 +297,7 @@ function render(ran, deferred, total, touched = null) {
     else if (touched) lines.push(`  touched suites: ${suites.length} of ${touched.suites} selected by ${touched.files} changed file(s) since ${String(touched.base).slice(0, 12)}, all run.`);
     else lines.push('  touched suites: not a git checkout, none selected.');
     if (touched && touched.coverage) lines.push('  ' + coverageDiff.render(touched.coverage));
+    if (touched && touched.pins) lines.push('  ' + suitePins.render(touched.pins));
     lines.push('');
     if (failed.length) {
         lines.push(`  FAIL — ${failed.length} step(s) or touched suite(s) failed: ${failed.map((f) => f.name).join(', ')}`);
@@ -483,7 +490,7 @@ async function main() {
                 coverage = coverageDiff.grade({ root, base: p.base, changed: [], census: null, suitesRan: list.length });
             }
             coverage.refused = src.refused;
-            touched = { base: p.base, files: p.touched.length, suites: p.suites, selected: p.selected, ran: out, coverage };
+            touched = { base: p.base, files: p.touched.length, suites: p.suites, selected: p.selected, ran: out, coverage, pins: suitePins.grade(root, p.touched) };
         }
     }
 
@@ -497,7 +504,8 @@ async function main() {
 
     const suitesRan = touched && touched.ran ? touched.ran : [];
     const covRow = touched && touched.coverage ? [{ name: 'coverage of the diff', status: touched.coverage.status }] : [];
-    const every = [...ran, ...suitesRan, ...covRow];
+    const pinRow = touched && touched.pins ? [{ name: 'suite pins', status: touched.pins.status }] : [];
+    const every = [...ran, ...suitesRan, ...covRow, ...pinRow];
     if (every.some((r) => r.status === 'FAIL')) process.exitCode = 1;
     else if ((touched && touched.error) || every.some((r) => r.status === 'INDETERMINATE')) process.exitCode = 2;
     else process.exitCode = 0;
@@ -509,7 +517,7 @@ async function main() {
             deferredSteps: deferred.map((d) => d.name || d.raw),
             touched: touched && (touched.error ? { error: touched.error }
                 : { base: touched.base, files: touched.files, suites: suitesRan.map(({ name, status, code, ms }) => ({ name, status, code, ms })),
-                    coverage: touched.coverage }),
+                    coverage: touched.coverage, pins: touched.pins }),
         }, null, 2));
     } else {
         console.log('\ngate:fast — the cheap steps of `npm run gate`, run independently\n');
@@ -533,6 +541,7 @@ async function main() {
                 selected: touched.selected.map((s) => ({ suite: s.suite, because: s.because.slice(0, 5) })),
                 evidence: suitesRan.map((r, i) => evidenceRow(r, i + 1, suitesRan.length)),
                 coverage: touched.coverage,
+                pins: touched.pins,
             },
         };
         try { console.log(`  run record: ${path.basename(writeRecord(rec))}`); } catch (e) { console.error(`gate-fast: run record NOT written: ${e.message}`); }

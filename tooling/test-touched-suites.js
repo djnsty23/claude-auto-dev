@@ -60,6 +60,9 @@ const FILES = {
     // A suite that grades the runner names it, so a runner edit is still graded.
     'tooling/test-runner-guard.js': "const path = require('path');\nconst RUNNER = path.resolve(__dirname, 'test-all.js');\nconsole.log('PASS  runner-guard', RUNNER.length > 0);\n",
 };
+// gate-fast refuses a tree with no readable suite pin.
+FILES['tooling/suite-isolation.json'] = JSON.stringify({ schema: 1, suites: { 'test-delta.js': {
+    isolation: 'parallel', reason: 'fixture', sha256: require('crypto').createHash('sha256').update(FILES['tooling/test-delta.js']).digest('hex') } } });
 
 function setup() {
     fs.mkdirSync(repo, { recursive: true });
