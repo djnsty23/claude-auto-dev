@@ -105,7 +105,7 @@ const fakeJudge = path.join(scratch, 'fake-judge.js');
 fs.writeFileSync(fakeJudge, [
     "const fs = require('fs'); let input = '';",
     "process.stdin.on('data', (d) => { input += d; }).on('end', () => {",
-    "  if (process.env.AUTODEV_FAKE_JUDGE_ARGV) fs.writeFileSync(process.env.AUTODEV_FAKE_JUDGE_ARGV, JSON.stringify({ argv: process.argv.slice(2), input, cwd: process.cwd(), cfg: process.env.CLAUDE_CONFIG_DIR || null }));",
+    "  if (process.env.AUTODEV_FAKE_JUDGE_ARGV) fs.writeFileSync(process.env.AUTODEV_FAKE_JUDGE_ARGV, JSON.stringify({ argv: process.argv.slice(2), input, cwd: process.cwd(), cfg: process.env.CLAUDE_CONFIG_DIR || null, phase: process.env.AUTODEV_PHASE || null }));",
     "  const mode = process.env.AUTODEV_FAKE_JUDGE || '';",
     "  if (mode === 'error') { process.stdout.write(JSON.stringify({ type: 'result', is_error: true, subtype: 'error_max_turns', total_cost_usd: 0.01 })); return; }",
     // The measured shape of a refused judge login, 2026-10-11, and a $0 API error beside it.
@@ -300,6 +300,8 @@ try {
         check('the judge got the report on stdin, not a path to read', seen && seen.input.includes('RESULT loop-a done: fake worker') && seen.input.includes('MISSION. Add a guide.'));
         check('the judge reads a brief as long as the largest measured one to its last ask, uncut', seen && fs.statSync(briefFile).size > 10 * 1024
             && seen.input.includes('LAST ASK. Open a pull request.') && !seen.input.includes('brief cut here'), seen && `${seen.input.length} chars`);
+        check('the judge is dispatched with phase review (AUTODEV_PHASE in its env), so work-cost books it as review',
+            seen && seen.phase === 'review', seen && JSON.stringify(seen.phase));
         check('the judge runs in the state directory, away from any repo', seen && seen.cwd.toLowerCase() === stateDir.toLowerCase(), seen && seen.cwd);
         check('the accepted dependency starts the next task in the same tick', types(t6).includes('judge.started') && recOf('worker-loop-b').state === 'started');
         const jl = judge(['log']).value;

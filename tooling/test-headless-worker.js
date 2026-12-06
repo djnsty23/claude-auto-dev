@@ -100,6 +100,7 @@ write(FAKE, [
     "process.stdout.write('ENVKEYS=' + JSON.stringify(Object.keys(process.env).sort()) + '\\n');",
     "process.stdout.write('ARGV=' + JSON.stringify(process.argv.slice(2)) + '\\n');",
     "process.stdout.write('PPID=' + process.ppid + '\\n');",
+    "process.stdout.write('PHASE=' + JSON.stringify(process.env.AUTODEV_PHASE === undefined ? null : process.env.AUTODEV_PHASE) + '\\n');",
     "if (process.env.AUTODEV_FAKE_REPORT) fs.writeFileSync(process.env.AUTODEV_FAKE_REPORT, process.env.AUTODEV_FAKE_REPORT_TEXT || '', 'utf8');",
     'process.exit(Number(process.env.AUTODEV_FAKE_EXIT || 0));',
 ].join('\n') + '\n');
@@ -753,6 +754,34 @@ try {
                 r.exit === 1 && r.json && r.json.error.code === 'usage' && r.json.error.message.includes('low, medium, high, xhigh, max'), r.stdout.slice(0, 200));
         }
         check('22. the refusals and dry runs recorded and spawned nothing', !fs.existsSync(dir));
+
+        // 2p. --phase on the REAL path: the dry runs above return before the
+        // ledger write, supervisorFlags and supervise. The launcher carries
+        // AUTODEV_PHASE=build, so the child seeing verify proves start passed
+        // --phase to the supervisor (supervisorFlags) AND the supervisor set it
+        // in the env it built for the child (supervise's buildEnv), which drops
+        // the inherited value first.
+        const t2p = completeFake('2p', 'T2P', { extraArgs: ['--phase', 'verify'], env: { AUTODEV_PHASE: 'build' } });
+        if (t2p) {
+            const startRec = t2p.res.json.value.record;
+            const ledgerRec = (JSON.parse(read(t2p.ledger) || '{"records":[]}').records || []).find((r) => r.code === 'T2P');
+            check('2p. a real start with --phase verify writes phase verify to the ledger record',
+                startRec.phase === 'verify' && !!ledgerRec && ledgerRec.phase === 'verify', JSON.stringify([startRec.phase, ledgerRec && ledgerRec.phase]));
+            const phaseLine = (t2p.text.match(/^PHASE=(.*)$/m) || [])[1];
+            check('2p. the supervised child got AUTODEV_PHASE=verify, not the launcher\'s build: supervisorFlags carried --phase and supervise set it',
+                phaseLine === '"verify"', phaseLine === undefined ? 'no PHASE line' : phaseLine);
+            const until = Date.now() + 5000;
+            while (pidAlive(t2p.pid) && Date.now() < until) sleep(50);
+        }
+        const t2u = completeFake('2p', 'T2U', { env: { AUTODEV_PHASE: 'build' } });
+        if (t2u) {
+            const ledgerRec = (JSON.parse(read(t2u.ledger) || '{"records":[]}').records || []).find((r) => r.code === 'T2U');
+            const phaseLine = (t2u.text.match(/^PHASE=(.*)$/m) || [])[1];
+            check('2p. a real start without --phase records untagged and its child has no AUTODEV_PHASE although the launcher set build',
+                !!ledgerRec && ledgerRec.phase === 'untagged' && phaseLine === 'null', JSON.stringify([ledgerRec && ledgerRec.phase, phaseLine]));
+            const until = Date.now() + 5000;
+            while (pidAlive(t2u.pid) && Date.now() < until) sleep(50);
+        }
 
         const t22 = completeFake('22', 'T22R', { extraArgs: ['--effort', 'max'] });
         if (t22) {

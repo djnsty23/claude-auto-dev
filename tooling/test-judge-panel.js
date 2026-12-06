@@ -30,6 +30,7 @@ const msg = JSON.parse(fs.readFileSync(0, 'utf8').trim().split('\\n')[0]).messag
 const lens = msg[0].text;
 const mode = modes.find((m) => lens.includes(m.lens)).mode;
 fs.appendFileSync(path.join(__dirname, 'calls.log'), mode + ' ' + msg.filter((c) => c.type === 'image').length + '\\n');
+fs.appendFileSync(path.join(__dirname, 'phases.log'), JSON.stringify(process.env.AUTODEV_PHASE === undefined ? null : process.env.AUTODEV_PHASE) + '\\n');
 fs.appendFileSync(path.join(__dirname, 'texts.log'), JSON.stringify(msg.filter((c) => c.type === 'text').map((c) => c.text)) + '\\n');
 if (mode === 'crash') { process.stderr.write('boom'); process.exit(1); }
 // Quality of an image: a 'worse' render 0, a before 1, an improved after 2.
@@ -89,6 +90,9 @@ try {
     check('judges see pair ids but never the key or which side is the after', /Pair p001, image A:/.test(texts) && !/key|\bafter\b|\bbefore\b|AFTER|BEFORE/i.test(texts), texts.slice(0, 300));
     const calls = fs.readFileSync(path.join(root, 'bin', 'calls.log'), 'utf8').trim().split('\n');
     check('pairs are batched per judge (6 pairs, batch 4: 2 calls each)', calls.length === 6 && calls[0].endsWith(' 8') && calls[1].endsWith(' 4'), calls.join('|'));
+    const phases = fs.readFileSync(path.join(root, 'bin', 'phases.log'), 'utf8').trim().split('\n');
+    check('every judge is dispatched with phase review (AUTODEV_PHASE in its env), so work-cost books it as review',
+        phases.length === calls.length && phases.every((ph) => ph === '"review"'), phases.join('|'));
 
     p = pairsDir('regress', { regress: true });
     setModes(['good', 'good', 'good']);
