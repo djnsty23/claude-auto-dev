@@ -112,6 +112,10 @@ function fixture({ floors = null } = {}) {
     } }, null, 2));
     fs.writeFileSync(path.join(dir, 'plugins', 'p', 'scripts', 'lib.js'), LIB);
     fs.writeFileSync(path.join(dir, 'tooling', 'test-lib.js'), SUITE);
+    // gate-fast refuses a tree with no readable suite pin. This one is no suite, so no case edits it.
+    fs.writeFileSync(path.join(dir, 'tooling', 'pinned.js'), '');
+    fs.writeFileSync(path.join(dir, 'tooling', 'suite-isolation.json'), JSON.stringify({ schema: 1, suites: { 'pinned.js': {
+        isolation: 'parallel', reason: 'fixture', sha256: require('crypto').createHash('sha256').update('').digest('hex') } } }));
     if (floors !== null) fs.writeFileSync(path.join(dir, 'tooling', 'coverage-floors.js'), floorsText(floors));
     sh(dir, ['init', '-q', '-b', 'main']);
     sh(dir, ['add', '.']);
