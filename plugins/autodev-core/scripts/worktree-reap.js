@@ -41,6 +41,8 @@
  * so git itself refuses a worktree that became dirty in between. Git leaves a
  * junction behind (an npm workspace link) without following it, and that
  * remainder is unlinked, never followed, once git no longer lists the worktree.
+ * A removal that fails after git unregistered the worktree leaves its folder
+ * with nothing pointing at it: the folder is reported as residue and left alone.
  * The branch is left in place: its commits stay reachable, and the worktree can
  * be added again from it.
  *
@@ -97,9 +99,11 @@ function parseArgs(argv) {
     return out;
 }
 
+// Long paths are on for every call: without them, git on Windows cannot delete a path over
+// 260 characters, and it fails that removal only after it has unregistered the worktree.
 function git(dir, args, timeout = 60000) {
     try {
-        const r = spawnSync('git', ['--no-optional-locks', '-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 });
+        const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.longpaths=true', '-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 });
         if (r.error) return { ok: false, status: null, out: '', why: `git could not run (${r.error.code || r.error.message})` };
         const why = r.status === 0 ? null : `git ${args[0]} exited ${r.status}: ${String(r.stderr || '').trim().split(/\r?\n/)[0]}`;
         return { ok: r.status === 0, status: r.status, out: r.stdout || '', why };
@@ -371,20 +375,21 @@ function apply(report, base, opts, env = process.env) {
                 const again = judgeWorktree(c.rc, c.w, reap.context(base, 1, env, true), opts, env);
                 if (again.reasons.length) return { outcome: 'kept', why: `no longer eligible: ${again.reasons.join('; ')}` };
                 const r = git(c.main, ['worktree', 'remove', c.path], 600000);
-                if (!r.ok) return { outcome: 'failed', why: r.why };
-                if (!fs.existsSync(c.path)) return { outcome: 'removed', why: null };
+                if (!fs.existsSync(c.path)) return r.ok ? { outcome: 'removed', why: null } : { outcome: 'failed', why: r.why };
+                // A folder git still lists is a refusal. Any other is residue, also when the list cannot be read.
+                const still = git(c.main, ['worktree', 'list', '--porcelain']);
+                const listed = still.ok && reap.parsePorcelain(still.out).some((x) => ident.canonicalPath(path.resolve(x.path)) === ident.canonicalPath(c.path));
+                const left = listed ? null : c.path;
+                if (!r.ok) return { outcome: 'failed', why: r.why, residue: left };
                 // [measured 2026-10-05, git 2.54 on Windows] git unregisters the
                 // worktree and deletes every file, but leaves a junction (an npm
                 // workspace link) and the directories holding it, and exits 0.
                 // It does not follow the junction: a canary behind it survived.
                 // Node's rmSync unlinks a junction without following it either,
                 // so the remainder is removed here once git no longer lists it.
-                const still = git(c.main, ['worktree', 'list', '--porcelain']);
-                if (!still.ok || reap.parsePorcelain(still.out).some((x) => ident.canonicalPath(path.resolve(x.path)) === ident.canonicalPath(c.path))) {
-                    return { outcome: 'failed', why: 'git reported success but still lists the worktree' };
-                }
+                if (!still.ok || listed) return { outcome: 'failed', why: listed ? 'git reported success but still lists the worktree' : `git reported success, but whether it still lists the worktree cannot be read (${still.why})`, residue: left };
                 try { fs.rmSync(c.path, { recursive: true, force: true, maxRetries: 3 }); } catch (e) {
-                    return { outcome: 'failed', why: `git unregistered it, but what git left (links it does not delete) could not be removed (${e.code || e.message})` };
+                    return { outcome: 'failed', why: `git unregistered it, but what git left (links it does not delete) could not be removed (${e.code || e.message})`, residue: left };
                 }
                 return { outcome: 'removed', why: 'git left links it does not delete, removed after it' };
             }, { timeoutMs: 10000 });
@@ -392,7 +397,7 @@ function apply(report, base, opts, env = process.env) {
             res = { outcome: 'kept', why: `its lease mutex could not be taken (${e.code || e.message})` };
         }
         const after = freeBytes(c.main);
-        results.push({ path: c.path, ...res, freedBytes: res.outcome === 'removed' && before !== null && after !== null ? Math.max(0, after - before) : null });
+        results.push({ path: c.path, residue: null, ...res, freedBytes: res.outcome === 'removed' && before !== null && after !== null ? Math.max(0, after - before) : null });
     }
     return results;
 }
@@ -415,10 +420,11 @@ function main(argv = process.argv.slice(2), env = process.env) {
     const rows = report.worktrees.map(({ rc, w, ...row }) => ({ ...row, ...(byPath.has(row.path) ? { outcome: byPath.get(row.path).outcome, outcomeWhy: byPath.get(row.path).why } : {}) }));
     const removed = results.filter((r) => r.outcome === 'removed');
     const failed = results.filter((r) => r.outcome === 'failed');
+    const left = results.map((r) => r.residue).filter(Boolean);
     const freed = removed.reduce((n, r) => n + (r.freedBytes || 0), 0);
     if (args.json) {
         process.stdout.write(JSON.stringify({ apply: args.apply, idleHours: args.idleHours, repos: report.repos, worktrees: rows,
-            removed: removed.length, failed: failed.length, freedBytes: freed }, null, 2) + '\n');
+            removed: removed.length, failed: failed.length, freedBytes: freed, residue: left }, null, 2) + '\n');
     } else {
         const out = [];
         for (const r of report.repos) out.push(`${TAG} ${r.repo}: ${r.worktrees} registered${r.base ? `, default ${r.base}` : ''}${r.why ? `, every worktree kept: ${r.why}` : ''}${r.prs ? ` (pull requests: ${r.prs})` : ''}`);
@@ -430,6 +436,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
         const eligible = rows.filter((r) => r.eligible).length;
         out.push(`${TAG} ${rows.length} linked worktrees: ${eligible} landed and idle, ${rows.length - eligible} kept`
             + (args.apply ? `. Removed ${removed.length}, freed ${(freed / 1048576).toFixed(0)} MB, ${failed.length} failed.` : '. Dry run: pass --apply to remove.'));
+        for (const p of left) out.push(`${TAG} residue: ${p} is still on disk, and git does not list it`);
         process.stdout.write(out.join('\n') + '\n');
     }
     return failed.length ? 1 : 0;

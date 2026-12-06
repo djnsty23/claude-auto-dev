@@ -16,7 +16,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { classify, reason, runBudgeted, tally, exitCode } = require('./spawn-budget.js');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -128,7 +128,7 @@ commit(d, 'x.txt', 'x\n', 'more work');
 g(main, 'merge', '-q', '--no-ff', '-m', 'merge b/more', 'b/more');
 commit(d, 'x2.txt', 'x2\n', 'after the merge');
 // dirty, envsame, envdiff, active, transcript, proc, junction: each merged by a merge commit.
-for (const name of ['dirty', 'envsame', 'envdiff', 'nestedbuild', 'active', 'transcript', 'served', 'junction', 'recheck']) {
+for (const name of ['dirty', 'envsame', 'envdiff', 'nestedbuild', 'active', 'transcript', 'served', 'junction', 'recheck', 'longpath', 'held', 'refused']) {
     d = addWt(name);
     commit(d, `${name}.txt`, `${name}\n`, `${name} work`);
     g(main, 'merge', '-q', '--no-ff', '-m', `merge b/${name}`, `b/${name}`);
@@ -152,6 +152,14 @@ const outside = path.join(TMP, 'outside');
 write(path.join(outside, 'canary.txt'), 'alive\n');
 fs.mkdirSync(path.join(W.junction, 'node_modules'), { recursive: true });
 fs.symlinkSync(outside, path.join(W.junction, 'node_modules', 'link'), WIN ? 'junction' : 'dir');
+
+// An ignored file past Windows' 260-character limit. The fixture repo turns long paths off,
+// so a machine whose own git config turns them on still meets the default.
+g(main, 'config', 'core.longpaths', 'false');
+const longFile = path.join(W.longpath, 'node_modules', ...Array(6).fill('d'.repeat(50)), 'index.js');
+write(longFile, 'module.exports = 1;\n');
+// held, refused: candidates, until git is made to fail on each.
+write(path.join(W.held, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
 
 write(PRS, JSON.stringify([
     { number: 7, state: 'MERGED', headRefName: 'b/pr', headRefOid: prHead },
@@ -194,7 +202,7 @@ check('reflogMs reads the newest entry time, not the file time', reaper.reflogMs
 check('the main checkout is never a candidate', dry.json && !dry.json.worktrees.some((w) => path.resolve(w.path) === path.resolve(main)));
 check('every linked worktree is judged', dry.json && dry.json.worktrees.length === names.length, dry.json && dry.json.worktrees.length);
 
-const eligible = { merge: /merged into origin\/main/, ff: /fast-forwarded into origin\/main/, rebase: /rebased in/, pr: /pull request #7 is merged/, envsame: /merged into/, junction: /merged into/ };
+const eligible = { merge: /merged into origin\/main/, ff: /fast-forwarded into origin\/main/, rebase: /rebased in/, pr: /pull request #7 is merged/, envsame: /merged into/, junction: /merged into/, longpath: /merged into/ };
 for (const [name, re] of Object.entries(eligible)) {
     const row = rowOf(dry, name);
     check(`${name}: landed, idle and clean, so it is a candidate (${re.source})`, row && row.eligible && re.test(row.evidence || ''), row ? `${row.evidence} / ${reasons(row)}` : 'no row');
@@ -258,14 +266,26 @@ const onlyRecheck = { worktrees: report.worktrees.filter((w) => w === recheckRow
 const res = reaper.apply(onlyRecheck, LOCK, opts, ENV);
 check('recheck: judged again inside the mutex, kept, and not removed', res.length === 1 && res[0].outcome === 'kept' && /no longer eligible/.test(res[0].why) && fs.existsSync(W.recheck), JSON.stringify(res));
 
+// Git checks a worktree first, then deletes its files, then unregisters it even when a
+// delete failed. So a removal can fail two ways: refused and still registered, or half done.
+const rowFor = (name) => report.worktrees.find((w) => path.resolve(w.path) === path.resolve(W[name]));
+check('refused, held: candidates at assessment time', rowFor('refused').eligible && rowFor('held').eligible, reasons(rowFor('refused')) + reasons(rowFor('held')));
+g(main, 'worktree', 'lock', W.refused);
+const refused = reaper.apply({ worktrees: [rowFor('refused')] }, LOCK, opts, ENV)[0];
+check('refused: a removal git refuses fails and leaves no residue, for git still lists it', refused.outcome === 'failed' && refused.residue === null && fs.existsSync(W.refused), JSON.stringify(refused));
+
+// held waits, locked, until the run that fails on it.
+g(main, 'worktree', 'lock', W.held);
+
 // ---------------------------------------------------------------------------
 // 4. --apply removes the candidates, and only them.
 // ---------------------------------------------------------------------------
 
+check('longpath: its file is past 260 characters', longFile.length > 260, String(longFile.length));
 const applied = run(['--repo', main, '--json', '--idle-hours', '1', '--no-fetch', '--apply']);
 check('--apply exits 0 with no failed removal', applied.exit === 0 && applied.json && applied.json.failed === 0, applied.stdout.slice(0, 600) + applied.stderr);
 for (const name of Object.keys(eligible)) check(`${name}: removed from disk and from git's list`, !fs.existsSync(W[name]) && !new RegExp(`refs/heads/b/${name}(\\n|$)`).test(g(main, 'worktree', 'list', '--porcelain')));
-for (const name of [...Object.keys(kept), 'recheck']) check(`${name}: still on disk`, fs.existsSync(W[name]));
+for (const name of [...Object.keys(kept), 'recheck', 'refused', 'held']) check(`${name}: still on disk`, fs.existsSync(W[name]));
 check('the branches of removed worktrees are kept', ['merge', 'ff', 'rebase', 'pr'].every((n) => g(main, 'branch', '--list', `b/${n}`) !== ''));
 check('a junction out of a removed worktree was not followed: the canary outside survives', fs.readFileSync(path.join(outside, 'canary.txt'), 'utf8') === 'alive\n');
 check("the main checkout's own .env.local is untouched", fs.readFileSync(path.join(main, '.env.local'), 'utf8') === 'KEY=shared\n');
@@ -273,7 +293,29 @@ const again = run(['--repo', main, '--json', '--idle-hours', '1', '--no-fetch', 
 check('a second --apply finds nothing more to remove', again.exit === 0 && again.json && again.json.removed === 0, again.stdout.slice(0, 300));
 
 // ---------------------------------------------------------------------------
-// 5. Helpers and the CLI surface.
+// 5. A removal that unregisters the worktree and leaves its folder is residue.
+// ---------------------------------------------------------------------------
+
+g(main, 'worktree', 'unlock', W.held);
+// A directory that cannot be deleted: a process has it as its cwd (Windows), or it is read-only.
+const pkg = path.join(W.held, 'node_modules', 'pkg');
+let holder = null;
+if (WIN) {
+    holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: pkg, stdio: 'ignore', windowsHide: true });
+} else fs.chmodSync(pkg, 0o500);
+let held;
+try { held = run(['--repo', main, '--json', '--idle-hours', '1', '--no-fetch', '--apply']); } finally {
+    if (holder) holder.kill(); else fs.chmodSync(pkg, 0o700);
+}
+const heldRow = rowOf(held, 'held');
+check('held: the removal fails, and the folder stays with no registration', heldRow && heldRow.outcome === 'failed' && fs.existsSync(W.held) && !g(main, 'worktree', 'list', '--porcelain').includes('refs/heads/b/held\n'), JSON.stringify(heldRow));
+check('held: the JSON reports its path as residue, and no other', held.json && JSON.stringify(held.json.residue) === JSON.stringify([rowFor('held').path]), JSON.stringify(held.json && held.json.residue));
+check('held: --apply exits 1', held.exit === 1 && held.json && held.json.failed === 1, `exit ${held.exit}`);
+
+check('a run with no such failure reports no residue', applied.json && JSON.stringify(applied.json.residue) === '[]', JSON.stringify(applied.json && applied.json.residue));
+
+// ---------------------------------------------------------------------------
+// 6. Helpers and the CLI surface.
 // ---------------------------------------------------------------------------
 
 const st = reaper.parseStatusZ('R  new.txt\0old.txt\0?? u.txt\0!! node_modules/\0');
