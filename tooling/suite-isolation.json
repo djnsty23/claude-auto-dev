@@ -727,8 +727,8 @@
     },
     "test-session-register.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "c9c69a3b4657efad391e3e4f2ee23a79ca9f7439293b32ead7ead47444f4e5d7"
+      "reason": "reviewed 2026-12-06: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
+      "sha256": "911053531b65033bcaa855e114b75ff9f13dee2c480d13f47c64fea69c2e3c7b"
     },
     "test-session-start-compact.js": {
       "isolation": "parallel",
@@ -907,11 +907,11 @@
     },
     "test-untrusted-fence.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-12-01: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); session-start and memory-session-start only read the profile and run read-only git in TMP; no port, lock or profile write",
+      "reason": "re-reviewed 2026-12-05 after the surrogate and worktree-branch cases: prd.json fixtures and the inbox live under its own mkdtemp TMP (AUTODEV_INBOX points there before inbox-watch is required); the new linked-worktree fixture is git init, add, commit (identity passed with -c) and worktree add, every call given -C a path inside TMP, so its worktree record and HEAD file stay in the fixture repo; session-start and memory-session-start only read the profile, and their git runs in TMP; the other new cases are pure string checks; the memory copy is read from scripts/untrusted-fence.js as text; no port, lock, global git config or profile write",
       "accepted": [
         "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
       ],
-      "sha256": "0bd83fec0b0050c496616a9fb24c19a2d2c808682135005727b03e866429cca1"
+      "sha256": "ee93f999552d0a9dbb6eb28f13cada29be9c1d5360b3bb1b4ba601895704d804"
     },
     "test-vacuity-exit.js": {
       "isolation": "serial",

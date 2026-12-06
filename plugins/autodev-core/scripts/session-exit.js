@@ -32,7 +32,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const args = process.argv.slice(2);
 const has = (f) => args.includes(f);
@@ -88,7 +88,11 @@ function run(cmd, a) {
         return execFileSync(cmd, a, { cwd: CWD, encoding: 'utf8', stdio: 'pipe' }).trim();
     } catch { return null; }
 }
-const git = (a) => run('git', a);
+// A trusted git (trusted-git.js), never `git` by bare name in CWD, which can be
+// any project: on Windows a git.exe there would run first.
+const git = (a) => {
+    try { return require('./trusted-git.js').runGit(CWD, a, { encoding: 'utf8' }).trim(); } catch { return null; }
+};
 const gh = (a) => run('gh', a);
 
 // --- measure ---------------------------------------------------------------
@@ -407,8 +411,9 @@ const SUSPICIOUS_BYTES = 20000;
  * at or above the file, or GIT_DIR set.
  */
 function trackedByGit(out) {
-    const r = spawnSync('git', ['ls-files', '--', out],
-        { cwd: path.dirname(out), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    // trusted-git.js, never `git` by bare name in the handoff's folder, which
+    // can be any project.
+    const r = require('./trusted-git.js').spawnGit(path.dirname(out), ['ls-files', '--', out], { encoding: 'utf8', timeout: 0 });
     const stderr = (r.stderr || '').trim();
     if (!r.error && !r.signal && r.status === 0 && !stderr) {
         return { tracked: (r.stdout || '').trim() !== '', gitFailure: null };

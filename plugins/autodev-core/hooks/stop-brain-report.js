@@ -38,10 +38,19 @@
 
 const fs = require('fs');
 const path = require('path');
+
+// The session's folder is untrusted: git runs through trusted-git.js, never by
+// bare name with that folder as cwd. Loaded lazily and never throws.
+function spawnGit(dir, args, opts) {
+    try {
+        return require(path.join(__dirname, '..', 'scripts', 'trusted-git.js')).spawnGit(dir, args, opts);
+    } catch (error) {
+        return { status: null, stdout: '', stderr: '', error };
+    }
+}
 // A broken install is quiet, never loud: no helper, no opinion.
 let configDir;
 try { ({ configDir } = require('../scripts/claude-paths.js')); } catch { process.exit(0); }
-const { spawnSync } = require('child_process');
 
 const COOLDOWN_MIN_DEFAULT = 20;
 
@@ -83,7 +92,7 @@ function readJson(p) {
 /** HEAD sha for `cwd`, or null when this is not a git repo or git is unavailable. */
 function headSha(cwd) {
     try {
-        const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
+        const r = spawnGit(cwd, ['rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 3000 });
         if (r.status !== 0) return null;
         const s = (r.stdout || '').trim();
         return /^[0-9a-f]{7,40}$/.test(s) ? s : null;
@@ -95,8 +104,7 @@ function headSha(cwd) {
 /** How many commits `cwd` is ahead of its tracked upstream. null when unknowable. */
 function aheadOfUpstream(cwd) {
     try {
-        const r = spawnSync('git', ['rev-list', '--count', '@{upstream}..HEAD'],
-            { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
+        const r = spawnGit(cwd, ['rev-list', '--count', '@{upstream}..HEAD'], { encoding: 'utf8', timeout: 3000 });
         if (r.status !== 0) return null;          // no upstream is normal, not an error
         const n = Number((r.stdout || '').trim());
         return Number.isFinite(n) ? n : null;
@@ -128,8 +136,7 @@ function aheadOfUpstream(cwd) {
  * in this fleet has a `main` two months behind its real trunk.
  */
 function publishedOnTrunk(cwd) {
-    const run = (args) => spawnSync('git', args,
-        { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
+    const run = (args) => spawnGit(cwd, args, { encoding: 'utf8', timeout: 3000 });
     try {
         let trunk = null;
         const sym = run(['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
@@ -152,9 +159,13 @@ function publishedOnTrunk(cwd) {
 
 function branchName(cwd) {
     try {
-        const r = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'],
-            { cwd, encoding: 'utf8', timeout: 3000, windowsHide: true });
-        return r.status === 0 ? (r.stdout || '').trim() : null;
+        const r = spawnGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', timeout: 3000 });
+        if (r.status !== 0) return null;
+        // The session's folder chose this name, and it goes into
+        // additionalContext unfenced. Only the bytes a plain branch name uses
+        // survive, so invisible characters and markup cannot ride along.
+        const name = (r.stdout || '').trim().replace(/[^A-Za-z0-9._/-]/g, '').slice(0, 100);
+        return name || null;
     } catch {
         return null;
     }

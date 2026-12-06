@@ -72,11 +72,22 @@ const stripUntrusted = (v) => {
     //    character hidden inside the tag makes the tag invisible to the tag
     //    strip, and the control strip running afterwards then reassembles the
     //    halves into a working delimiter. Zero-width and BOM characters go for
-    //    the same reason. U+2028/U+2029 become a space rather than vanishing,
-    //    which is what makes that variant harmless.
+    //    the same reason, and so do C1 controls and the bidi overrides and
+    //    isolates, which can reorder what a reader sees. U+2028/U+2029/U+0085
+    //    become a space rather than vanishing, which is what makes that
+    //    variant harmless, so the line-break replace must run first.
+    //    Lone surrogates go before anything else: a tag-block character split
+    //    into its two halves around a decoy tag would otherwise rejoin when
+    //    step 2 removes the tag, after the tag-block strip already ran. No
+    //    later step can create a lone surrogate, so one pass is enough.
+    //    Emoji and every other valid pair are kept.
     let s = String(v == null ? '' : v)
-        .replace(/[\r\n\u2028\u2029]+/g, ' ')
-        .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u2060\uFEFF]/g, '');
+        .replace(/\p{Cs}/gu, '')
+        .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ')
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '')
+        // Invisible characters outside the BMP set above: the tag block
+        // (U+E0000 to U+E007F), the Arabic letter mark and the soft hyphen.
+        .replace(/[\u{E0000}-\u{E007F}\u061C\u00AD]/gu, '');
     // 2. TAGS TO A FIXED POINT, not once. Removing the inner tag from
     //    `</untrusted-file-dat</untrusted-file-data>a>` joins the outer halves
     //    into a valid delimiter, so one pass reconstitutes exactly what it just

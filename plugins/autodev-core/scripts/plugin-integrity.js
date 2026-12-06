@@ -29,7 +29,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
 
 const IGNORED_EXTRAS = [/^\.in_use\//, /^\.orphaned_at$/];
 const GIT_TIMEOUT_MS = 15000;
@@ -68,7 +67,10 @@ function listFiles(root) {
 }
 
 function git(cwd, args) {
-    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'buffer', windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+    // A trusted git (trusted-git.js), never `git` by bare name: on Windows that is
+    // looked up in the current directory first, which a hook can inherit from an
+    // untrusted session folder. trustRepo: this is the fleet's own repository.
+    const r = require('./trusted-git.js').spawnGit(cwd, args, { encoding: 'buffer', timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, trustRepo: true });
     return { ok: r.status === 0, out: r.stdout || Buffer.alloc(0), err: (r.stderr || '').toString().trim() || (r.error && r.error.code) || '' };
 }
 

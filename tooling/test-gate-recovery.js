@@ -582,7 +582,8 @@ function r21RealRunnerStep() {
 function mutant(id, rel, edits) {
     const root = mkTemp(`grec-${id}-`);
     const files = ['tooling/gate-lock.js', 'tooling/gate-recovery.js', 'tooling/coverage-receipt.js',
-        'plugins/autodev-core/scripts/full-gate-queue.js', 'plugins/autodev-core/scripts/gate-identity.js', 'plugins/autodev-core/scripts/gate-records.js'];
+        'plugins/autodev-core/scripts/full-gate-queue.js', 'plugins/autodev-core/scripts/gate-identity.js', 'plugins/autodev-core/scripts/gate-records.js',
+        'plugins/autodev-core/scripts/trusted-git.js'];
     for (const f of files) {
         fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
         fs.copyFileSync(path.join(ROOT, f), path.join(root, f));

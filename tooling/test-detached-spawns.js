@@ -61,8 +61,14 @@ for (const [f, sites] of found) {
 for (const f of REVIEWED.keys()) check(`reviewed site ${f} still exists`, found.has(f), 'drop it from REVIEWED once it is gone');
 
 // The verify child reaches unattended-worker's git(): it must not open a console.
+// git() goes through trusted-git.js, whose every spawn takes spawnOpts().
 const uw = fs.readFileSync(path.join(ROOT, 'plugins/autodev-core/scripts/unattended-worker.js'), 'utf8');
-const gitCall = (uw.match(/spawnSync\('git', \['-C', repo[^\n]*/) || [''])[0];
-check('unattended-worker git() passes windowsHide', /windowsHide:\s*true/.test(gitCall), gitCall ? 'call found' : 'call not found');
+const gitCall = (uw.match(/require\('\.\/trusted-git\.js'\)\.spawnGit\(repo, args[^\n]*/) || [''])[0];
+const tgSrc = fs.readFileSync(path.join(ROOT, 'plugins/autodev-core/scripts/trusted-git.js'), 'utf8');
+const optsBody = (tgSrc.match(/function spawnOpts\([\s\S]*?\n\}/) || [''])[0];
+const spawns = tgSrc.match(/(?:execFileSync|spawnSync)\(git, [^;]*/g) || [];
+check('unattended-worker git() passes windowsHide',
+    !!gitCall && /windowsHide:\s*true/.test(optsBody) && spawns.length > 0 && spawns.every((l) => /spawnOpts\(/.test(l)),
+    gitCall ? `call found, ${spawns.length} trusted-git spawn(s)` : 'call not found');
 
 process.exitCode = failed ? 1 : 0;

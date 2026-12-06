@@ -12,14 +12,19 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-// execFileSync, not execSync: execSync routes through cmd.exe on Windows, which
-// (a) creates a console window unless windowsHide is set — Node defaults it to
-// false, and Claude Desktop has no console to inherit — and (b) treats `^` as an
-// escape character, silently corrupting any git ref that contains one. This call
-// needs no shell features, so the shell is pure downside.
-const { execFileSync } = require('child_process');
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '..');
+
+// Every git call goes through trusted-git.js: the session's folder is untrusted,
+// and `git` by bare name with it as cwd runs a git.exe committed to its root on
+// Windows. The module picks a git outside every repository and package, runs it
+// from the plugin's own folder, and turns off the config routes that start a
+// program. It spawns without a shell (cmd.exe would read `^` in a ref as an
+// escape) and hides the window. Loaded lazily, so a missing file costs the git
+// lines, not the banner.
+function runGit(dir, args, opts) {
+    return require(path.join(PLUGIN_ROOT, 'scripts', 'trusted-git.js')).runGit(dir, args, opts);
+}
 
 // ---------------------------------------------------------------------------
 // Untrusted file content
@@ -55,11 +60,22 @@ const stripUntrusted = (v) => {
     //    character hidden inside the tag makes the tag invisible to the tag
     //    strip, and the control strip running afterwards then reassembles the
     //    halves into a working delimiter. Zero-width and BOM characters go for
-    //    the same reason. U+2028/U+2029 become a space rather than vanishing,
-    //    which is what makes that variant harmless.
+    //    the same reason, and so do C1 controls and the bidi overrides and
+    //    isolates, which can reorder what a reader sees. U+2028/U+2029/U+0085
+    //    become a space rather than vanishing, which is what makes that
+    //    variant harmless, so the line-break replace must run first.
+    //    Lone surrogates go before anything else: a tag-block character split
+    //    into its two halves around a decoy tag would otherwise rejoin when
+    //    step 2 removes the tag, after the tag-block strip already ran. No
+    //    later step can create a lone surrogate, so one pass is enough.
+    //    Emoji and every other valid pair are kept.
     let s = String(v == null ? '' : v)
-        .replace(/[\r\n\u2028\u2029]+/g, ' ')
-        .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u2060\uFEFF]/g, '');
+        .replace(/\p{Cs}/gu, '')
+        .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ')
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '')
+        // Invisible characters outside the BMP set above: the tag block
+        // (U+E0000 to U+E007F), the Arabic letter mark and the soft hyphen.
+        .replace(/[\u{E0000}-\u{E007F}\u061C\u00AD]/gu, '');
     // 2. TAGS TO A FIXED POINT, not once. Removing the inner tag from
     //    `</untrusted-file-dat</untrusted-file-data>a>` joins the outer halves
     //    into a valid delimiter, so one pass reconstitutes exactly what it just
@@ -300,12 +316,7 @@ try {
 
     // ---- Working tree ----
     try {
-        const gitStatus = execFileSync('git', ['status', '--short'], {
-            cwd,
-            timeout: 5000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        }).toString().trim();
+        const gitStatus = runGit(cwd, ['status', '--short'], { timeout: 5000 }).toString().trim();
 
         if (gitStatus) {
             const changes = gitStatus.split('\n').length;
@@ -330,12 +341,7 @@ try {
     // no count. The commands that ARE authoritative are named so the reader can
     // run them when the answer matters.
     try {
-        const git = (args) => execFileSync('git', args, {
-            cwd,
-            timeout: 5000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        }).toString();
+        const git = (args) => runGit(cwd, args, { timeout: 5000 }).toString();
 
         // Compare worktree ROOTS, not cwd — a session's shell is often deeper
         // in the tree. realpathSync because macOS reports /var and
@@ -351,7 +357,9 @@ try {
             try { root = fs.realpathSync(root); } catch { /* pruned or unreachable */ }
             if (here && root === here) continue;
             const br = /^branch refs\/heads\/(.+)$/m.exec(block);
-            others.push(br ? br[1].trim() : '(detached)');
+            // The project wrote this name (a worktree's HEAD file), and this
+            // line is not fenced: strip and cap it like any fenced field.
+            others.push(br ? safe(br[1].trim()) : '(detached)');
         }
 
         // Branches on the remote that main has not absorbed. Errors when there
@@ -399,9 +407,7 @@ try {
     // so a large repository costs this hook one file listing and a few reads.
     // Not a repository, or unreadable: nothing is added.
     try {
-        const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-            cwd, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-        }).toString().trim();
+        const repoRoot = runGit(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 }).toString().trim();
         const script = path.join(PLUGIN_ROOT, 'scripts', 'check-ungated-apps.js');
         const { assess, hookLine } = require(script);
         const line = hookLine(assess(repoRoot, { history: false, deadlineMs: 1500 }), script, stripUntrusted);
@@ -423,9 +429,8 @@ try {
         if (Number.isFinite(max) && max >= 0) {
             let repoRoot = cwd;
             try {
-                const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-                    cwd, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-                }).toString().trim();
+                const common = runGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { timeout: 5000 })
+                    .toString().trim();
                 if (path.basename(common) === '.git') repoRoot = path.dirname(common);
             } catch { /* not a git repo: the cwd is the only root there is */ }
 

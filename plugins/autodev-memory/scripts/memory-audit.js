@@ -17,7 +17,6 @@
 const fs = require('fs');
 const path = require('path');
 const { configDir } = require('./config-dir');
-const { execSync } = require('child_process');
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
@@ -89,6 +88,29 @@ function decodeProjectDir(slug) {
     const drive = /^([A-Za-z])--(.*)$/.exec(slug);
     if (drive) return drive[1] + ':/' + drive[2].replace(/-/g, '/');
     return '/' + slug.replace(/^-/, '').replace(/-/g, '/');
+}
+
+// THE PROJECTS ARE UNTRUSTED. Each one is a folder the user opened, so its
+// files and its .git are whatever that folder shipped. trusted-git.js picks a
+// git no project can plant and switches off the config routes that start a
+// program. The audit scans every project in one run, so git is resolved once,
+// refusing any PATH entry inside a repository or package and any PATH entry in
+// the folder of a scanned project. That second test compares slugs, which are
+// what Claude stores: decoding a slug back to a folder is lossy (`my-tool`
+// and `my/tool` share one), so it never decides trust. rev-list reads the
+// commit time without verifying a signature.
+const trustedGit = require('./trusted-git');
+
+// Seconds since the epoch of the project's last commit, or null when there is
+// no repository, no trusted git, or git fails.
+function lastCommitSeconds(projectPath, git) {
+    if (!git) return null;
+    try {
+        const out = trustedGit.runGit(projectPath, ['rev-list', '-1', '--timestamp', 'HEAD'],
+            { git, encoding: 'utf8', timeout: 15000 }).trim();
+        const n = Number(out.split(' ')[0]);
+        return Number.isFinite(n) && n > 0 ? n : null;
+    } catch { return null; /* not a git repo */ }
 }
 
 function daysSince(ms) {
@@ -248,8 +270,11 @@ function auditStore(memDir) {
 }
 
 const report = [];
+const SLUGS = (fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : [])
+    .filter((slug) => fs.existsSync(path.join(PROJECTS, slug, 'memory')));
+const GIT = trustedGit.resolveGit({ slugs: SLUGS });
 
-for (const slug of fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : []) {
+for (const slug of SLUGS) {
     const memDir = path.join(PROJECTS, slug, 'memory');
     if (!fs.existsSync(memDir)) continue;
 
@@ -262,12 +287,8 @@ for (const slug of fs.existsSync(PROJECTS) ? fs.readdirSync(PROJECTS) : []) {
     // "Active" = memory touched recently, or the repo itself has recent commits.
     let repoIdleDays = null;
     if (projectExists) {
-        try {
-            const ts = execSync('git log -1 --format=%ct', {
-                cwd: projectPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-            }).trim();
-            if (ts) repoIdleDays = daysSince(Number(ts) * 1000);
-        } catch { /* not a git repo */ }
+        const ts = lastCommitSeconds(projectPath, GIT);
+        if (ts) repoIdleDays = daysSince(ts * 1000);
     }
     const active = (idleDays !== null && idleDays <= staleDays) ||
                    (repoIdleDays !== null && repoIdleDays <= staleDays);
