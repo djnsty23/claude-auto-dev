@@ -87,6 +87,31 @@ try {
     // A command that cannot run is "could not tell", never met.
     addGoal('alpha-missing', [{ kind: 'command', argv: [path.join(TMP, 'no-such-binary.exe')] }]);
     r = run(['check', 'alpha-missing']);
+    // Exit 2 is "could not tell". With an expected line the command is a probe, and no verdict came back.
+    const cmd = (code, expect) => [{ kind: 'command', argv: ['node', '-e', code], expect }];
+    for (const [id, conds, want, exit] of [
+        ['exit2-probe', cmd('process.exit(2)', { exit: 0, line: 'READY' }), 'unknown', 2],
+        ['exit2-probe-line', cmd("console.log('READY'); process.exitCode = 2", { exit: 0, line: 'READY' }), 'unknown', 2],
+        ['exit1-probe', cmd('process.exit(1)', { exit: 0, line: 'READY' }), 'unmet', 1],
+        ['exit2-plain', cmd('process.exit(2)', { exit: 0 }), 'unmet', 1],
+        ['exit2-wanted', cmd("console.log('READY'); process.exitCode = 2", { exit: 2, line: 'READY' }), 'met', 0],
+        ['exit2-wanted-no-line', cmd('process.exit(2)', { exit: 2, line: 'READY' }), 'unmet', 1],
+        ['exit-named', cmd('process.exit(7)', { exit: 0, unknown_exit: 7 }), 'unknown', 2],
+        ['exit-named-other', cmd('process.exit(2)', { exit: 0, line: 'READY', unknown_exit: 7 }), 'unmet', 1],
+        ['exit-named-off', cmd('process.exit(2)', { exit: 0, line: 'READY', unknown_exit: null }), 'unmet', 1],
+    ]) {
+        addGoal(id, conds);
+        const e = run(['check', id]);
+        const got = goal(id).done_when[0].last.result;
+        check(`${id}-is-${want}`, e.code === exit && got === want, `exit ${e.code} ${got}`);
+        fs.rmSync(path.join(GOALS, id + '.json'));
+    }
+    addGoal('exit-bad', []);
+    for (const [name, expect] of [['string', { unknown_exit: '2' }], ['same-as-wanted', { exit: 0, unknown_exit: 0 }]]) {
+        const e = run(['condition', 'exit-bad', 'add', '--spec', JSON.stringify(cmd('', expect)[0])]);
+        check(`unknown-exit-${name}-refused`, e.code !== 0 && goal('exit-bad').done_when.length === 0, `exit ${e.code} ${e.out}`);
+    }
+    fs.rmSync(path.join(GOALS, 'exit-bad.json'));
     check('unrunnable-command-is-unknown', r.code === 2 && goal('alpha-missing').done_when[0].last.result === 'unknown', `exit ${r.code} ${r.out}`);
     run(['drop', 'alpha-line', '--by-owner', '--note', 'fixture']);
     run(['drop', 'alpha-missing', '--by-owner', '--note', 'fixture']);
