@@ -92,6 +92,7 @@ try {
         ['live is not JSON', base, '{bad'], ['live is not an array', base, { tasks: [] }], ['live row without enabled', base, [{ taskId: 'alpha' }]],
         ['manifest is not JSON', '', synced], ['manifest is empty', { routines: [] }, synced],
         ['manifest names an id twice', { routines: [row('alpha', '0 7 * * *'), row('beta', '0 7 * * *', { altIds: ['alpha'] })] }, synced],
+        ...[null, true, 7].flatMap((v) => [[`taskId is ${v}`, { routines: [row(v, '0 7 * * *')] }, synced], [`altIds holds ${v}`, { routines: [row('alpha', '0 7 * * *', { altIds: [v] })] }, synced]]),
         ['manifest id escapes the folder', { routines: [row('../x', '0 7 * * *')] }, synced], ['manifest cron is malformed', { routines: [row('alpha', 'daily')] }, synced],
         ['nothing in scope', base, synced, ['--model', 'none']], ['unknown flag', base, synced, ['--apply']]]) {
         r = run(m, l, args);

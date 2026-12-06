@@ -25,6 +25,7 @@ const path = require('path');
 const { configDir } = require('./claude-paths.js');
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
+const isId = (x) => typeof x === 'string' && ID.test(x);
 const idsOf = (r) => [r.taskId, ...(r.altIds || [])];
 
 function readManifest(doc) {
@@ -32,10 +33,10 @@ function readManifest(doc) {
     if (!Array.isArray(rows) || !rows.length) throw new Error('manifest has no routines');
     const seen = new Set();
     for (const r of rows) {
-        if (!r || !ID.test(r.taskId || '')) throw new Error('manifest row without a kebab-case taskId');
+        if (!r || !isId(r.taskId)) throw new Error('manifest row without a kebab-case taskId');
         if (typeof r.enabled !== 'boolean' || typeof r.model !== 'string' || !r.model) throw new Error(`${r.taskId}: needs enabled and model`);
         if (r.cron !== 'manual' && !/^\S+( \S+){4}$/.test(r.cron || '')) throw new Error(`${r.taskId}: cron is not five fields or "manual"`);
-        if (r.altIds !== undefined && !(Array.isArray(r.altIds) && r.altIds.every((a) => ID.test(a)))) throw new Error(`${r.taskId}: altIds is not a list of ids`);
+        if (r.altIds !== undefined && !(Array.isArray(r.altIds) && r.altIds.every(isId))) throw new Error(`${r.taskId}: altIds is not a list of ids`);
         for (const id of idsOf(r)) {
             if (seen.has(id)) throw new Error(`${id}: named twice in the manifest`);
             seen.add(id);
