@@ -432,10 +432,10 @@ function appendDeployEvent(event, env = process.env) {
     return r.file;
 }
 
-/** A receipt's string field, or null when it is absent, not a string or blank: never a guess, never "". */
+/** A receipt's string field, trimmed, or null when it is absent, not a string or blank: never a guess, never "". */
 function receiptField(r, key) {
     const v = r && r[key];
-    return typeof v === 'string' && v.trim() ? v : null;
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
 }
 
 /**
