@@ -52,6 +52,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'red-blue-'));
 const HOME = path.join(tmp, 'home');
 const marker = path.join(tmp, 'provider-calls.jsonl');
 const reqLog = path.join(tmp, 'server-requests.log');
+const osvLog = path.join(tmp, 'osv-bodies.log');
 const KEY = `rbplantedkey${crypto.randomBytes(10).toString('hex')}`;
 
 // Passing checks print only with RED_BLUE_TEST_VERBOSE=1, so the suite adds little to the full runner output.
@@ -65,7 +66,9 @@ function check(name, cond, detail) {
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 const lines = (f) => read(f).split('\n').filter(Boolean);
 const calls = () => lines(marker).map((l) => JSON.parse(l));
-const reset = () => { fs.rmSync(marker, { force: true }); fs.rmSync(reqLog, { force: true }); };
+const reset = () => { fs.rmSync(marker, { force: true }); fs.rmSync(reqLog, { force: true }); fs.rmSync(osvLog, { force: true }); };
+// Every OSV querybatch body the fixture received, one per line.
+const osvBodies = () => lines(osvLog);
 const git = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', windowsHide: true });
 const json = (s) => { try { return JSON.parse(s || '{}'); } catch { return {}; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -204,7 +207,11 @@ const s = http.createServer((req, res) => {
     if (req.url === '/api/admin') { res.writeHead(401); return res.end('no'); }
     if (req.url === '/osv500/v1/querybatch') { res.writeHead(500); return res.end('{}'); }
     if (req.url === '/osvredir/v1/querybatch') { res.writeHead(307, { location: '/v1/querybatch' }); return res.end(); }
+    if (req.url === '/osvslow/v1/querybatch' || req.url === '/api/slow') {
+      return setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"results":[]}'); }, 8000);
+    }
     if (req.url === '/v1/querybatch') {
+      fs.appendFileSync(${JSON.stringify(osvLog)}, body.split('\\n').join(' ') + '\\n');
       const q = JSON.parse(body).queries;
       const map = { evilpkg: ['MAL-2026-1'], oldlib: ['GHSA-gggg-9999-0000', 'GHSA-aaaa-bbbb-cccc', 'GHSA-hhhh-1111-2222'], devlib: ['GHSA-dddd-eeee-ffff'] };
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -340,7 +347,7 @@ const stripey = makeRepo('stripey', { 'lib/pay.ts': `const k = "${'sk_'}${'live_
 // Condition 1: the walk honours ignore files and a hard deny list.
 const DENY = ['.git', 'node_modules', '.next', 'dist', 'build', 'out', 'coverage', '.turbo', '.vercel', '.claude'];
 const walkfx = makeRepo('walkfx', {
-  '.gitignore': '# generated\n\n*.gen.ts\n/app/api/anch/\n**/skipme/**\ngen?/\napp/api/neg/\n!app/api/neg/route.ts\n',
+  '.gitignore': '# generated\n\n*.gen.ts\n/app/api/anch/\n**/skipme/**\ngen?/\napp/api/neg/\n!app/api/neg/route.ts\napp/api/Private/\napp/api/shout/\n',
   'app/api/ok/route.ts': 'export const ok = "WALK_OK_MARKER";\n',
   'app/sub/keep.ts': 'export const keep = "KEEP_NESTED_MARKER";\n',
   'app/sub/.gitignore': 'local-*.ts\n',
@@ -352,11 +359,18 @@ const IGNORED = {
   'a ? in a folder name (gen?/)': ['app/gen1/route.ts', 'IGN_QMARK_MARKER'],
   'a negated file under an ignored folder, over-excluded': ['app/api/neg/route.ts', 'IGN_NEG_MARKER'],
   'a nested .gitignore (app/sub: local-*.ts)': ['app/sub/local-a.ts', 'IGN_NESTED_MARKER'],
+  'F5: a folder named in another case (app/api/Private/)': ['app/api/private/route.ts', 'IGN_CASE_MARKER'],
+  'F5: a lower-case pattern over an upper-case folder (app/api/shout/)': ['app/api/SHOUT/route.ts', 'IGN_UPPER_MARKER'],
 };
 for (const [rel, m] of Object.values(IGNORED)) write(walkfx, rel, `export const x = "${m}";\n`);
 for (const d of DENY) write(walkfx, `app/${d}/route.ts`, `export const x = "DENY_${d.replace(/\W/g, '')}_MARKER";\n`);
 // Case does not save a denied folder: DIST is denied like dist.
 write(walkfx, 'app/deep/DIST/x.ts', 'export const x = "DENY_CASE_MARKER";\n');
+// F5: a .gitignore that is a hard link cannot be read safely, so what it names must not be sent.
+fs.writeFileSync(path.join(tmp, 'outside-gitignore'), 'hidden-*.ts\n');
+write(walkfx, 'app/hl/hidden-a.ts', 'export const x = "IGN_HARDLINK_MARKER";\n');
+let hardIgnoreMade = false;
+try { fs.linkSync(path.join(tmp, 'outside-gitignore'), path.join(walkfx, 'app', 'hl', '.gitignore')); hardIgnoreMade = true; } catch { /* reported below */ }
 
 // D1: one file per never-send type, each holding a marker.
 const D1 = ['.env.local', 'cert.pem', 'Upper.PEM', 'server.key', 'a.p12', 'a.pfx', 'a.jks', 'id_rsa', 'id_rsa.pub', '.npmrc', '.netrc', 'prod.tfvars', 'credentials.json', 'secrets.json', 'myServiceAccount.json', 'AuthKey.p8', 'release.keystore', 'dev.mobileprovision', 'trace.har', 'debug.log', 'data.sqlite', 'app.db'];
@@ -449,6 +463,7 @@ async function main() {
     // 1. the allowlist
     r = run(['red', 'not-listed', '--no-model']);
     check('a target not on the allowlist is refused with exit 3', r.code === 3 && /not on the allowlist/.test(r.err), `${r.code} ${r.err}`);
+    check('F4: a config with no runDeadlineMs takes the default and is not refused for it', !/runDeadlineMs/.test(r.err), r.err);
     r = run(['add', 'client', '--repo', client]);
     check('add refuses a bitbucket remote (client work)', r.code === 3 && /bitbucket/.test(r.err), r.err);
     r = run(['add', 'Bad Name', '--repo', fx]);
@@ -858,6 +873,7 @@ async function main() {
     check('walk: one file under each denied folder gives 0 bytes, counted as deny dir', walkCall.prompt.length > 0 && denyLeaks.length === 0, `leaked or uncounted: ${denyLeaks.join(', ')}; ${JSON.stringify((wp.excludedPaths || {}).denyDir)}`);
     check('walk: a denied folder is matched whatever its case', walkCall.prompt.length > 0 && !walkCall.prompt.includes('DENY_CASE_MARKER'));
     check('walk: ignored entries are counted under the ignore rule', wp.excluded.ignore >= 6, JSON.stringify(wp.excluded));
+    check('F5: a folder whose .gitignore is a hard link is not walked, so what it names is never sent', hardIgnoreMade && walkCall.prompt.includes('WALK_OK_MARKER') && !walkCall.prompt.includes('IGN_HARDLINK_MARKER'), `hard link made: ${hardIgnoreMade}`);
 
     // D1: never-send types are never read, whatever the include list says
     r = run(['add', 'd1fx', '--repo', d1fx, '--proof', 'attested', '--include', 'app']);
@@ -953,6 +969,268 @@ async function main() {
     check('intel records leads privately under the home folder', fs.existsSync(path.join(HOME, 'intel', 'leads.jsonl')));
     r = run(['intel']);
     check('intel prints a table on a repeat run', r.code === 0 && /fresh exploit stories/.test(r.out), r.out + r.err);
+
+    // ------------------------------------------------------------ final review items
+    const isFn = (fn) => typeof fn === 'function';
+    const j = (...p) => p.join('');
+    // A private home whose targets are owned folders, written straight to targets.json.
+    const ownHome = (name, targets, extra = {}) => {
+      const dir = path.join(tmp, `home-${name}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'targets.json'), JSON.stringify({ owners: [], targets: targets.map((t) => ({ kind: 'repo', proof: { kind: 'attested', at: 'x' }, ...t })) }));
+      writeConfig(extra, dir);
+      return dir;
+    };
+
+    // F1: each secret shape the review measured reaching a provider, alone on
+    // the default surface (no include list), beside a lockfile so the OSV body
+    // is real. Values are built from parts at run time.
+    const SAFE_LOCK = JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/safe': { version: '1.0.0' } } });
+    const route = (body) => `${body}\nexport async function GET() { return Response.json({ ok: true }); }\n`;
+    const F1 = [
+      ['a JSON object with a quoted "password" key (vercel.json)', 'vercel.json', j('Correct', 'Horse', 'Battery', 'Staple', '2024!'), (s) => JSON.stringify({ env: { password: s } }, null, 2)],
+      ['a JS object with a quoted "password" key (route)', 'app/api/a/route.ts', j('Correct', 'Horse', 'Battery', 'Staple', '2024!'), (s) => route(`const cfg = { "password": "${s}" };`)],
+      ["'ADMIN_PASSWORD': '...' in next.config.js", 'next.config.js', j('violet', '-harbor', '-lantern'), (s) => `module.exports = { env: { 'ADMIN_PASSWORD': '${s}' } };\n`],
+      ['a .env style line (route)', 'app/api/b/route.ts', j('summer', '-breeze', '-2024', '-blue'), (s) => route(`const sample = \`\nDB_PASSWORD=${s}\n\`;`)],
+      ['a YAML password line (route)', 'app/api/c/route.ts', j('hunter2', 'hunter2', 'hunter2'), (s) => route(`const doc = \`\ndb:\n  password: ${s}\n\`;`)],
+      ["SQL create role ... password '...' (migration)", 'supabase/migrations/0001_roles.sql', j('harbor', '-lantern', '-2024'), (s) => `create role app_writer with login password '${s}';\n`],
+      ["SQL alter user ... with password '<22 random>' (migration)", 'supabase/migrations/0002_pw.sql', rnd(22, 'f1-alter'), (s) => `alter user postgres with password '${s}';\n`],
+      ['vercel.json env API_TOKEN of 20 random', 'vercel.json', rnd(20, 'f1-vtok'), (s) => JSON.stringify({ env: { API_TOKEN: s } })],
+      ['a route fetch to a URL holding a password and an IP host', 'app/api/d/route.ts', j('lantern', '-harbor', '-99'), (s) => route(`const hook = () => fetch('https://svc:${s}@192.168.1.20/hook');`)],
+      ['a route header object "x-api-key" of 20 random', 'app/api/e/route.ts', rnd(20, 'f1-xapi'), (s) => route(`const h = { "x-api-key": "${s}" };`)],
+      ['a JSON "client_secret" of 20 random (vercel.json)', 'vercel.json', rnd(20, 'f1-client'), (s) => JSON.stringify({ client_secret: s })],
+      ['a postgres URL with a password and an IP host (route)', 'app/api/f/route.ts', j('summer', '2024', 'pass'), (s) => route(`const db = 'postgres://admin:${s}@10.0.0.5:5432/app';`)],
+      ['netrc text in a JSON file (vercel.json)', 'vercel.json', j('hunter2', 'hunter2'), (s) => JSON.stringify({ note: `machine github.com login deploy password ${s}` })],
+    ];
+    const F1H = ownHome('f1', F1.map(([, file, s, make], i) => {
+      const dir = path.join(tmp, `f1-${i}`);
+      write(dir, 'package-lock.json', SAFE_LOCK);
+      write(dir, file, make(s));
+      return { name: `f1-${i}`, path: dir };
+    }));
+    F1.forEach(([name, , s], i) => {
+      reset();
+      r = run(['red', `f1-${i}`, '--json'], { RED_BLUE_HOME: F1H });
+      const bodies = osvBodies();
+      const leaked = (r.out + r.err).includes(s) || bodies.some((b) => b.includes(s));
+      check(`F1: ${name} blocks red with 0 provider calls and is in no OSV body`, r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0 && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && !leaked, `exit ${r.code}, ${calls().length} calls, ${bodies.length} OSV bodies, leaked ${leaked}`);
+    });
+    if (isFn(exported.scanOutbound)) {
+      // Ordinary auth code, one line per suppressor, so a block rule widened too far shows here.
+      const ORDINARY_AUTH = [
+        'const { password } = await req.json();',
+        '  password: z.string().min(8),',
+        '  token: req.headers.authorization',
+        '  secret: env.WEBHOOK_SECRET',
+        '  token: sessionToken',
+        '  this.password = newPassword',
+        'token_endpoint_auth_method: client_secret_basic',
+        'TOKEN_TTL_MS=86400000',
+        'API_KEY=your-api-key-here',
+        'TOKEN_URL=https://auth.example.org/oauth/token',
+        '  password: string',
+        "  tokenType: 'Bearer',",
+        'const token = getToken(req)',
+        'export const secret = process.env.WEBHOOK_SECRET;',
+        "const local = 'postgresql://postgres:postgres@localhost:54322/postgres';",
+      ];
+      const missed = F1.filter(([, , s, make]) => !exported.scanOutbound(make(s)).blocked.length).map(([n]) => n);
+      const falseBlocks = ORDINARY_AUTH.filter((l) => exported.scanOutbound(l).blocked.length);
+      check('F1 in process: every measured shape is blocked and ordinary auth code is not', missed.length === 0 && falseBlocks.length === 0 && exported.scanOutbound(ORDINARY_AUTH.join('\n')).blocked.length === 0, `missed: ${missed.join(' | ')}; false blocks: ${falseBlocks.join(' | ')}`);
+    } else check('F1 in process: the outbound scan is exported', false);
+
+    // F2: the OSV body carries a plain package name and semver version only.
+    const f2pw = j('deploy', '-pw-', rnd(10, 'f2pw'));
+    const F2 = [
+      ['a v1 version that is a git URL holding a password', f2pw, { lockfileVersion: 1, dependencies: { lib: { version: `git+https://deploy:${f2pw}@gitlab.example.com/org/lib.git#abc123` }, safe: { version: '1.0.0' } } }],
+      ['a v1 version holding a 40-character random token', rnd(40, 'f2ver'), { lockfileVersion: 1, dependencies: { tok: { version: rnd(40, 'f2ver') }, safe: { version: '1.0.0' } } }],
+      ['a v3 package name that is a 40-character random token', rnd(40, 'f2name'), { lockfileVersion: 3, packages: { '': {}, [`node_modules/${rnd(40, 'f2name')}`]: { version: '1.0.0' }, 'node_modules/safe': { version: '1.0.0' } } }],
+      ['a v1 version that is a git reference, not semver', 'private-thing', { lockfileVersion: 1, dependencies: { thing: { version: 'github:acme/private-thing#main' }, safe: { version: '1.0.0' } } }],
+    ];
+    const F2H = ownHome('f2', F2.map(([, , lock], i) => {
+      const dir = path.join(tmp, `f2-${i}`);
+      write(dir, 'package-lock.json', JSON.stringify(lock));
+      write(dir, 'index.js', 'module.exports = 1;\n');
+      return { name: `f2-${i}`, path: dir };
+    }));
+    F2.forEach(([name, s], i) => {
+      reset();
+      r = run(['red', `f2-${i}`, '--no-model', '--json'], { RED_BLUE_HOME: F2H });
+      const bodies = osvBodies();
+      const leaked = bodies.some((b) => b.includes(s));
+      const notes = (json(r.out).notes || []).join(' ');
+      check(`F2: ${name} is not sent to OSV, the rest is, and a note counts it`, r.code === 0 && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && !leaked && /1 package\(s\) not sent to OSV/.test(notes), `exit ${r.code}, ${bodies.length} OSV bodies, leaked ${leaked}, notes: ${notes.slice(0, 200)}`);
+    });
+
+    // F3: a target's own waivers do not silence its static findings.
+    {
+      const waivfx = path.join(tmp, 'waivfx');
+      const waivctl = path.join(tmp, 'waivctl');
+      for (const [dir, waived] of [[waivfx, true], [waivctl, false]]) {
+        write(dir, 'app/api/a/route.ts', USERS);
+        write(dir, 'app/api/b/route.ts', `${waived ? '// security-ok: public by design' : '// a public route'}\n${USERS}`);
+        if (waived) write(dir, '.security-gate.json', JSON.stringify({ allow: [{ rule: 'route-no-auth', path: '**', reason: 'public by design' }] }));
+      }
+      const H = ownHome('f3', [{ name: 'waivfx', path: waivfx }, { name: 'waivctl', path: waivctl }]);
+      const noAuth = (t) => (json(run(['red', t, '--no-model', '--no-intel', '--json'], { RED_BLUE_HOME: H }).out).opened || []).filter((f) => f.class === 'route-no-auth').map((f) => f.path).sort().join(',');
+      const ctl = noAuth('waivctl');
+      const waived = noAuth('waivfx');
+      check('F3: a target\'s .security-gate.json and inline security-ok waivers do not silence its findings', ctl === 'app/api/a/route.ts,app/api/b/route.ts' && waived === ctl, `control ${ctl}, waived target ${waived}`);
+    }
+
+    // F4: the review's hanging ignore pattern, and the run deadline.
+    {
+      const hangfx = path.join(tmp, 'hangfx');
+      write(hangfx, '.gitignore', `**${'a**'.repeat(14)}b\n`);
+      write(hangfx, `app/${'a'.repeat(60)}`, 'x\n');
+      write(hangfx, 'app/api/r/route.ts', USERS);
+      const H = ownHome('f4', [{ name: 'hangfx', path: hangfx }]);
+      const t0 = Date.now();
+      r = run(['red', 'hangfx', '--no-model', '--no-intel', '--json'], { RED_BLUE_HOME: H }, [], 20000);
+      const ms = Date.now() - t0;
+      check('F4: the review\'s hanging ignore pattern finishes in under 10 s, with the walk complete', r.code === 0 && ms < 10000 && (json(r.out).opened || []).some((f) => f.path === 'app/api/r/route.ts'), `exit ${r.code} signal ${r.signal} in ${ms} ms ${r.err.slice(-120)}`);
+
+      const pastDeadline = (args, home) => {
+        reset();
+        const t = Date.now();
+        const o = run(args, { RED_BLUE_HOME: home }, [], 30000);
+        return { ...o, ms: Date.now() - t, locked: fs.existsSync(path.join(home, 'run.lock')) };
+      };
+      const M = freshHome('dl-model', ['fx'], { runDeadlineMs: 1500 });
+      const dm = pastDeadline(['red', 'fx', '--provider', 'slow', '--no-intel', '--json'], M);
+      const L = ledgerOf(M);
+      check('F4: a provider call past runDeadlineMs stops the run with exit 4 at that call, charged, lock released', dm.code === 4 && !/provider unreachable/.test(dm.out) && /deadline/i.test(dm.out) && /deadline/i.test(dm.err) && dm.ms < 7000 && !dm.locked && L.some((e) => e.kind === 'reserve') && L.some((e) => e.kind === 'charge'), `exit ${dm.code} in ${dm.ms} ms, lock left ${dm.locked}, ${dm.err.slice(0, 200)}`);
+      const I = freshHome('dl-intel', ['vulnfx'], { runDeadlineMs: 1500, intel: { osv: `${base}/osvslow`, kev: `${base}/kev.json`, epss: `${base}/epss`, hn: `${base}/hn`, timeoutMs: 20000 } });
+      const di = pastDeadline(['red', 'vulnfx', '--no-model'], I);
+      check('F4: an OSV read past runDeadlineMs stops the run with exit 4, lock released', di.code === 4 && /deadline/i.test(di.err) && di.ms < 7000 && !di.locked, `exit ${di.code} in ${di.ms} ms, lock left ${di.locked}, ${di.err.slice(0, 200)}`);
+      const P = ownHome('dl-probe', [{ name: 'slowsite', kind: 'site', url: base, hosts: [`127.0.0.1:${port}`], hostProof: { kind: 'well-known', at: 'x' }, api: ['/api/slow'] }], { runDeadlineMs: 1500, probeTimeoutMs: 20000 });
+      const dp = pastDeadline(['red', 'slowsite'], P);
+      check('F4: a probe past runDeadlineMs stops the run with exit 4, lock released', dp.code === 4 && /deadline/i.test(dp.err) && dp.ms < 7000 && !dp.locked, `exit ${dp.code} in ${dp.ms} ms, lock left ${dp.locked}, ${dp.err.slice(0, 200)}`);
+      const V = freshHome('dl-default', ['fx']);
+      const dflt = json(run(['red', 'fx', '--dry-run', '--json'], { RED_BLUE_HOME: V }).out);
+      writeConfig({ runDeadlineMs: 'soon' }, V);
+      reset();
+      const bad = run(['red', 'fx', '--no-intel'], { RED_BLUE_HOME: V });
+      check('F4: runDeadlineMs defaults to one hour, and a value that is not a positive number is refused before any call', (dflt.limits || {}).runDeadlineMs === 3600000 && bad.code === 3 && /runDeadlineMs/.test(bad.err) && calls().length === 0, `default ${JSON.stringify(dflt.limits)}, bad: exit ${bad.code} ${bad.err.slice(0, 200)}`);
+    }
+
+    // F6: one reclaimer of a dead lock proceeds, never two. P11 and P12 ride along.
+    {
+      const { takeLock, releaseLock } = exported;
+      const LH = path.join(tmp, 'home-f6');
+      fs.mkdirSync(LH, { recursive: true });
+      const lockPath = path.join(LH, 'run.lock');
+      const mark = `${lockPath}.reclaim`;
+      const deadPid = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }).pid;
+      const otherPid = server.pid;
+      const writeLock = (pid) => fs.writeFileSync(lockPath, JSON.stringify({ pid, start: new Date().toISOString() }));
+      const lockPid = () => json(read(lockPath)).pid;
+      const attempt = (fn) => { if (!isFn(takeLock)) return { error: 'takeLock is not exported' }; try { return { file: fn() }; } catch (e) { return { error: e.message }; } };
+      const prevHome = process.env.RED_BLUE_HOME;
+      process.env.RED_BLUE_HOME = LH;
+      let interleaved = false;
+      try {
+        // This run judges the lock dead, the other reclaimer takes it first, then this run acts.
+        writeLock(deadPid);
+        const a = attempt(() => takeLock(() => writeLock(otherPid)));
+        interleaved = /another run/.test(a.error || '') && lockPid() === otherPid;
+        // A fresh reclaim marker: another run is reclaiming, so refuse and leave the lock.
+        writeLock(deadPid);
+        fs.writeFileSync(mark, String(otherPid));
+        const b = attempt(() => takeLock());
+        const markerHeld = /reclaim/.test(b.error || '') && lockPid() === deadPid;
+        // A marker left by a crashed reclaimer is stale after a minute: cleared, and the next run proceeds.
+        const old = new Date(Date.now() - 120000);
+        if (!fs.existsSync(mark)) fs.writeFileSync(mark, String(otherPid));
+        fs.utimesSync(mark, old, old);
+        const c1 = attempt(() => takeLock());
+        const c2 = attempt(() => takeLock());
+        const staleCleared = !!c1.error && !!c2.file && lockPid() === process.pid && !fs.existsSync(mark);
+        if (c2.file && isFn(releaseLock)) releaseLock(c2.file);
+        check('F6: a fresh reclaim marker refuses the run and keeps the lock, a stale one is cleared for the next run', markerHeld && staleCleared && !fs.existsSync(lockPath), `${b.error} | ${c1.error} | ${c2.error}`);
+        writeLock(otherPid);
+        if (isFn(releaseLock)) releaseLock(lockPath);
+        check('P12: releasing leaves a lock that another pid holds', isFn(releaseLock) && lockPid() === otherPid);
+        fs.writeFileSync(lockPath, '{"pid": 12');
+        const e = attempt(() => takeLock());
+        check('P11: a fresh half-written lock counts as held, so the run is refused', /another run/.test(e.error || '') && read(lockPath) === '{"pid": 12', e.error);
+        fs.rmSync(lockPath, { force: true });
+      } finally {
+        if (prevHome === undefined) delete process.env.RED_BLUE_HOME; else process.env.RED_BLUE_HOME = prevHome;
+      }
+      // Six real processes race to reclaim one dead lock.
+      const RH = freshHome('f6race', ['fx']);
+      fs.writeFileSync(path.join(RH, 'run.lock'), JSON.stringify({ pid: deadPid, start: new Date().toISOString() }));
+      reset();
+      const codes = [];
+      const racers = Array.from({ length: 6 }, () => spawn(process.execPath, [SCRIPT, 'red', 'fx', '--provider', 'slow', '--no-intel'], { env: { ...process.env, RED_BLUE_HOME: RH, FAKE_KEY: KEY }, stdio: 'ignore', windowsHide: true }));
+      for (const c of racers) c.on('exit', (code) => codes.push(code));
+      await waitFor(() => codes.length >= 5 && calls().length >= 1, 20000);
+      await sleep(500);
+      const refusedN = codes.filter((c) => c === 3).length;
+      const callsN = calls().length;
+      for (const c of racers) c.kill();
+      await waitFor(() => codes.length === 6, 10000);
+      check('F6: two reclaimers of one dead lock: exactly one proceeds (interleaved in process, and 6 processes raced)', interleaved && refusedN === 5 && callsN === 1, `interleaved ${interleaved}, raced: ${refusedN} refused, ${callsN} calls`);
+    }
+
+    // F12: guards no earlier check turned red under a plant.
+    {
+      const NP = ownHome('noproof', [{ name: 'noproof', path: fx, proof: null }]);
+      r = run(['red', 'noproof', '--no-model', '--no-intel'], { RED_BLUE_HOME: NP });
+      check('P41: a repo target with no proof of ownership is refused with exit 3', r.code === 3 && /no proof of ownership/.test(r.err), `${r.code} ${r.err}`);
+
+      const ghBody = JSON.stringify({ queries: [{ package: { name: j('gh', 'p_', 'Rt5'.repeat(12)), ecosystem: 'npm' }, version: '1.0.0' }] });
+      reset();
+      let p27 = 'intelFetch is not exported';
+      if (isFn(exported.intelFetch)) {
+        try { await exported.intelFetch({ dryRun: false, config: { intel: { timeoutMs: 2000 } } }, `${base}/v1/querybatch`, { body: ghBody }); p27 = 'sent'; } catch (e) { p27 = e.message; }
+      }
+      check('P27: an intel request body holding a credential is refused and never sent', /refused: an intel request holds/.test(p27) && !lines(reqLog).some((l) => /querybatch/.test(l)), p27.slice(0, 200));
+
+      const SH = path.join(tmp, 'home-p35');
+      let stored = '';
+      if (isFn(exported.saveFinding)) {
+        const prev = process.env.RED_BLUE_HOME;
+        process.env.RED_BLUE_HOME = SH;
+        try {
+          exported.saveFinding({ id: 'cccccccccccc', target: 'fx', status: 'open', class: 'x', severity: 'high', path: 'a.ts', line: 1, claim: `mail ops@example.org key ${entropyKey}`, source: 'live', reproduction: { kind: 'http', path: '/' } });
+        } finally { if (prev === undefined) delete process.env.RED_BLUE_HOME; else process.env.RED_BLUE_HOME = prev; }
+        stored = read(path.join(SH, 'findings', 'cccccccccccc.json'));
+      }
+      check('P35: a stored finding is scanned: its email and random key are redacted on disk', stored.includes('cccccccccccc') && !stored.includes('ops@example.org') && !stored.includes(entropyKey), stored ? 'stored text still holds a planted value' : 'saveFinding is not exported');
+
+      const gateMod = require(path.join(path.dirname(SCRIPT), 'security-gate.js'));
+      let p36 = null;
+      let p36ctl = null;
+      if (isFn(exported.gateScan)) {
+        const walked = [{ rel: 'app/api/users/route.ts', size: USERS.length }];
+        p36ctl = exported.gateScan(fx, walked);
+        const real = gateMod.runControl;
+        gateMod.runControl = () => ({ ok: false });
+        try { p36 = exported.gateScan(fx, walked); } finally { gateMod.runControl = real; }
+      }
+      check('P36: the static layer refuses to report when the gate control does not fire', !!p36 && /gate control failed/.test(p36.error || '') && !p36.findings && !!p36ctl && (p36ctl.findings || []).length > 0, JSON.stringify([p36, p36ctl && (p36ctl.findings || []).length]).slice(0, 200));
+
+      const p19 = path.join(tmp, 'p19fx');
+      write(p19, '.env.local', 'NOTE=P19_ENV_MARKER\n');
+      write(p19, 'node_modules/x/index.js', 'module.exports = "P19_NM_MARKER";\n');
+      write(p19, 'app/api/q/route.ts', USERS);
+      const PH = ownHome('p19', [{ name: 'p19fx', path: p19 }]);
+      fs.mkdirSync(path.join(PH, 'findings'), { recursive: true });
+      const p19res = [['ddddddddddd1', '.env.local', 'P19_ENV_MARKER'], ['ddddddddddd2', 'node_modules/x/index.js', 'P19_NM_MARKER']].map(([id, p, ev]) => {
+        fs.writeFileSync(path.join(PH, 'findings', `${id}.json`), JSON.stringify({ id, target: 'p19fx', status: 'open', openedAt: 'x', class: 'x', severity: 'high', path: p, line: 1, claim: 'x', source: 'model:x', reproduction: { kind: 'evidence', path: p, line: 1, evidence: ev } }));
+        reset();
+        const o = run(['blue', id, '--json'], { RED_BLUE_HOME: PH });
+        return { code: o.code, verdict: json(o.out).verdict, reason: json(o.out).reason || '', calls: calls().length };
+      });
+      check('P19: blue refuses to read a cited never-send file or a denied folder, with 0 calls', p19res.every((x) => x.code === 0 && x.verdict === 'reject' && /never-send/.test(x.reason) && x.calls === 0), JSON.stringify(p19res));
+
+      const ri = exported.readInside;
+      check('P14: readInside returns nothing for a path whose real location leaves the root', juncMade && isFn(ri) && ri(junc, 'app/api/z/route.ts') !== null && ri(junc, 'app/j/api/route.ts') === null && ri(junc, '../outside-dir/api/route.ts') === null, `junction made: ${juncMade}`);
+      const wt = isFn(exported.walkTarget) && isFn(exported.emptyPopulation) ? exported.walkTarget(junc, exported.emptyPopulation()).map((f) => f.rel) : [];
+      check('P15: the walk lists no hard link and nothing through a junction', juncMade && hardMade && wt.includes('app/api/z/route.ts') && !wt.includes('app/api/h/route.ts') && !wt.some((p) => p.startsWith('app/j/')), JSON.stringify(wt));
+    }
 
     // lockfiles in process
     const { lockPackages, scanOutbound, parseJsonAnswer, probe } = exported;

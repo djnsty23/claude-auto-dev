@@ -129,6 +129,31 @@ class Refused extends Error { constructor(msg) { super(msg); this.code = EXIT.re
 /** The outbound scan found a secret: nothing was sent. */
 class OutboundBlocked extends Refused {}
 class BudgetStop extends Error { constructor(msg) { super(msg); this.code = EXIT.budget; } }
+/** The run passed runDeadlineMs: it stops like a budget stop, exit 4, and releases the lock. */
+class DeadlineStop extends BudgetStop {}
+
+// The run deadline. Every network wait takes netSignal(), so the deadline aborts it.
+let deadline = null;
+
+function armDeadline(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) throw new Refused(`refused: runDeadlineMs must be a number of milliseconds above 0, not ${JSON.stringify(ms)}`);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  timer.unref();
+  deadline = { ms, at: Date.now() + ms, ctl, timer };
+}
+
+function disarmDeadline() {
+  if (deadline) clearTimeout(deadline.timer);
+  deadline = null;
+}
+
+/** Throws DeadlineStop once the run is past its deadline. */
+function checkDeadline() {
+  if (deadline && (deadline.ctl.signal.aborted || Date.now() >= deadline.at)) throw new DeadlineStop(`deadline: the run passed runDeadlineMs (${deadline.ms} ms), so it stops`);
+}
+
+const netSignal = (ms) => (deadline ? AbortSignal.any([AbortSignal.timeout(ms), deadline.ctl.signal]) : AbortSignal.timeout(ms));
 
 // ------------------------------------------------------------------ config
 
@@ -140,6 +165,8 @@ const DEFAULT_CONFIG = {
   maxOutputTokens: 4000,
   probeIntervalMs: 1000,
   probeTimeoutMs: 10000,
+  // The whole run stops past this, exit 4, lock released: a hung feed or provider cannot hold the lock.
+  runDeadlineMs: 3600000,
   providers: {
     glm: { kind: 'anthropic', baseUrl: 'https://api.z.ai/api/anthropic', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
     'glm-openai': { kind: 'openai', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
@@ -272,29 +299,60 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
-/** One run per home. A live holder is refused, a dead one is reclaimed with a ledger note. */
-function takeLock() {
+const lockText = () => JSON.stringify({ pid: process.pid, start: new Date().toISOString() });
+
+/**
+ * One run per home. A live holder is refused. A dead one is reclaimed by one
+ * run only: the reclaimer first creates run.lock.reclaim with wx, re-reads the
+ * lock under it and goes on only if it is still the dead holder it judged,
+ * then removes it and creates run.lock with wx. A run that finds the marker
+ * refuses. A marker older than a minute is a crashed reclaimer's and is
+ * removed, and that run still refuses. `beforeReclaim` is a test seam.
+ */
+function takeLock(beforeReclaim) {
   const file = lockFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, start: new Date().toISOString() }), { flag: 'wx' });
-      return file;
-    } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    const held = readJson(file, null);
-    let alive;
-    if (held && Number.isInteger(held.pid)) alive = pidAlive(held.pid);
-    else {
-      // Half written or unreadable: live while it is fresh.
-      let age = Infinity;
-      try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { /* gone */ }
-      alive = age < 60000;
-    }
-    if (alive) throw new Refused(`refused: another run holds ${file} (pid ${held && held.pid}). One run per home at a time`);
+  try {
+    fs.writeFileSync(file, lockText(), { flag: 'wx' });
+    return file;
+  } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const raw = (() => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } })();
+  const held = readJson(file, null);
+  let alive;
+  if (held && Number.isInteger(held.pid)) alive = pidAlive(held.pid);
+  else {
+    // Half written or unreadable: live while it is fresh.
+    let age = Infinity;
+    try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { /* gone */ }
+    alive = age < 60000;
+  }
+  if (alive) throw new Refused(`refused: another run holds ${file} (pid ${held && held.pid}). One run per home at a time`);
+  if (beforeReclaim) beforeReclaim();
+  const mark = `${file}.reclaim`;
+  try {
+    fs.writeFileSync(mark, String(process.pid), { flag: 'wx' });
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    let age = 0;
+    try { age = Date.now() - fs.statSync(mark).mtimeMs; } catch { /* gone */ }
+    if (age > 60000) fs.rmSync(mark, { force: true });
+    throw new Refused(`refused: another run is reclaiming ${file}. One run per home at a time`);
+  }
+  try {
+    const now = (() => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } })();
+    if (now !== raw) throw new Refused(`refused: another run holds ${file}, taken while this run judged it dead. One run per home at a time`);
     fs.rmSync(file, { force: true });
     appendLedger({ kind: 'lock-reclaimed', pid: held ? held.pid : null, start: held ? held.start : null });
+    try {
+      fs.writeFileSync(file, lockText(), { flag: 'wx' });
+    } catch (e) {
+      if (e.code === 'EEXIST') throw new Refused(`refused: another run took ${file} first`);
+      throw e;
+    }
+    return file;
+  } finally {
+    fs.rmSync(mark, { force: true });
   }
-  throw new Refused(`refused: another run took ${file} first`);
 }
 
 function releaseLock(file) {
@@ -310,10 +368,32 @@ function releaseLock(file) {
 const BLOCK_RULES = [
   ['jwt', /\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{16,}/g],
   // No leading word boundary, so STRIPE_SECRET and aws_secret_access_key match.
-  ['assigned-secret', /(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)[\w-]*\s*[:=]\s*['"`][^'"`\s]{16,}['"`]/gi],
+  // A quote may close the key, so "password": "..." in JSON or a JS object matches.
+  ['assigned-secret', /(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)[\w-]*['"`]?\s*[:=]\s*['"`][^'"`\s]{16,}['"`]/gi],
   ['bearer', /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/g],
   ['pgp-private-key', /-----BEGIN PGP PRIVATE KEY BLOCK-----/g],
+  ['sql-password', /\bpassword\s+'[^']{6,}'/gi],
+  // A name and password before the @ of any URL, except to this machine (local dev databases use a known default).
+  ['url-password', /[a-z][\w+.-]*:\/\/[^/\s:@'"`]+:[^@\s/'"`]+@(?!(?:localhost|127\.0\.0\.1)(?:[:/'"`\s]|$))/gi],
+  ['netrc', /\blogin\s+\S+\s+password\s+[^\s'"`]{6,}/gi],
 ];
+// An unquoted secret on a line of its own: a .env line, YAML, or either inside a
+// comment or a template string. Read on the raw text only, line by line.
+const UNQUOTED_SECRET = /^[ \t]*(?:(?:\/\/+|#+|\*+|--)[ \t]*)?(?:export[ \t]+)?[\w.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)[\w.-]*[ \t]*[:=][ \t]*([^\s'"`;,(){}[\]<>$]{8,})[ \t]*$/gim;
+
+/** A value that is code or config, not a secret: a placeholder, a number, a plain URL, a member chain, a name. */
+function unquotedIsCode(v) {
+  if (PLACEHOLDER.test(v)) return true;
+  if (/^\d+(?:\.\d+)?$/.test(v)) return true;
+  if (/^https?:\/\//i.test(v) && !v.includes('@')) return true;
+  if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return true;
+  return /^[A-Za-z_$][\w$]*$/.test(v) && !/\d/.test(v);
+}
+
+function rawHits(text) {
+  const n = [...text.matchAll(UNQUOTED_SECRET)].filter((m) => !unquotedIsCode(m[1])).length;
+  return n ? [['unquoted-secret', n]] : [];
+}
 const REDACT_RULES = [
   ['email', /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g],
   ['ipv4', /\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g],
@@ -413,6 +493,7 @@ function scanOutbound(text) {
   const found = new Map();
   const add = (hits) => { for (const [rule, n] of hits) found.set(rule, Math.max(found.get(rule) || 0, n)); };
   add(blockHits(text));
+  add(rawHits(text));
   add(blockHits(flatten(text)));
   for (const m of text.matchAll(BASE64_RUN)) {
     const decoded = decodeRun(m[0]);
@@ -470,8 +551,8 @@ async function callHttp(p, req, key) {
     : { 'content-type': 'application/json', authorization: `Bearer ${key}` };
   let res;
   try {
-    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(p.timeoutMs || 600000) });
-  } catch (e) { throw new Error(`provider unreachable: ${e.name}`); }
+    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual', signal: netSignal(p.timeoutMs || 600000) });
+  } catch (e) { checkDeadline(); throw new Error(`provider unreachable: ${e.name}`); }
   if (res.status >= 300 && res.status < 400) throw new Error(`provider answered a redirect (HTTP ${res.status}), which is not followed`);
   if (!res.ok) throw new Error(`provider answered HTTP ${res.status}`);
   let j;
@@ -645,10 +726,11 @@ async function probe(run, target, req) {
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   run.lastProbeAt = Date.now();
   try {
-    const res = await fetch(url, { method, redirect: 'manual', signal: AbortSignal.timeout(run.config.probeTimeoutMs) });
+    const res = await fetch(url, { method, redirect: 'manual', signal: netSignal(run.config.probeTimeoutMs) });
     const body = method === 'GET' ? (await res.text()).slice(0, 2000) : '';
     return { status: res.status, bytes: body.length, url: url.href };
   } catch (e) {
+    checkDeadline();
     return { status: 0, error: e.name, url: url.href };
   }
 }
@@ -682,25 +764,68 @@ function readInside(root, rel) {
   } catch { return null; }
 }
 
-/** A .gitignore glob as a regex over a slash path: *, **, ?, [set]. */
-function ignoreRe(g) {
-  let re = '';
+const GLOB_MAX = 1000;
+
+/**
+ * A .gitignore glob as a matcher over a slash path: *, **, ?, [set]. No regex
+ * is built from the pattern. The match runs every position of the pattern at
+ * once, so its time is the path length times the pattern length, whatever the
+ * pattern. Case is ignored, as git does on Windows and macOS. A pattern over
+ * GLOB_MAX characters matches everything, so it over-excludes.
+ */
+function globMatcher(raw) {
+  const g = raw.toLowerCase();
+  if (g.length > GLOB_MAX) return () => true;
+  const toks = [];
   for (let i = 0; i < g.length;) {
-    if (g.startsWith('**/', i)) { re += '(?:.*/)?'; i += 3; continue; }
-    if (g.startsWith('/**', i) && i + 3 === g.length) { re += '/.*'; i += 3; continue; }
-    if (g.startsWith('**', i)) { re += '.*'; i += 2; continue; }
+    if (g.startsWith('**/', i)) { toks.push({ t: 'dstar', skip: true }, { t: 'lit', c: '/' }); i += 3; continue; }
+    if (g.startsWith('**', i)) { toks.push({ t: 'dstar' }); i += 2; continue; }
     const ch = g[i];
-    if (ch === '*') re += '[^/]*';
-    else if (ch === '?') re += '[^/]';
+    if (ch === '*') toks.push({ t: 'star' });
+    else if (ch === '?') toks.push({ t: 'any' });
     else if (ch === '[' && g.indexOf(']', i + 2) > i) {
       const end = g.indexOf(']', i + 2);
-      re += `[${g.slice(i + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`;
+      let body = g.slice(i + 1, end);
+      const neg = /^[!^]/.test(body);
+      if (neg) body = body.slice(1);
+      const ranges = [];
+      for (let k = 0; k < body.length; k += 1) {
+        if (body[k + 1] === '-' && k + 2 < body.length) { ranges.push([body[k], body[k + 2]]); k += 2; } else ranges.push([body[k], body[k]]);
+      }
+      toks.push({ t: 'set', neg, ranges });
       i = end + 1;
       continue;
-    } else if (ch === '\\' && i + 1 < g.length) { re += g[i + 1].replace(/[.+?^${}()|[\]\\*]/g, '\\$&'); i += 2; continue; } else re += ch.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+    } else if (ch === '\\' && i + 1 < g.length) { toks.push({ t: 'lit', c: g[i + 1] }); i += 2; continue; } else toks.push({ t: 'lit', c: ch });
     i += 1;
   }
-  return new RegExp(`^${re}$`);
+  const n = toks.length;
+  const close = (on) => {
+    for (let i = 0; i < n; i += 1) {
+      if (!on[i]) continue;
+      const k = toks[i].t;
+      if (k === 'star' || k === 'dstar') on[i + 1] = 1;
+      if (toks[i].skip) on[i + 2] = 1;
+    }
+    return on;
+  };
+  return (pathRaw) => {
+    const p = pathRaw.toLowerCase();
+    const start = new Uint8Array(n + 2);
+    start[0] = 1;
+    let on = close(start);
+    for (const c of p) {
+      const next = new Uint8Array(n + 2);
+      for (let i = 0; i < n; i += 1) {
+        if (!on[i]) continue;
+        const tk = toks[i];
+        if (tk.t === 'lit') { if (c === tk.c) next[i + 1] = 1; } else if (tk.t === 'any') { if (c !== '/') next[i + 1] = 1; } else if (tk.t === 'set') {
+          if (c !== '/' && tk.ranges.some(([a, b]) => c >= a && c <= b) !== tk.neg) next[i + 1] = 1;
+        } else if (tk.t === 'star') { if (c !== '/') next[i] = 1; } else next[i] = 1;
+      }
+      on = close(next);
+    }
+    return on[n] === 1;
+  };
 }
 
 /**
@@ -717,7 +842,7 @@ function parseIgnore(text, base) {
     const anchored = p.includes('/');
     p = p.replace(/^\/+/, '');
     if (!p) continue;
-    try { rules.push({ base, dirOnly, anchored, re: ignoreRe(p) }); } catch { /* a pattern that does not compile excludes nothing */ }
+    rules.push({ base, dirOnly, anchored, match: globMatcher(p) });
   }
   return rules;
 }
@@ -730,7 +855,7 @@ function isIgnored(rules, rel, isDir) {
       if (!rel.startsWith(`${r.base}/`)) continue;
       sub = rel.slice(r.base.length + 1);
     }
-    if (r.anchored ? r.re.test(sub) : r.re.test(sub.slice(sub.lastIndexOf('/') + 1))) return true;
+    if (r.anchored ? r.match(sub) : r.match(sub.slice(sub.lastIndexOf('/') + 1))) return true;
   }
   return false;
 }
@@ -752,7 +877,10 @@ function walkTarget(root, pop) {
     let here = rules;
     if (names.includes('.gitignore')) {
       const text = readInside(root, relDir ? `${relDir}/.gitignore` : '.gitignore');
-      if (text !== null) here = rules.concat(parseIgnore(text, relDir));
+      // An ignore file that cannot be read safely (a link, a hard link, unreadable) may name
+      // anything, so the folder it governs is not walked.
+      if (text === null) { exclude('ignore', relDir || '.'); return; }
+      here = rules.concat(parseIgnore(text, relDir));
     }
     for (const name of names) {
       const rel = relDir ? `${relDir}/${name}` : name;
@@ -816,20 +944,16 @@ function gateMap(root, walked) {
   return files;
 }
 
-/** The gate's waivers: inline `security-ok:` and .security-gate.json entries that give a reason. */
-function gateAllow(root) {
-  let j = null;
-  try { j = JSON.parse(readInside(root, '.security-gate.json')); } catch { /* none */ }
-  return ((j && j.allow) || []).filter((a) => a && typeof a.rule === 'string' && typeof a.path === 'string' && typeof a.reason === 'string' && a.reason.trim().length >= 3);
-}
-
-/** Runs the gate's static rules in process. Refuses to trust them unless the control proves they fire. */
+/**
+ * Runs the gate's static rules in process. Refuses to trust them unless the
+ * control proves they fire. A target's own waivers (.security-gate.json and
+ * inline security-ok) are not applied: the target cannot silence its findings.
+ */
 function gateScan(root, walked) {
   const control = gate.runControl();
   if (!control || !control.ok) return { error: 'gate control failed: the static rules are not proven to fire' };
-  const files = gateMap(root, walked);
-  const { findings } = gate.scanFiles(files);
-  return { findings: gate.applyWaivers(findings, files, gateAllow(root)).kept };
+  const { findings } = gate.scanFiles(gateMap(root, walked));
+  return { findings };
 }
 
 function staticFindings(target, walked) {
@@ -858,7 +982,10 @@ async function intelFetch(run, url, opts = {}) {
     if (s.blocked.length) throw new Refused(`refused: an intel request holds ${s.blocked.map((b) => b.rule).join(', ')}, so nothing was sent`);
   }
   const t = run.config.intel.timeoutMs;
-  const res = await fetch(u, { method: opts.body ? 'POST' : 'GET', headers: opts.body ? { 'content-type': 'application/json' } : {}, body: opts.body, redirect: 'manual', signal: AbortSignal.timeout(t) });
+  let res;
+  try {
+    res = await fetch(u, { method: opts.body ? 'POST' : 'GET', headers: opts.body ? { 'content-type': 'application/json' } : {}, body: opts.body, redirect: 'manual', signal: netSignal(t) });
+  } catch (e) { checkDeadline(); throw e; }
   if (res.status >= 300 && res.status < 400) throw new Error(`intel ${u.host} answered a redirect (HTTP ${res.status}), which is not followed`);
   if (!res.ok) throw new Error(`intel ${u.host} answered HTTP ${res.status}`);
   return res.json();
@@ -894,9 +1021,19 @@ function lockPackages(dir) {
   return [...seen.values()];
 }
 
-async function osvHits(run, pkgs) {
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** A package OSV may see: a semver version, and nothing the outbound scan would block or redact. A git URL, a token or a random name stays home. */
+function osvSafe(p) {
+  if (!SEMVER.test(String(p.version))) return false;
+  const s = scanOutbound(`${p.name} ${p.version}`);
+  return !s.blocked.length && !s.redacted.length;
+}
+
+async function osvHits(run, all) {
   const base = run.config.intel.osv;
   const hits = [];
+  const pkgs = all.filter(osvSafe);
   for (let i = 0; i < pkgs.length; i += 1000) {
     const batch = pkgs.slice(i, i + 1000);
     const body = JSON.stringify({ queries: batch.map((p) => ({ package: { name: p.name, ecosystem: 'npm' }, version: p.version })) });
@@ -971,6 +1108,8 @@ async function intelFindings(run, target) {
   const pkgs = lockPackages(target.path);
   if (!pkgs.length) return { findings: [], note: 'no package-lock.json packages to check' };
   const hits = await osvHits(run, pkgs);
+  const held = pkgs.filter((p) => !osvSafe(p)).length;
+  const heldNote = held ? `, ${held} package(s) not sent to OSV (not a plain name and semver version)` : '';
   if (hits === null) return { findings: [], note: `dry run: ${pkgs.length} packages not sent to OSV` };
   const kev = await kevSet(run);
   const vulns = [];
@@ -1001,7 +1140,7 @@ async function intelFindings(run, target) {
       source: 'intel:osv', reproduction: { kind: 'osv', package: h.pkg.name, version: h.pkg.version, vuln: v.id },
     });
   }
-  return { findings: out, note: `${pkgs.length} packages checked, ${hits.length} advisory match(es), ${out.length} high or worse` };
+  return { findings: out, note: `${pkgs.length} packages checked, ${hits.length} advisory match(es), ${out.length} high or worse${heldNote}` };
 }
 
 /**
@@ -1096,7 +1235,7 @@ function saveFinding(f) {
 }
 
 function summaryOf(run, extra) {
-  return { run: run.id, dryRun: run.dryRun, ...extra, spentUsd: round(run.spentUsd), tokens: run.tokens, sends: run.sends, population: populationOut(run.population), limits: { budgetUsd: run.budgetUsd, weeklyCeilingUsd: run.weeklyCeilingUsd } };
+  return { run: run.id, dryRun: run.dryRun, ...extra, spentUsd: round(run.spentUsd), tokens: run.tokens, sends: run.sends, population: populationOut(run.population), limits: { budgetUsd: run.budgetUsd, weeklyCeilingUsd: run.weeklyCeilingUsd, runDeadlineMs: run.config.runDeadlineMs } };
 }
 
 async function red(targetName, opts) {
@@ -1427,7 +1566,7 @@ async function scan(opts) {
         }
       }
     } catch (e) {
-      if (e instanceof BudgetStop) { stopped = e; row.notes = 'budget cap reached'; break; }
+      if (e instanceof BudgetStop) { stopped = e; row.notes = e instanceof DeadlineStop ? 'run deadline reached' : 'budget cap reached'; break; }
       if (e instanceof Refused) { row.refused = true; row.notes = e.message.slice(0, 80); continue; }
       throw e;
     }
@@ -1469,7 +1608,10 @@ async function main(argv) {
   if (verb === 'blue' && !arg) { process.stderr.write('blue needs a finding id\n'); return EXIT.usage; }
   let lock = null;
   try {
-    if (LOCKED_VERBS.has(verb)) lock = takeLock();
+    if (LOCKED_VERBS.has(verb)) {
+      lock = takeLock();
+      armDeadline(loadConfig().runDeadlineMs);
+    }
     if (verb === 'targets') {
       const t = loadTargets();
       print(o, t, t.targets.length ? table(t.targets.map((x) => ({ name: x.name, kind: x.kind, proof: [x.proof && x.proof.kind, x.url && (x.hostProof ? x.hostProof.kind : 'host PENDING')].filter(Boolean).join('+'), api: (x.api || []).length, include: (x.include || []).join(',') || 'default' })), ['name', 'kind', 'proof', 'api', 'include']) : 'no targets: add one with `add <name> --repo <path>`');
@@ -1520,6 +1662,7 @@ async function main(argv) {
     process.stderr.write(`red-blue-sweep: ${e.message}\n`);
     return EXIT.usage;
   } finally {
+    disarmDeadline();
     if (lock) releaseLock(lock);
   }
 }
@@ -1528,4 +1671,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { scanOutbound, parseJsonAnswer, probe, main, EXIT, lockPackages };
+module.exports = { scanOutbound, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
