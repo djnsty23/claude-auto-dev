@@ -81,6 +81,8 @@ try {
     r = run(base, [...without('alpha'), task('alpha-3', '0 2 * * *')]);
     check('an unmanaged live task with no folder is skipped', r.out.actions[0].taskId === 'alpha-4', r.out);
     fs.rmdirSync(path.join(tasks, 'alpha-2'));
+    r = run({ routines: [row('gamma', '7 */2 * * *', { enabled: false, pausedReason: 'board unreadable', altIds: ['gamma-2'] })] }, [task('gamma', '7 */2 * * *'), task('gamma-2', '7 */2 * * *')]);
+    check('a manifest pause stops every registration for the manifest reason', r.out.actions.map((a) => `${a.op}:${a.taskId}:${a.reason}`).join() === 'pause:gamma:board unreadable,pause:gamma-2:board unreadable', r.out.actions);
     r = run(base, synced, ['--include-manual']);
     check('manual rows count only on request, and a missing prompt file is the owner\'s', r.status === 1 && r.out.owner[0].routine === 'oneshot' && r.out.actions.length === 0, r.out);
     r = run({ routines: [row('alpha', 'manual')] }, synced, ['--include-manual']);
