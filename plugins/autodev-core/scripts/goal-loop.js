@@ -169,6 +169,17 @@ function missionQueue() { return require(path.join(__dirname, 'mission-queue.js'
 
 // ---------- conditions ----------
 
+/**
+ * The exit code that means a command could not tell, or null when none does.
+ * `expect.unknown_exit` names it. Otherwise it is 2 for a command with an expected
+ * line: that one is a probe, and it gave no verdict. A plain command keeps 2 as a
+ * failure, since tsc and others exit 2 on real errors.
+ */
+function unknownExit(want, wantExit) {
+    if (want.unknown_exit !== undefined) return want.unknown_exit;
+    return want.line && wantExit !== 2 ? 2 : null;
+}
+
 /** Evaluate one condition. Returns { result: met|unmet|unknown, evidence }. Never throws. */
 function evaluate(c) {
     try {
@@ -192,6 +203,7 @@ function evaluate(c) {
             const r = runArgv(c.argv, { cwd: c.cwd, timeoutS: c.timeout_s });
             if (r.error) return { result: 'unknown', evidence: `could not run: ${r.error.code || r.error.message}` };
             if (r.status === null) return { result: 'unknown', evidence: `killed by ${r.signal || 'signal'}` };
+            if (r.status === unknownExit(want, wantExit)) return { result: 'unknown', evidence: `exit ${r.status}: the command could not tell` };
             const lineOk = want.line ? String(r.stdout || '').split(/\r?\n/).some((l) => l.trim() === want.line) : true;
             const met = r.status === wantExit && lineOk;
             // Output is never stored: a command's stdout can carry a secret.
@@ -254,6 +266,10 @@ function validateCondition(c) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) throw new Usage('a condition is a JSON object');
     if (!KINDS.includes(c.kind)) throw new Usage(`kind must be one of ${KINDS.join(', ')}`);
     if (c.kind === 'command' && !(Array.isArray(c.argv) && c.argv.length && c.argv.every((a) => typeof a === 'string'))) throw new Usage('a command condition needs argv: ["bin", "arg", ...]');
+    if (c.kind === 'command' && c.expect && c.expect.unknown_exit !== undefined && c.expect.unknown_exit !== null) {
+        const u = c.expect.unknown_exit;
+        if (!Number.isInteger(u) || u === (Number.isInteger(c.expect.exit) ? c.expect.exit : 0)) throw new Usage('expect.unknown_exit must be null or a whole number other than expect.exit');
+    }
     if (c.kind === 'file' && typeof c.path !== 'string') throw new Usage('a file condition needs path');
     if (c.kind === 'pr' && !parsePr(c.pr)) throw new Usage('a pr condition needs pr: "owner/repo#N"');
     if (c.kind === 'prd' && typeof c.path !== 'string') throw new Usage('a prd condition needs path');
@@ -442,6 +458,7 @@ const HELP = `goal-loop.js: named goals with completion conditions, checked unti
 
 Condition examples (JSON):
   {"kind":"command","argv":["node","x.js","--check"],"expect":{"exit":0,"line":"OK"},"cwd":"~/code/app"}
+    a command with an expected line that exits 2 could not tell: "expect":{"unknown_exit":N} names another code, null turns it off
   {"kind":"file","path":"~/out/PICK.md","min_bytes":200,"line":"Decision:"}
   {"kind":"pr","pr":"owner/repo#12","state":"MERGED"}
   {"kind":"prd","path":"~/code/app/prd.json"}
