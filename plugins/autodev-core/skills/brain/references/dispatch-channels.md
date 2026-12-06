@@ -79,6 +79,12 @@ work, what an unattended session cannot do, and what a queued brief carries.
   The worker runs the `unslop` skill locally, writes component stories, fixes
   them through `auto`, and returns the compare verdict and before/after counts.
 
+**Tag every run with its phase** (`scripts/phase-tag.js`): build, verify or
+review. Pass `--phase <p>` to `unattended-worker.js enqueue` or
+`headless-worker.js start`, and start an Agent spawn's description with
+`[phase:<p>]`. `work-cost.js --by phase` books a run without a tag, or with any
+other value, under `untagged`, never under build.
+
 ## What an unattended worker cannot do
 
 - It is unattended. No one answers a panel, and it runs on its brief alone.

@@ -52,6 +52,7 @@ function run(args, input, fleet, envExtra) {
     delete env.CLAUDE_CONFIG_DIR;
     delete env.AUTODEV_HEADLESS;
     delete env.AUTODEV_WORKER_CODE;
+    delete env.AUTODEV_PHASE;
     Object.assign(env, envExtra || {});
     const r = sb.runBudgeted(process.execPath, [HOOK, ...args], {
         input: input === undefined ? '' : input, encoding: 'utf8', env, timeout: BUDGET_MS, windowsHide: true,
@@ -79,7 +80,7 @@ try {
     }
 
     // ---- 2. SessionStart writes a full record ------------------------------
-    const FIELDS = ['sessionId', 'configDir', 'cwd', 'pid', 'headless', 'workerCode', 'transcriptPath', 'startedAt', 'refreshedAt', 'endedAt', 'endReason'];
+    const FIELDS = ['sessionId', 'configDir', 'cwd', 'pid', 'headless', 'workerCode', 'phase', 'transcriptPath', 'startedAt', 'refreshedAt', 'endedAt', 'endReason'];
     {
         const fleet = freshFleet();
         const before = Date.now();
@@ -248,6 +249,30 @@ try {
         check('  fleet-heartbeat.js prune leaves sessions/ and its records in place', fs.existsSync(dir) && (listing(fleet) || []).includes(RECENT + '.json'));
         check('  and fleet-heartbeat.js readAll never reads a session record', all.every((h) => h.cliSessionId !== RECENT && h.cliSessionId !== UUID), JSON.stringify(all.map((h) => h.cliSessionId)));
         check('  while it did prune the 9-day-old heartbeat (the control is live)', !fs.existsSync(heartbeat));
+    }
+
+    // ---- 12b. the phase tag (phase-tag.js), read by work-cost.js --by phase ----
+    {
+        const fleet = freshFleet();
+        const tagged = runEvent(fleet, startPayload(fleet), { AUTODEV_PHASE: 'verify' });
+        check('phase: AUTODEV_PHASE=verify start is silent', silent(tagged), detail(tagged));
+        const rec = recordOf(fleet, UUID);
+        check('  and records phase verify', rec && rec.phase === 'verify', JSON.stringify(rec && rec.phase));
+        const resumed = runEvent(fleet, startPayload(fleet), { AUTODEV_PHASE: 'review' });
+        check('  a later leg under AUTODEV_PHASE=review keeps verify: a resume never relabels spend already made', silent(resumed) && (recordOf(fleet, UUID) || {}).phase === 'verify',
+            JSON.stringify((recordOf(fleet, UUID) || {}).phase));
+        const ended = runEvent(fleet, startPayload(fleet, { hook_event_name: 'SessionEnd', reason: 'other' }));
+        check('  and so does SessionEnd', silent(ended) && (recordOf(fleet, UUID) || {}).phase === 'verify');
+
+        const none = runEvent(fleet, startPayload(fleet, { session_id: UUID2 }));
+        check('phase: no AUTODEV_PHASE records untagged, not build',
+            silent(none) && (recordOf(fleet, UUID2) || {}).phase === 'untagged', JSON.stringify((recordOf(fleet, UUID2) || {}).phase));
+        for (const bad of ['Build', 'building', ' review', 'ship']) {
+            const f2 = freshFleet();
+            const r = runEvent(f2, startPayload(f2), { AUTODEV_PHASE: bad });
+            check(`phase: AUTODEV_PHASE=${JSON.stringify(bad)} records untagged, never build`,
+                silent(r) && (recordOf(f2, UUID) || {}).phase === 'untagged', JSON.stringify((recordOf(f2, UUID) || {}).phase));
+        }
     }
 
     // ---- 13. no .tmp left behind by any case ----------------------------------

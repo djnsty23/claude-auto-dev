@@ -148,7 +148,7 @@ function judgeBatch({ lens, pairs, dir, refs, o, judgeIndex }) {
         '--max-turns', String(ceilings.maxTurns), '--max-budget-usd', String(ceilings.maxUsd),
         '--json-schema', JSON.stringify(VERDICT_SCHEMA), '--model', o.model];
     const plan = hw.spawnPlan(argv);
-    const { env } = hw.buildEnv(process.env, { code: 'judge-panel', configDir: o.configDir || null, kind: 'judge' });
+    const { env } = hw.buildEnv(process.env, { code: 'judge-panel', configDir: o.configDir || null, kind: 'judge', phase: 'review' });
     try { paidKeys.assertSubscriptionEnv(env, { allow: paidKeys.allowedByEnv(process.env) }); } catch (e) { return { ok: false, error: `paid-key-refused: ${e.message}`, costUsd: 0 }; }
     const c = capacity.admit({ cls: 'judge', path: dir, note: `judge-panel ${judgeIndex}` });
     if (!c.admitted) return { ok: false, error: `capacity-deferred: ${c.why}`, costUsd: 0 };

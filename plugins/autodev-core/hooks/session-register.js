@@ -60,6 +60,10 @@ const path = require('path');
 
 let claudePaths;
 try { claudePaths = require('../scripts/claude-paths.js'); } catch { process.exit(0); }
+// The phase this session was dispatched for (phase-tag.js). A missing module
+// records no phase rather than costing the session its registry record.
+let phaseTag = null;
+try { phaseTag = require('../scripts/phase-tag.js'); } catch { phaseTag = null; }
 
 const FLEET_DIR = process.env.AUTODEV_FLEET_DIR || path.join(claudePaths.configDir(), 'fleet');
 const DIR = path.join(FLEET_DIR, 'sessions');
@@ -113,6 +117,15 @@ function prune(now) {
     }
 }
 
+// A session has one phase, and work-cost.js books all of its spend under it.
+// The first valid phase recorded stays, so a resume under another
+// AUTODEV_PHASE cannot relabel the spend already made.
+function phaseOf(existing) {
+    if (!phaseTag) return null;
+    const kept = phaseTag.valid(existing && existing.phase);
+    return kept || phaseTag.fromEnv(process.env);
+}
+
 function main() {
     try {
         if (process.argv.includes('--help')) return;
@@ -137,6 +150,9 @@ function main() {
             pid: process.ppid,
             headless: process.env.AUTODEV_HEADLESS === '1',
             workerCode: process.env.AUTODEV_WORKER_CODE || null,
+            // The phase an earlier leg recorded, else AUTODEV_PHASE when it names
+            // a phase, else untagged. Never a default of build.
+            phase: phaseOf(existing),
             transcriptPath: typeof payload.transcript_path === 'string' ? payload.transcript_path : null,
             startedAt: (existing && existing.startedAt) || null,
             refreshedAt: now,
