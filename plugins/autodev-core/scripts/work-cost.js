@@ -225,13 +225,25 @@ function firstPrompt(text) {
  * The phase source of one transcript file: null for a session's own file
  * (its phase is the session's), or the phase of a subagent transcript, from
  * the meta.json the CLI writes beside it and the spawn's prompt (phaseTag.ofSpawn).
- * phasePop counts what was read.
+ * phasePop counts what was read. A meta.json that is absent (ENOENT) and one
+ * that exists but cannot be read or parsed are counted apart, as
+ * readSessionPhases does for the registry: the first is an older or untagged
+ * spawn, the second a defect worth seeing. Both leave the spawn's phase to
+ * its prompt, so neither changes which row its spend lands in.
  */
 function filePhase(f, text, phasePop) {
     if (!SUBAGENT_FILE.test(f)) return null;
     phasePop.subagentFiles++;
     let meta = null;
-    try { meta = JSON.parse(fs.readFileSync(f.replace(/\.jsonl$/, '.meta.json'), 'utf8')); } catch { phasePop.subagentNoMeta++; }
+    let raw = null;
+    try { raw = fs.readFileSync(f.replace(/\.jsonl$/, '.meta.json'), 'utf8'); } catch (e) {
+        if (e && e.code === 'ENOENT') phasePop.subagentNoMeta++;
+        else phasePop.subagentMetaUnreadable++;
+    }
+    if (raw !== null) {
+        try { meta = JSON.parse(raw); } catch { meta = null; }
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) { meta = null; phasePop.subagentMetaUnreadable++; }
+    }
     const p = phaseTag.ofSpawn(meta, firstPrompt(text));
     if (p !== phaseTag.UNTAGGED) phasePop.subagentTagged++;
     return p;
@@ -244,7 +256,7 @@ function scan(projects, sinceMs) {
     const pop = { transcriptsRead: 0, transcriptsSkipped: 0, unreadable: 0, usageRows: 0, repeatedRows: 0, fallbackPriced: 0,
         advisorCalls: 0, advisorFallbackPriced: 0 };
     // Kept apart from pop, which measure() prints whole: the plain report's JSON keeps its keys.
-    const phasePop = { subagentFiles: 0, subagentNoMeta: 0, subagentTagged: 0 };
+    const phasePop = { subagentFiles: 0, subagentNoMeta: 0, subagentMetaUnreadable: 0, subagentTagged: 0 };
     const sessionOf = (id) => {
         if (!sessions.has(id)) sessions.set(id, newSession(id));
         return sessions.get(id);
@@ -678,7 +690,8 @@ function measurePhases(opts) {
             responses: pop.responses, sessions: sessions.length, sessionCost,
             registry: { state: reg.state, read: reg.read, unreadable: reg.unreadable },
             sessionsWithRecord: withRecord, sessionsTagged: tagged,
-            subagentFiles: phasePop.subagentFiles, subagentNoMeta: phasePop.subagentNoMeta, subagentTagged: phasePop.subagentTagged,
+            subagentFiles: phasePop.subagentFiles, subagentNoMeta: phasePop.subagentNoMeta,
+            subagentMetaUnreadable: phasePop.subagentMetaUnreadable, subagentTagged: phasePop.subagentTagged,
         },
     };
 }
@@ -701,7 +714,8 @@ function printPhases(r) {
             + `${p.responses} responses priced`,
         `sessions: ${p.sessions} with usage, ${p.sessionsWithRecord} with a registry record `
             + `(registry ${p.registry.state}, ${p.registry.read} read, ${p.registry.unreadable} unreadable), ${p.sessionsTagged} tagged`,
-        `subagent transcripts: ${p.subagentFiles} read, ${p.subagentTagged} tagged, ${p.subagentNoMeta} with no meta.json`,
+        `subagent transcripts: ${p.subagentFiles} read, ${p.subagentTagged} tagged, ${p.subagentNoMeta} with no meta.json, `
+            + `${p.subagentMetaUnreadable} with an unreadable meta.json`,
     ];
     console.log(lines.join('\n'));
 }

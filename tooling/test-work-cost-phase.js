@@ -68,6 +68,7 @@ const OUT = {
     subDescReview: 83000, subAgentType: 97000, subInvalidTag: 101000, subNoMeta: 113000, subGeneral: 127000,
     subDescVerify: 131000, sidechainInline: 139000,
     subPromptVerify: 149000, subPromptMid: 151000, wfUntagged: 157000, wfPromptBuild: 163000, advisorOnReview: 173000,
+    subCorruptMeta: 179000, subNullMeta: 181000, subDirMeta: 191000,
 };
 
 function writeJsonl(file, rows) {
@@ -105,6 +106,15 @@ function fixture(registry) {
     sub('agent-a2', OUT.subAgentType, { agentType: 'autodev-core:code-reviewer', description: 'review the branch' });
     sub('agent-a3', OUT.subInvalidTag, { agentType: 'autodev-core:code-reviewer', description: '[phase:Build] tag with the wrong case' });
     sub('agent-a4', OUT.subNoMeta, null);
+    // A meta.json that exists but does not parse, and one that parses to no object: counted as
+    // unreadable, apart from the absent one above, and their spend still lands in untagged.
+    sub('agent-a9', OUT.subCorruptMeta, null);
+    fs.writeFileSync(path.join(proj, S.build, 'subagents', 'agent-a9.meta.json'), '{"agentType": "code-rev', 'utf8');
+    sub('agent-a10', OUT.subNullMeta, null);
+    fs.writeFileSync(path.join(proj, S.build, 'subagents', 'agent-a10.meta.json'), 'null', 'utf8');
+    // A meta.json that cannot be read at all (a directory: EISDIR, not ENOENT).
+    sub('agent-a11', OUT.subDirMeta, null);
+    fs.mkdirSync(path.join(proj, S.build, 'subagents', 'agent-a11.meta.json'));
     sub('agent-a5', OUT.subGeneral, { agentType: 'general-purpose', description: 'write the parser' });
     sub('agent-a6', OUT.subDescVerify, { agentType: 'Explore', description: '[phase:verify] run the suites' });
     // The tag at the very start of the spawn's prompt counts. One later in it does not.
@@ -153,7 +163,7 @@ const E = {
     review: cost(OUT.reviewMain) + cost(OUT.subDescReview) + cost(OUT.advisorOnReview) + cost(OUT.subAgentType),
     untagged: cost(OUT.noneMain) + cost(OUT.bogusMain) + cost(OUT.nullMain) + cost(OUT.noRecordMain)
         + cost(OUT.subInvalidTag) + cost(OUT.subNoMeta) + cost(OUT.subGeneral) + cost(OUT.sidechainInline)
-        + cost(OUT.subPromptMid) + cost(OUT.wfUntagged),
+        + cost(OUT.subPromptMid) + cost(OUT.wfUntagged) + cost(OUT.subCorruptMeta) + cost(OUT.subNullMeta) + cost(OUT.subDirMeta),
 };
 const E_TOTAL = E.build + E.verify + E.review + E.untagged;
 
@@ -184,19 +194,19 @@ try {
     check('1. the total equals the sessions\' own cost (no response dropped or doubled)',
         j && near(j.total.cost, j.population.sessionCost), j && `${j.total.cost} vs ${j.population.sessionCost}`);
     const respSum = ['build', 'verify', 'review', 'untagged'].reduce((n, k) => n + ((ph[k] && ph[k].responses) || 0), 0);
-    check('1. responses: rows sum to the total, which is every priced response (18)',
-        j && respSum === j.total.responses && j.total.responses === j.population.responses && j.total.responses === 18,
+    check('1. responses: rows sum to the total, which is every priced response (21)',
+        j && respSum === j.total.responses && j.total.responses === j.population.responses && j.total.responses === 21,
         j && JSON.stringify([respSum, j.total.responses, j.population.responses]));
     check('1. build holds ONLY the build session\'s own rows (no untagged or invalid run landed there)',
         ph.build && near(ph.build.cost, cost(OUT.buildMain) + cost(OUT.wfPromptBuild)) && ph.build.responses === 2, ph.build && JSON.stringify(ph.build));
-    check('1. untagged holds the 10 untagged, invalid, unrecorded, meta-less and workflow runs', ph.untagged && ph.untagged.responses === 10,
+    check('1. untagged holds the 13 untagged, invalid, unrecorded, meta-less, unreadable-meta and workflow runs', ph.untagged && ph.untagged.responses === 13,
         ph.untagged && ph.untagged.responses);
     const pop = (j && j.population) || {};
     check('1. population: 7 sessions with usage, 6 with a registry record, 3 tagged',
         pop.sessions === 7 && pop.sessionsWithRecord === 6 && pop.sessionsTagged === 3, JSON.stringify(pop));
     check('1. population: registry read 6, 1 unreadable', pop.registry && pop.registry.read === 6 && pop.registry.unreadable === 1, JSON.stringify(pop.registry));
-    check('1. population: 10 subagent transcripts (workflow agents included), 5 tagged, 1 without meta.json',
-        pop.subagentFiles === 10 && pop.subagentTagged === 5 && pop.subagentNoMeta === 1, JSON.stringify(pop));
+    check('1. population: 13 subagent transcripts (workflow agents included), 5 tagged, 1 without meta.json, 3 with an unreadable one',
+        pop.subagentFiles === 13 && pop.subagentTagged === 5 && pop.subagentNoMeta === 1 && pop.subagentMetaUnreadable === 3, JSON.stringify(pop));
     check('1. --by phase never asks gh', !fs.existsSync(GH_LOG));
 
     // ---- 2. the human table -------------------------------------------------
@@ -214,6 +224,8 @@ try {
         printed.total !== null && printed.build + printed.verify + printed.review + printed.untagged === printed.total, JSON.stringify(printed));
     check('2. the printed total is within a cent per row of the true total',
         printed.total !== null && Math.abs(printed.total / 100 - E_TOTAL) <= 0.02, `${printed.total} vs ${E_TOTAL}`);
+    check('2. the subagent line prints absent and unreadable meta.json apart',
+        /subagent transcripts: 13 read, 5 tagged, 1 with no meta\.json, 3 with an unreadable meta\.json/.test(out), out.split('\n').slice(-2).join(' | '));
     check('2. rows print in order build, verify, review, untagged, total',
         /build[\s\S]*verify[\s\S]*review[\s\S]*untagged[\s\S]*total/.test(out.split('\n').slice(1, 6).join('\n')), out.slice(0, 600));
 
@@ -224,8 +236,8 @@ try {
     check('3. with no registry record, build holds only the workflow agent tagged build at spawn',
         b.r.status === 0 && bp.build && near(bp.build.cost, cost(OUT.wfPromptBuild)) && bp.build.responses === 1, b.j && JSON.stringify(bp.build));
     check('3. and the rows still sum to the total', b.j && near(bp.build.cost + bp.verify.cost + bp.review.cost + bp.untagged.cost, b.j.total.cost));
-    check('3. and untagged holds every response but the 5 subagent ones tagged at spawn (13)',
-        bp.untagged && bp.untagged.responses === 13, bp.untagged && bp.untagged.responses);
+    check('3. and untagged holds every response but the 5 subagent ones tagged at spawn (16)',
+        bp.untagged && bp.untagged.responses === 16, bp.untagged && bp.untagged.responses);
     check('3. and the registry reads as read with 0 records', b.j && b.j.population.registry.read === 0, b.j && JSON.stringify(b.j.population.registry));
 
     // ---- 4. arguments ---------------------------------------------------------
