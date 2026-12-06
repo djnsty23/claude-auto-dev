@@ -267,6 +267,31 @@ try {
         const none = runEvent(fleet, startPayload(fleet, { session_id: UUID2 }));
         check('phase: no AUTODEV_PHASE records untagged, not build',
             silent(none) && (recordOf(fleet, UUID2) || {}).phase === 'untagged', JSON.stringify((recordOf(fleet, UUID2) || {}).phase));
+        // An existing untagged record, resumed under a valid tag, stays untagged:
+        // its spend so far was untagged, and relabelling it would book it to build.
+        const untaggedResume = runEvent(fleet, startPayload(fleet, { session_id: UUID2 }), { AUTODEV_PHASE: 'build' });
+        check('phase: an existing untagged record resumed under AUTODEV_PHASE=build stays untagged',
+            silent(untaggedResume) && (recordOf(fleet, UUID2) || {}).phase === 'untagged', JSON.stringify((recordOf(fleet, UUID2) || {}).phase));
+        const untaggedEnd = runEvent(fleet, startPayload(fleet, { session_id: UUID2, hook_event_name: 'SessionEnd', reason: 'other' }), { AUTODEV_PHASE: 'build' });
+        check('  and so does its SessionEnd under AUTODEV_PHASE=build',
+            silent(untaggedEnd) && (recordOf(fleet, UUID2) || {}).phase === 'untagged', JSON.stringify((recordOf(fleet, UUID2) || {}).phase));
+
+        // A record written before the phase field existed has no `phase` key at all.
+        {
+            const f3 = freshFleet();
+            fs.mkdirSync(sessionsDir(f3), { recursive: true });
+            const legacy = {
+                sessionId: UUID, configDir: 'default', cwd: path.join(f3, 'proj'), pid: 1, headless: false, workerCode: null,
+                transcriptPath: null, startedAt: new Date().toISOString(), refreshedAt: new Date().toISOString(), endedAt: null, endReason: null,
+            };
+            fs.writeFileSync(path.join(sessionsDir(f3), UUID + '.json'), JSON.stringify(legacy) + '\n', 'utf8');
+            check('  control: the planted legacy record has no phase key', !Object.prototype.hasOwnProperty.call(recordOf(f3, UUID) || {}, 'phase'));
+            const legacyResume = runEvent(f3, startPayload(f3), { AUTODEV_PHASE: 'build' });
+            check('phase: a pre-existing record with no phase field resumed under AUTODEV_PHASE=build is untagged',
+                silent(legacyResume) && (recordOf(f3, UUID) || {}).phase === 'untagged', JSON.stringify((recordOf(f3, UUID) || {}).phase));
+            check('  and keeps its original startedAt (it was read as existing)', (recordOf(f3, UUID) || {}).startedAt === legacy.startedAt);
+        }
+
         for (const bad of ['Build', 'building', ' review', 'ship']) {
             const f2 = freshFleet();
             const r = runEvent(f2, startPayload(f2), { AUTODEV_PHASE: bad });
