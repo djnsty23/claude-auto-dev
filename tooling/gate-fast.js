@@ -490,7 +490,7 @@ async function main() {
                 coverage = coverageDiff.grade({ root, base: p.base, changed: [], census: null, suitesRan: list.length });
             }
             coverage.refused = src.refused;
-            touched = { base: p.base, files: p.touched.length, suites: p.suites, selected: p.selected, ran: out, coverage, pins: suitePins.grade(root, p.touched) };
+            touched = { base: p.base, files: p.touched.length, suites: p.suites, selected: p.selected, ran: out, coverage, pins: suitePins.grade(root, p.touched, p.base) };
         }
     }
 
