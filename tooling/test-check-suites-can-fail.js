@@ -195,9 +195,9 @@ const sweepDirsFor = (pid) => fs.readdirSync(os.tmpdir())
 // directory, never the operator's home cache: fixture pairs are not real ones.
 const PAIR_CACHE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'suites-red-evidence-cache-'));
 let evidenceRun = 0;
-function runSweep(dir, exit2IsVerdict, extraEnv = {}) {
+function runSweep(dir, exit2IsVerdict, extraEnv = {}, args = []) {
     const evidenceDir = path.join(PAIR_CACHE_DIR, 'evidence-' + (++evidenceRun));
-    const r = sb.runBudgeted(process.execPath, [path.join(dir, 'tooling', path.basename(SWEEP))], {
+    const r = sb.runBudgeted(process.execPath, [path.join(dir, 'tooling', path.basename(SWEEP)), ...args], {
         cwd: dir, encoding: 'utf8', timeout: BUDGET_MS, windowsHide: true, input: '',
         env: Object.assign({}, process.env, { AUTODEV_SUITE_CACHE_DIR: PAIR_CACHE_DIR, AUTODEV_SWEEP_EVIDENCE_DIR: evidenceDir }, extraEnv),
     });
@@ -335,6 +335,39 @@ try {
             && suiteEvidence.stdout.includes('x'.repeat(20000)) && suiteEvidence.stderr.includes('R-ERR-3.'));
         check('red: validator owns a separate evidence record',
             validatorEvidence && validatorEvidence.status === 1 && validatorEvidence.stderr.includes('V-RED-ERR-1.'));
+    }
+
+    // ---- SHARD: the parts are disjoint and their union is the whole sweep -----
+    const sharded = makeRepo('shard', {
+        'VERSION': '1.0.0\n', 'tooling/validate.js': GREEN_VALIDATE,
+        'plugins/demo/subject.js': SUBJECT,
+        'tooling/test-a.js': GREEN_SUITE, 'tooling/test-b.js': GREEN_SUITE,
+        'tooling/test-c.js': RED_SUITE, 'tooling/test-all.js': plantedRunner(0, 0),
+    });
+    dirs.push(sharded);
+    const part = (...args) => runSweep(sharded, true, {}, args);
+    const rowsOf = (x) => [...x.all.matchAll(/^  [✓✗~] (\S+)/gm)].map((m) => m[1]).sort().join(' ');
+    // Each part's rows, exit code and printed population, written by hand.
+    for (const [spec, rows, code, says] of [
+        [null, 'test-a.js test-all.js test-b.js test-c.js validate.js', 1, ''],
+        ['1/3', 'test-all.js validate.js', 0, 'PART 1 of 3: 1 of 4 suite(s) plus validate.js.'],
+        ['2/3', 'test-a.js test-c.js', 1, 'PART 2 of 3: 2 of 4 suite(s).'],
+        ['3/3', 'test-b.js', 0, 'PART 3 of 3: 1 of 4 suite(s).'],
+        ['1/1', 'test-a.js test-all.js test-b.js test-c.js validate.js', 1, ''],
+        ['5/5', '', 2, 'holds no suite'],
+    ]) {
+        const s = spec ? part('--shard', spec) : part();
+        if (!s) continue;
+        const name = 'shard: ' + (spec || 'no flag');
+        check(name + ' runs exactly its rows', rowsOf(s) === rows, rowsOf(s) + ' | ' + s.all.slice(-600));
+        check(name + ' exits ' + code, s.code === code, 'exit ' + s.code);
+        check(name + ' states its population', says ? s.all.includes(says) : !s.all.includes('PART '), s.all.slice(-400));
+    }
+    for (const bad of [['--shard'], ['--shard', '0/3'], ['--shard', '4/3'], ['--shard', '1/0'], ['--shard', 'x'],
+        ['--shard=1/3'], ['--shard', '1/3', '--shard', '2/3']]) {
+        const s = part(...bad);
+        if (s) check('shard: refused with exit 2 and no row: ' + bad.join(' '),
+            s.code === 2 && rowsOf(s) === '' && s.all.includes('Nothing was checked'), 'exit ' + s.code + ' ' + s.all.slice(-300));
     }
 
     // ---- RUNNER: the output ceiling of the runner canary --------------------
