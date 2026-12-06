@@ -370,6 +370,17 @@ try {
     check('headlessArgs passes the kept tool families as --keep-tools', headlessArgs({ slug: 's', report: 'R', repo: 'P' }, { pointer: 'PT', log: 'L', keepTools: ['Artifact', 'Workflow'] }, {}).join(' ').includes('--keep-tools Artifact,Workflow'));
     check('headlessArgs passes no --keep-tools when the brief names no family', !headlessArgs({ slug: 's', report: 'R', repo: 'P' }, { pointer: 'PT', log: 'L', keepTools: [] }, {}).includes('--keep-tools'));
     check('headlessArgs leaves out options the record does not set', !headlessArgs({ slug: 's', report: 'R', repo: 'P' }, { pointer: 'PT', log: 'L' }, {}).includes('--model'));
+    // The phase tag (phase-tag.js) travels from enqueue to headless-worker start --phase.
+    check('headlessArgs passes a queued phase as --phase', headlessArgs({ slug: 's', report: 'R', repo: 'P', launch: { phase: 'review' } }, { pointer: 'PT', log: 'L' }, {}).join(' ').includes('--phase review'));
+    check('headlessArgs passes no --phase for a record without one or with an unknown one',
+        !headlessArgs({ slug: 's', report: 'R', repo: 'P' }, { pointer: 'PT', log: 'L' }, {}).includes('--phase')
+        && !headlessArgs({ slug: 's', report: 'R', repo: 'P', launch: { phase: 'Build' } }, { pointer: 'PT', log: 'L' }, {}).includes('--phase'));
+    const qPhase = cli(['enqueue', '--slug', 'guide-phase', '--phase', 'verify', ...base]);
+    const rPhase = val(qPhase) && val(qPhase).record;
+    check('enqueue --phase verify stores it with the launch options', qPhase.status === 0 && rPhase && rPhase.launch.phase === 'verify', qPhase.stdout.slice(0, 200));
+    check('enqueue without --phase stores phase null', r1 && r1.launch.phase === null, JSON.stringify(r1 && r1.launch));
+    const qBadPhase = cli(['enqueue', '--slug', 'guide-badphase', '--phase', 'Build', ...base]);
+    check('enqueue refuses --phase Build as bad-phase', qBadPhase.status === 1 && /bad-phase/.test(qBadPhase.stdout), qBadPhase.stdout.slice(0, 200));
     check('parseHeadless reads a timeout', parseHeadless({ error: { code: 'ETIMEDOUT' } }).code === 'headless-timeout');
     check('parseHeadless reads unparseable output', parseHeadless({ status: 1, stdout: 'boom' }).code === 'headless-unparseable');
     check('parseHeadless reads a refusal', parseHeadless({ status: 1, stdout: '{"ok":false,"error":{"code":"code-active","message":"m"}}' }).code === 'code-active');

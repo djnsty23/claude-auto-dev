@@ -45,7 +45,7 @@
  *        [--report <file>] [--config-dir <dir>] [--model <id>] [--effort <level>]
  *        [--permission-mode <mode>] [--cwd <dir>] [--claude-bin <path>] [--ledger <file>] [--dry-run] [--dev]
  *        [--plugin-dir <dir>] [--keep-tools <Artifact,Workflow|all>] [--profile <builder>]
- *        [--attempt-id <id>] [--budget-ledger <file>] [--secret <NAME,...>]
+ *        [--attempt-id <id>] [--budget-ledger <file>] [--secret <NAME,...>] [--phase build|verify|review]
  *   node headless-worker.js supervise --code <CODE> --log <file> --prompt-file <md> ...   (internal)
  *   node headless-worker.js status [--code <CODE>] [--ledger <file>] [--json]
  *   node headless-worker.js settle --code <CODE> [--started-at <iso>] [--lost] [--unreported] [--ledger <file>] [--json]
@@ -67,6 +67,7 @@ const profiles = require('./worker-profiles.js');
 const authority = require('./worker-authority.js');
 const paidKeys = require('./paid-key-guard.js');
 const limitHolds = require('./usage-limit-hold.js');
+const phaseTag = require('./phase-tag.js');
 const { spawn, spawnSync } = require('node:child_process');
 
 const USAGE = [
@@ -74,7 +75,9 @@ const USAGE = [
     '            [--report <file>] [--config-dir <dir>] [--model <id>] [--effort <level>]',
     '            [--permission-mode <mode>] [--cwd <dir>] [--claude-bin <path>] [--ledger <file>] [--dry-run] [--dev]',
     '            [--plugin-dir <dir>] [--keep-tools <Artifact,Workflow|all>] [--profile <builder>]',
-    '            [--attempt-id <id>] [--budget-ledger <file>] [--secret <NAME,...>]',
+    '            [--attempt-id <id>] [--budget-ledger <file>] [--secret <NAME,...>] [--phase build|verify|review]',
+    '       --phase (phase-tag.js) sets AUTODEV_PHASE in the worker env and `phase` in its record. Any other value is',
+    '       refused. Without it the record says untagged, which work-cost.js --by phase reports as its own row.',
     '       node headless-worker.js supervise ... (internal: the detached child that owns claude)',
     '       node headless-worker.js status [--code <CODE>] [--ledger <file>] [--json]',
     '       node headless-worker.js settle --code <CODE> [--started-at <iso>] [--lost] [--unreported] [--ledger <file>] [--json]',
@@ -386,7 +389,7 @@ function parseArgs(argv) {
     const out = { _: [] };
     const flags = ['help', 'dry-run', 'json', 'lost', 'unreported', 'dev'];
     const known = ['_', ...flags, 'code', 'started-at', 'prompt-file', 'log', 'report', 'config-dir', 'model', 'effort',
-        'permission-mode', 'cwd', 'claude-bin', 'ledger', 'plugin-dir', 'keep-tools', 'profile', 'attempt-id', 'budget-ledger', 'secret', 'outbox', 'hold-override'];
+        'permission-mode', 'cwd', 'claude-bin', 'ledger', 'plugin-dir', 'keep-tools', 'profile', 'attempt-id', 'budget-ledger', 'secret', 'outbox', 'hold-override', 'phase'];
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--help' || a === '-h' || a === 'help') { out.help = true; continue; }
@@ -720,10 +723,16 @@ function spawnPlan(argv) {
  * CLAUDE_CONFIG_DIR is removed too: a caller running under a second account
  * must name the config dir it wants the worker on.
  */
-function buildEnv(base, { code, configDir, kind = 'builder', secrets = [] }) {
+function buildEnv(base, { code, configDir, kind = 'builder', secrets = [], phase = null }) {
     const scrub = SCRUBBED_ENV.concat(configDir ? [] : ['CLAUDE_CONFIG_DIR']);
     const set = { AUTODEV_HEADLESS: '1', AUTODEV_WORKER_CODE: code };
-    const c = authority.childEnv(base, { kind, secrets, configDir, set });
+    // Set only for a valid --phase. The caller's own AUTODEV_PHASE would pass the
+    // AUTODEV_ allowlist prefix, so it is removed first: a worker carries the
+    // phase it was started with, never its launcher's.
+    if (phaseTag.valid(phase)) set[phaseTag.ENV] = phase;
+    const own = Object.assign({}, base);
+    delete own[phaseTag.ENV];
+    const c = authority.childEnv(own, { kind, secrets, configDir, set });
     const setNames = Object.keys(set).concat(configDir ? ['CLAUDE_CONFIG_DIR'] : []);
     return { env: c.env, set: setNames.sort(), deleted: c.deleted, scrubList: scrub.sort(), names: c.names, dropped: c.dropped, declared: c.declared };
 }
@@ -759,7 +768,14 @@ function startOptions(opts) {
         claudeBin: resolveClaudeBin(opts['claude-bin'] || 'claude'),
         ledger: path.resolve(opts.ledger || defaultLedger()),
         dev: opts.dev === true,
+        phase: opts.phase === undefined ? null : requirePhase(opts.phase),
     };
+}
+
+/** --phase is one of phase-tag.js PHASES. Anything else is a usage error, never a silent build. */
+function requirePhase(v) {
+    if (!phaseTag.valid(v)) fault('usage', `--phase must be one of ${phaseTag.PHASES.join('|')}, not ${JSON.stringify(v)}`);
+    return v;
 }
 
 /**
@@ -780,6 +796,7 @@ function supervisorFlags(o) {
     if (o.profile !== 'builder') flags.push('--profile', o.profile);
     if (o.attemptId) flags.push('--attempt-id', o.attemptId);
     if (o.secrets.length) flags.push('--secret', o.secrets.join(','));
+    if (o.phase) flags.push('--phase', o.phase);
     flags.push('--budget-ledger', o.budgetLedger);
     return flags;
 }
@@ -811,7 +828,7 @@ function start(opts) {
     if (o.pluginDir && !isDir(o.pluginDir)) fault('plugin-dir-missing', `--plugin-dir resolved to ${o.pluginDir}, which is not a directory`);
     const prompt = readPrompt(o.promptFile, o);
     const argv = buildArgv({ claudeBin: o.claudeBin, prompt, model: o.model, effort: o.effort, permissionMode: o.permissionMode, pluginDir: o.pluginDir, keepTools: o.keepTools, profile: o.profile, cwd: o.cwd, report: workerPaths(o).report, secrets: o.secrets });
-    const plan = buildEnv(process.env, { code: o.code, configDir: o.configDir, kind: o.profile, secrets: o.secrets });
+    const plan = buildEnv(process.env, { code: o.code, configDir: o.configDir, kind: o.profile, secrets: o.secrets, phase: o.phase });
     // A paid key in the env the worker would receive bills per token, not the subscription. Refused here, dry run included, before anything is reserved or spawned.
     paidKeys.assertSubscriptionEnv(plan.env, { allow: paidKeys.allowedByEnv(process.env) });
     if (opts['dry-run']) {
@@ -820,7 +837,7 @@ function start(opts) {
             envSet: plan.set, envDeleted: plan.deleted, envScrubList: plan.scrubList, envNames: plan.names, envDropped: plan.dropped, secrets: plan.declared,
             authority: runAuthority({ prompt, keepTools: o.keepTools, profile: o.profile, cwd: o.cwd, report: workerPaths(o).report, secrets: o.secrets }),
             configDir: o.configDir, effort: o.effort, pluginDir: o.pluginDir, droppedTools: droppedTools(prompt, o.keepTools),
-            profile: o.profile, tools: toolProfile(prompt, o.keepTools, o.profile).allowed,
+            profile: o.profile, tools: toolProfile(prompt, o.keepTools, o.profile).allowed, phase: phaseTag.normalise(o.phase),
             budget: { ceilings: budget.ceilingsFor('worker'), billing: budget.billingOf(plan.env), ledger: o.budgetLedger, attemptId: o.attemptId },
             script: placement.script, version: placement.version, installed: placement.installed, dev: o.dev, integrity: integritySummary(integrity),
             log: o.log, report: o.report, scratchDir: scratchDirFor(o), outbox: o.outbox, workerReport: workerPaths(o).report, ledger: o.ledger, cwd: o.cwd, spawned: false,
@@ -838,7 +855,7 @@ function start(opts) {
         configDir: o.configDir ? path.basename(o.configDir) : null,
         version: placement.version, script: placement.script, dev: !placement.installed, integrity: integritySummary(integrity),
         model: o.model, effort: o.effort, permissionMode: o.permissionMode, cwd: o.cwd, pluginDir: o.pluginDir, droppedTools: droppedTools(prompt, o.keepTools),
-        profile: o.profile, tools: toolProfile(prompt, o.keepTools, o.profile).allowed, secrets: o.secrets, state: 'starting',
+        profile: o.profile, tools: toolProfile(prompt, o.keepTools, o.profile).allowed, secrets: o.secrets, phase: phaseTag.normalise(o.phase), state: 'starting',
     };
     // BUDGET. The attempt is reserved in the shared execution budget inside the
     // ledger lock, after the code-active check and before anything moves or
@@ -922,7 +939,7 @@ function supervise(opts) {
     const o = startOptions(opts);
     const prompt = readPrompt(o.promptFile, o);
     const argv = buildArgv({ claudeBin: o.claudeBin, prompt, model: o.model, effort: o.effort, permissionMode: o.permissionMode, pluginDir: o.pluginDir, keepTools: o.keepTools, profile: o.profile, cwd: o.cwd, report: workerPaths(o).report, secrets: o.secrets });
-    const built = buildEnv(process.env, { code: o.code, configDir: o.configDir, kind: o.profile, secrets: o.secrets });
+    const built = buildEnv(process.env, { code: o.code, configDir: o.configDir, kind: o.profile, secrets: o.secrets, phase: o.phase });
     // `start` already refused a paid key. A supervisor launched by hand cannot throw (its stdio is ignored), so it strips instead.
     const env = paidKeys.allowedByEnv(process.env) ? built.env : paidKeys.stripPaidKeys(built.env);
     const plan = spawnPlan(argv);

@@ -140,7 +140,7 @@
  *   node unattended-worker.js status [--task-id <id>] [--ledger <file>]
  *   node unattended-worker.js enqueue --repo <dir> --slug <topic> --brief-file <md> --return <address>
  *        [--after <task id>[,<task id>]] [--pin <path>[,<path>]] [--base origin/main] [--task-id <id>] [--title <text>]
- *        [--model <id>] [--effort <level>] [--permission-mode <mode>] [--config-dir <dir>] [--ledger <file>]
+ *        [--model <id>] [--effort <level>] [--permission-mode <mode>] [--config-dir <dir>] [--phase build|verify|review] [--ledger <file>]
  *   node unattended-worker.js ready [--max-concurrent 2] [--max-per-hour 2] [--ledger <file>]
  *   node unattended-worker.js launch --task-id <id> [--model <id>] [--effort <level>] [--dry-run] [--start-override <reason>] [--headless-worker <file>] [--claude-bin <path>] [--dev] [--ledger <file>]
  *   node unattended-worker.js requeue --task-id <id> --reason <text> [--unreported] [--ledger <file>]
@@ -156,6 +156,7 @@ const claudePaths = require('./claude-paths.js');
 const acceptance = require('./acceptance-receipt.js');
 const authority = require('./worker-authority.js');
 const paidKeys = require('./paid-key-guard.js');
+const phaseTag = require('./phase-tag.js');
 const { scriptPlacement, readLedger: readHeadlessLedger, namedTools, defaultOutbox, workerPaths } = require('./headless-worker.js');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
@@ -182,7 +183,9 @@ const USAGE = [
     '       AND its result was read (--report-read).',
     '       node unattended-worker.js enqueue --repo <dir> --slug <topic> --brief-file <md> --return <address> [--after <id>[,<id>]] [--pin <path>[,<path>]]',
     '            [--base origin/main] [--task-id <id>] [--title <text>] [--model <id>] [--effort <level>] [--permission-mode <mode>] [--config-dir <dir>]',
-    '            [--without-criteria <reason>] [--ledger <file>]',
+    '            [--without-criteria <reason>] [--phase build|verify|review] [--ledger <file>]',
+    '        --phase is stored with the launch options and passed to headless-worker.js start --phase. Any other value',
+    '        is refused. A task queued without it runs untagged (phase-tag.js).',
     '       node unattended-worker.js ready [--max-concurrent 2] [--max-per-hour 2] [--ledger <file>]',
     '       node unattended-worker.js launch --task-id <id> [--model <id>] [--effort <level>] [--dry-run] [--start-override <reason>] [--headless-worker <file>] [--claude-bin <path>] [--dev] [--ledger <file>]',
     '       node unattended-worker.js verdict --task-id <id> --decision accept|follow-up|escalate --reason <text> [--by judge|brain|operator]',
@@ -259,7 +262,7 @@ function parseArgs(argv) {
     const flags = ['help', 'report-read', 'dry-run', 'dev', 'unreported'];
     const known = ['_', ...flags, 'repo', 'slug', 'brief-file', 'return', 'report', 'base', 'task-id', 'title', 'ledger', 'session', 'run-status', 'reason',
         'after', 'model', 'effort', 'permission-mode', 'config-dir', 'headless-worker', 'claude-bin', 'decision', 'by', 'max-concurrent', 'max-per-hour',
-        'pin', 'allow-pin-change', 'head', 'accept-without-receipt', 'without-criteria', 'deferred-accept', 'deferred-reason', 'start-override'];
+        'pin', 'allow-pin-change', 'head', 'accept-without-receipt', 'without-criteria', 'deferred-accept', 'deferred-reason', 'start-override', 'phase'];
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--help' || a === '-h' || a === 'help') { out.help = true; continue; }
@@ -640,6 +643,12 @@ function brief(opts) {
  * stale (repo, slug, base spelling, brief, dependencies, ledger claims) run now;
  * the ones that can (base resolves, worktree, branches) run again at launch.
  */
+/** --phase is one of phase-tag.js PHASES, or the enqueue is refused. */
+function requirePhase(v) {
+    if (!phaseTag.valid(v)) fault('bad-phase', `--phase must be one of ${phaseTag.PHASES.join('|')}, not ${JSON.stringify(v)}`);
+    return v;
+}
+
 function enqueue(opts) {
     for (const k of ['repo', 'slug', 'brief-file', 'return']) if (!opts[k]) fault('usage', `--${k} is required for enqueue`);
     authority.launchMode(opts['permission-mode']);
@@ -662,6 +671,8 @@ function enqueue(opts) {
         // A worker never launches with bypassPermissions: worker-authority.js refuses it, here at enqueue and again at start.
         permissionMode: authority.launchMode(opts['permission-mode']),
         configDir: opts['config-dir'] || null,
+        // An explicit phase or none. An invalid one is refused here, never queued as build.
+        phase: opts.phase === undefined ? null : requirePhase(opts.phase),
     };
     const ledgerFile = opts.ledger || defaultLedger();
     return withLock(ledgerFile, () => {
@@ -764,6 +775,8 @@ function headlessArgs(rec, files, opts) {
     if (l.model) args.push('--model', l.model);
     if (l.effort) args.push('--effort', l.effort);
     if (l.configDir) args.push('--config-dir', l.configDir);
+    // A record queued before --phase existed, or with an unknown value, launches untagged rather than refused.
+    if (phaseTag.valid(l.phase)) args.push('--phase', l.phase);
     if (opts['claude-bin']) args.push('--claude-bin', opts['claude-bin']);
     // The worker reads its brief through a pointer, so headless-worker cannot see
     // which tool families the brief names: launch passes them.
@@ -1034,7 +1047,7 @@ function applyVerdict(rec, { decision, reason, by = 'brain', at = new Date().toI
 const COMMAND_FLAGS = {
     brief: ['repo', 'slug', 'brief-file', 'return', 'report', 'pin', 'base', 'task-id', 'title', 'without-criteria', 'ledger'],
     enqueue: ['repo', 'slug', 'brief-file', 'return', 'after', 'pin', 'base', 'task-id', 'title', 'model', 'effort', 'permission-mode', 'config-dir',
-        'without-criteria', 'ledger'],
+        'without-criteria', 'phase', 'ledger'],
     launch: ['task-id', 'model', 'effort', 'dry-run', 'start-override', 'headless-worker', 'claude-bin', 'dev', 'ledger'],
     record: ['task-id', 'session', 'ledger'],
     settle: ['task-id', 'run-status', 'report-read', 'reason', 'ledger'],

@@ -298,6 +298,27 @@ try {
         const noModel = hw(['start', '--code', 'DRY', '--prompt-file', PROMPT, '--log', log, '--claude-bin', FAKE, '--ledger', ledger, '--dry-run']);
         check('2. --model unset means no --model flag at all', noModel.json && !noModel.json.value.argv.includes('--model'));
         check('2. --plugin-dir unset means no --plugin-dir flag at all', noModel.json && !noModel.json.value.argv.includes('--plugin-dir'));
+        // --phase (phase-tag.js): set in the worker env and the record, never inherited, never guessed.
+        check('2. no --phase: the dry run reports untagged and AUTODEV_PHASE is not set',
+            noModel.json && noModel.json.value.phase === 'untagged' && !noModel.json.value.envSet.includes('AUTODEV_PHASE'),
+            noModel.json && JSON.stringify([noModel.json.value.phase, noModel.json.value.envSet]));
+        const phased = hw(['start', '--code', 'DRY', '--prompt-file', PROMPT, '--log', log, '--claude-bin', FAKE, '--ledger', ledger, '--dry-run', '--phase', 'verify']);
+        check('2. --phase verify reaches the env set and the dry run',
+            phased.json && phased.json.ok && phased.json.value.phase === 'verify' && phased.json.value.envSet.includes('AUTODEV_PHASE'),
+            phased.stdout.slice(0, 200));
+        const inherited = hw(['start', '--code', 'DRY', '--prompt-file', PROMPT, '--log', log, '--claude-bin', FAKE, '--ledger', ledger, '--dry-run'],
+            { AUTODEV_PHASE: 'review' });
+        check('2. a launcher\'s own AUTODEV_PHASE does not reach a worker started without --phase',
+            inherited.json && inherited.json.ok && !inherited.json.value.envNames.includes('AUTODEV_PHASE') && inherited.json.value.phase === 'untagged',
+            inherited.json && JSON.stringify([inherited.json.value.phase, inherited.json.value.envNames.includes('AUTODEV_PHASE')]));
+        const { buildEnv } = require(SCRIPT);
+        check('2. buildEnv with phase review sets exactly that value',
+            buildEnv({ AUTODEV_PHASE: 'build' }, { code: 'X', configDir: null, phase: 'review' }).env.AUTODEV_PHASE === 'review');
+        for (const bad of ['Build', 'ship', 'untagged']) {
+            const r = hw(['start', '--code', 'DRY', '--prompt-file', PROMPT, '--log', log, '--claude-bin', FAKE, '--ledger', ledger, '--dry-run', '--phase', bad]);
+            check(`2. --phase ${bad} is refused with code usage, never run as build`,
+                r.exit === 1 && r.json && r.json.error.code === 'usage' && /--phase must be one of/.test(r.json.error.message), r.stdout.slice(0, 160));
+        }
         // A frontier run pins its plugins per task: the flag must reach claude, and a missing tree must stop the start.
         const pinned = hw(['start', '--code', 'DRY', '--prompt-file', PROMPT, '--log', log, '--claude-bin', FAKE, '--ledger', ledger, '--dry-run', '--plugin-dir', ROOT]);
         const pArgv = pinned.json && pinned.json.ok ? pinned.json.value.argv : [];
@@ -1402,7 +1423,7 @@ try {
         const inst = path.join(ROOT, 'cfg', 'plugins', 'cache', 'autodev', 'autodev-core', '9.9.9');
         write(path.join(inst, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'autodev-core', version: '9.9.9' }));
         fs.mkdirSync(path.join(inst, 'scripts'), { recursive: true });
-        for (const f of ['headless-worker.js', 'claude-paths.js', 'capacity.js', 'gate-records.js', 'plugin-integrity.js', 'execution-budget.js', 'worker-profiles.js', 'worker-authority.js', 'worker-authority.json', 'paid-key-guard.js', 'usage-limit-hold.js', 'ledger-lock.js', 'gate-identity.js']) fs.copyFileSync(path.join(path.dirname(SCRIPT), f), path.join(inst, 'scripts', f));
+        for (const f of ['headless-worker.js', 'claude-paths.js', 'capacity.js', 'gate-records.js', 'plugin-integrity.js', 'execution-budget.js', 'worker-profiles.js', 'worker-authority.js', 'worker-authority.json', 'paid-key-guard.js', 'usage-limit-hold.js', 'ledger-lock.js', 'gate-identity.js', 'phase-tag.js']) fs.copyFileSync(path.join(path.dirname(SCRIPT), f), path.join(inst, 'scripts', f));
         const instScript = path.join(inst, 'scripts', 'headless-worker.js');
         // A cache-shaped path alone is no longer enough: with no install record
         // and no marketplace commit to compare against, the copy is DENIED.

@@ -592,7 +592,7 @@ function judgeRecord(rec, { judgeBin, model = JUDGE_MODEL, cwd, reportsDir, conf
     const prompt = buildJudgePrompt(rec, report, brief);
     const ceilings = budget.ceilingsFor('judge');
     const plan = hw.spawnPlan(judgeArgv(hw.resolveClaudeBin(judgeBin || 'claude'), model, ceilings));
-    const { env } = hw.buildEnv(process.env, { code: 'brain-judge', configDir, kind: 'judge' });
+    const { env } = hw.buildEnv(process.env, { code: 'brain-judge', configDir, kind: 'judge', phase: 'review' });
     fs.mkdirSync(cwd, { recursive: true });
     const sizes = { model, promptBytes: Buffer.byteLength(prompt), reportBytes: report.size };
     // A paid key in the judge's env bills per token: refuse like a deferral, spawn nothing, count nothing against the record.
