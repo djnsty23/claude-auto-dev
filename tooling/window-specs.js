@@ -91,8 +91,9 @@ function fastEvidenceFault(rec) {
     if (!suites) return 'no touched-suite evidence';
     if (!t.error && (!Array.isArray(t.selected) || t.selected.length !== suites.length)) return `selected ${(t.selected || []).length} suites but recorded ${suites.length}`;
     // Two rows grade the diff itself and can fail the run with every step and suite green.
-    const rows = [['coverage of the diff', t.coverage, (c) => [...(c.unentered || []), ...(c.neverLoaded || [])]], ['suite pins', t.pins, (p) => p.stale || []]]
-        .filter(([, row]) => row).map(([step, row, named]) => ({ step, status: String(row.status).toLowerCase(), named: named(row).length }));
+    const count = (...lists) => lists.filter(Array.isArray).flat().length;
+    const rows = [['coverage of the diff', t.coverage, (c) => count(c.unentered, c.neverLoaded)], ['suite pins', t.pins, (p) => count(p.stale)]]
+        .filter(([, row]) => row).map(([step, row, named]) => ({ step, status: String(row.status).toLowerCase(), named: named(row) }));
     for (const r of rows) {
         if (!['pass', 'fail', 'indeterminate'].includes(r.status)) return `${r.step} reads ${r.status}`;
         if (r.status === 'fail' && r.named === 0) return `${r.step} failed and names nothing`;
