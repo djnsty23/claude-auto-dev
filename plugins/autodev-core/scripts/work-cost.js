@@ -65,6 +65,20 @@
  *   --receipts DIR            review receipts (*.json) for the reviewer figure
  * Exit 2 when the PR named by --pr has no linked session.
  *
+ * COST BY PHASE. `--by phase` prints one row per phase-tag.js phase (build,
+ * verify, review), one `untagged` row and a total, over every priced response
+ * in the span, with no merged-PR lookup. A response's phase is its run's tag:
+ *   - a row in a subagent transcript (<session>/subagents/agent-<id>.jsonl)
+ *     takes phaseTag.ofSpawn() of the meta.json beside it
+ *   - every other row takes the `phase` session-register.js wrote into
+ *     <fleetDir>/sessions/<sessionId>.json, fleetDir = AUTODEV_FLEET_DIR or
+ *     <config dir>/fleet
+ * No record, no meta.json, or a value outside PHASES reads as untagged, never
+ * as build. Each response lands in exactly one row and the total is the sum of
+ * the rows. That registry drops a record 7 days after its session was last
+ * written (start, resume or end), so a span past 7 days, or a session killed
+ * without an end and started over 7 days ago, reads as untagged.
+ *
  *   node work-cost.js                   last 7 days, human summary
  *   node work-cost.js --days 14 --json
  *   node work-cost.js --top 20          how many PRs the summary lists
@@ -83,6 +97,7 @@ const claudePaths = require('./claude-paths.js');
 const { TIERS } = require('./worker-profiles.js');
 const { priceUsage, transcripts } = require('./quota-burn.js');
 const { desktopSessionsDir, readSessions } = require('./delivery-outcomes.js');
+const phaseTag = require('./phase-tag.js');
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes('--' + n);
@@ -184,7 +199,42 @@ function newSession(id) {
     return {
         id, cwd: null, created: new Set(), branches: new Set(), onBranch: new Set(), merges: [],
         responses: 0, cost: 0, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, byTier: {},
+        // Cost by where the phase comes from: 'session' for the session's own
+        // rows, or a phase for rows of a subagent transcript.
+        byOrigin: {},
     };
+}
+
+// A subagent transcript: <session>/subagents/agent-<id>.jsonl, and a workflow
+// agent's <session>/subagents/workflows/<run>/agent-<id>.jsonl.
+const SUBAGENT_FILE = /[\\/]subagents[\\/](?:.*[\\/])?(agent-[^\\/]+)\.jsonl$/;
+
+/** The text of the first user row of a transcript: the spawn's prompt, or ''. */
+function firstPrompt(text) {
+    for (const line of text.split('\n', 20)) {
+        if (!line.includes('"user"')) continue;
+        try {
+            const j = JSON.parse(line);
+            if (j && j.type === 'user' && j.message) return textOf(j.message.content);
+        } catch { /* not a row */ }
+    }
+    return '';
+}
+
+/**
+ * The phase source of one transcript file: null for a session's own file
+ * (its phase is the session's), or the phase of a subagent transcript, from
+ * the meta.json the CLI writes beside it and the spawn's prompt (phaseTag.ofSpawn).
+ * phasePop counts what was read.
+ */
+function filePhase(f, text, phasePop) {
+    if (!SUBAGENT_FILE.test(f)) return null;
+    phasePop.subagentFiles++;
+    let meta = null;
+    try { meta = JSON.parse(fs.readFileSync(f.replace(/\.jsonl$/, '.meta.json'), 'utf8')); } catch { phasePop.subagentNoMeta++; }
+    const p = phaseTag.ofSpawn(meta, firstPrompt(text));
+    if (p !== phaseTag.UNTAGGED) phasePop.subagentTagged++;
+    return p;
 }
 
 /** Read every transcript row in the span into sessions and priced responses. */
@@ -193,6 +243,8 @@ function scan(projects, sinceMs) {
     const responses = new Map();
     const pop = { transcriptsRead: 0, transcriptsSkipped: 0, unreadable: 0, usageRows: 0, repeatedRows: 0, fallbackPriced: 0,
         advisorCalls: 0, advisorFallbackPriced: 0 };
+    // Kept apart from pop, which measure() prints whole: the plain report's JSON keeps its keys.
+    const phasePop = { subagentFiles: 0, subagentNoMeta: 0, subagentTagged: 0 };
     const sessionOf = (id) => {
         if (!sessions.has(id)) sessions.set(id, newSession(id));
         return sessions.get(id);
@@ -205,6 +257,7 @@ function scan(projects, sinceMs) {
         try { text = fs.readFileSync(f, 'utf8'); } catch { pop.unreadable++; continue; }
         pop.transcriptsRead++;
         const fileSession = path.basename(f, '.jsonl');
+        const origin = filePhase(f, text, phasePop) || 'session';
         const pending = new Map();
         let lineNo = 0;
         for (const line of text.split('\n')) {
@@ -233,7 +286,10 @@ function scan(projects, sinceMs) {
                 const its = Array.isArray(msg.usage.iterations)
                     ? msg.usage.iterations.filter((it) => it && it.type === 'advisor_message') : [];
                 // The LAST row of a response carries its final output count.
-                responses.set(key, { s, u: msg.usage, model: msg.model || null,
+                // A sidechain row outside a file SUBAGENT_FILE matches has no
+                // meta.json to name its spawn: untagged, never its parent's phase.
+                const o = origin === 'session' && j.isSidechain === true ? phaseTag.UNTAGGED : origin;
+                responses.set(key, { s, origin: o, u: msg.usage, model: msg.model || null,
                     advisor: its.length || !prev ? its : prev.advisor });
             }
             for (const c of Array.isArray(msg.content) ? msg.content : []) {
@@ -253,11 +309,14 @@ function scan(projects, sinceMs) {
             }
         }
     }
-    for (const { s, u, model, advisor } of responses.values()) {
+    for (const { s, origin, u, model, advisor } of responses.values()) {
         const p = priceUsage(u, model);
         if (!p.known) pop.fallbackPriced++;
         s.responses++;
         s.cost += p.cost;
+        const by = s.byOrigin[origin] || (s.byOrigin[origin] = { cost: 0, responses: 0 });
+        by.responses++;
+        by.cost += p.cost;
         const family = familyOf(model);
         s.byTier[family] = (s.byTier[family] || 0) + p.cost;
         for (const k of Object.keys(s.tokens)) s.tokens[k] += p.tokens[k];
@@ -268,13 +327,14 @@ function scan(projects, sinceMs) {
             pop.advisorCalls++;
             if (!a.known) pop.advisorFallbackPriced++;
             s.cost += a.cost;
+            by.cost += a.cost;
             const af = familyOf(it.model);
             s.byTier[af] = (s.byTier[af] || 0) + a.cost;
             for (const k of Object.keys(s.tokens)) s.tokens[k] += a.tokens[k];
         }
     }
     pop.responses = responses.size;
-    return { sessions: [...sessions.values()].filter((s) => s.responses > 0), pop };
+    return { sessions: [...sessions.values()].filter((s) => s.responses > 0), pop, phasePop };
 }
 
 const remotes = new Map();
@@ -549,6 +609,103 @@ function measure(opts) {
     };
 }
 
+/** The registry dir session-register.js writes, resolved the way that hook resolves it. */
+function fleetSessionsDir(cfg) {
+    return path.join(process.env.AUTODEV_FLEET_DIR || path.join(cfg, 'fleet'), 'sessions');
+}
+
+/** sessionId -> phase from the registry records, and what was read. */
+function readSessionPhases(dir) {
+    const phases = new Map();
+    let names;
+    try { names = fs.readdirSync(dir); } catch (e) {
+        return { phases, read: 0, unreadable: 0, state: e.code === 'ENOENT' ? 'absent' : 'unreadable' };
+    }
+    let read = 0;
+    let unreadable = 0;
+    for (const name of names) {
+        if (!name.endsWith('.json')) continue;
+        let rec;
+        try { rec = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { unreadable++; continue; }
+        if (!rec || typeof rec.sessionId !== 'string') { unreadable++; continue; }
+        read++;
+        phases.set(rec.sessionId, phaseTag.normalise(rec.phase));
+    }
+    return { phases, read, unreadable, state: 'read' };
+}
+
+const PHASE_ROWS = [...phaseTag.PHASES, phaseTag.UNTAGGED];
+
+/** Cost by phase over every priced response in the span: one row per PHASE_ROWS entry plus a total. */
+function measurePhases(opts) {
+    const cfg = claudePaths.configDir();
+    const projects = path.join(cfg, 'projects');
+    try { fs.readdirSync(projects); } catch (e) {
+        return { ok: false, reason: 'no transcript directory at ' + projects + ' (' + e.code + ')' };
+    }
+    const { sessions, pop, phasePop } = scan(projects, opts.sinceMs);
+    const reg = readSessionPhases(fleetSessionsDir(cfg));
+    const rows = Object.fromEntries(PHASE_ROWS.map((p) => [p, { cost: 0, responses: 0 }]));
+    let withRecord = 0;
+    let tagged = 0;
+    let sessionCost = 0;
+    for (const s of sessions) {
+        sessionCost += s.cost;
+        if (reg.phases.has(s.id)) withRecord++;
+        const own = reg.phases.get(s.id) || phaseTag.UNTAGGED;
+        if (own !== phaseTag.UNTAGGED) tagged++;
+        for (const [origin, c] of Object.entries(s.byOrigin)) {
+            // Every response lands in exactly one row.
+            const row = rows[origin === 'session' ? own : phaseTag.normalise(origin)];
+            row.cost += c.cost;
+            row.responses += c.responses;
+        }
+    }
+    // The total IS the sum of the rows, in row order, so they agree to the last bit.
+    // sessionCost, summed apart, is the cross-check that no response was dropped.
+    const total = {
+        cost: PHASE_ROWS.reduce((n, p) => n + rows[p].cost, 0),
+        responses: PHASE_ROWS.reduce((n, p) => n + rows[p].responses, 0),
+    };
+    return {
+        ok: true,
+        window: { days: opts.days, since: new Date(opts.sinceMs).toISOString() },
+        basis: 'list-price equivalent; NOT a subscription bill',
+        phases: rows,
+        total,
+        population: {
+            transcriptsRead: pop.transcriptsRead, transcriptsSkipped: pop.transcriptsSkipped, unreadable: pop.unreadable,
+            responses: pop.responses, sessions: sessions.length, sessionCost,
+            registry: { state: reg.state, read: reg.read, unreadable: reg.unreadable },
+            sessionsWithRecord: withRecord, sessionsTagged: tagged,
+            subagentFiles: phasePop.subagentFiles, subagentNoMeta: phasePop.subagentNoMeta, subagentTagged: phasePop.subagentTagged,
+        },
+    };
+}
+
+/**
+ * The --by phase table. Each row is rounded to cents and the total row is the
+ * sum of those printed cents, so the printed rows add up to the printed total.
+ */
+function printPhases(r) {
+    const cents = Object.fromEntries(PHASE_ROWS.map((p) => [p, Math.round(r.phases[p].cost * 100)]));
+    const totalCents = PHASE_ROWS.reduce((n, p) => n + cents[p], 0);
+    const dollars = (c) => '$' + (c / 100).toFixed(2);
+    const row = (name, c, n) => `  ${name.padEnd(9)} ${dollars(c).padStart(12)}  ${pct(c, totalCents).padStart(6)}  ${n} response(s)`;
+    const p = r.population;
+    const lines = [
+        `WORK COST BY PHASE  list-price equivalent, NOT a bill  |  last ${r.window.days} day(s), since ${r.window.since.slice(0, 16)}Z`,
+        ...PHASE_ROWS.map((name) => row(name, cents[name], r.phases[name].responses)),
+        row('total', totalCents, r.total.responses),
+        `transcripts: ${p.transcriptsRead} read, ${p.transcriptsSkipped} older than the span, ${p.unreadable} unreadable, `
+            + `${p.responses} responses priced`,
+        `sessions: ${p.sessions} with usage, ${p.sessionsWithRecord} with a registry record `
+            + `(registry ${p.registry.state}, ${p.registry.read} read, ${p.registry.unreadable} unreadable), ${p.sessionsTagged} tagged`,
+        `subagent transcripts: ${p.subagentFiles} read, ${p.subagentTagged} tagged, ${p.subagentNoMeta} with no meta.json`,
+    ];
+    console.log(lines.join('\n'));
+}
+
 const usd = (n) => '$' + Math.round(n).toLocaleString('en-US');
 const pct = (n, d) => (d > 0 ? (100 * n / d).toFixed(1) : '0.0') + '%';
 function tok(n) {
@@ -642,6 +799,7 @@ function main() {
             '  node work-cost.js --sessions-dir D  read desktop session records from D',
             '  node work-cost.js --tier-line       ONE line: cost by model tier, for a PR body',
             '  node work-cost.js --tier-line --pr owner/name#N [--receipts DIR]   that PR only (merged or open)',
+            '  node work-cost.js --by phase        cost by phase tag: build, verify, review, untagged and a total',
             '',
             'Exit 0 measured, 2 when transcripts, every merged-PR list, or a ledger could not be read.',
         ].join('\n'));
@@ -651,6 +809,30 @@ function main() {
     if (!(days > 0)) {
         console.error('--days needs a positive number of days');
         process.exitCode = 2;
+        return;
+    }
+    const by = val('by', null);
+    if (has('by') && by !== 'phase') {
+        console.error('--by takes one value: phase');
+        process.exitCode = 2;
+        return;
+    }
+    if (by === 'phase') {
+        const other = ['tier-line', 'pr', 'repo', 'receipts', 'top', 'sessions-dir'].filter(has);
+        if (other.length) {
+            console.error(`--by phase reads no merged PRs, so it takes no --${other.join(', --')}`);
+            process.exitCode = 2;
+            return;
+        }
+        const r = measurePhases({ days, sinceMs: Date.now() - days * 86400000 });
+        if (!r.ok) {
+            if (has('json')) console.log(JSON.stringify({ ok: false, reason: r.reason }));
+            console.error('work-cost: COULD NOT MEASURE: ' + r.reason);
+            process.exitCode = 2;
+            return;
+        }
+        if (has('json')) console.log(JSON.stringify(r));
+        else printPhases(r);
         return;
     }
     const sessionsDir = val('sessions-dir', null);
