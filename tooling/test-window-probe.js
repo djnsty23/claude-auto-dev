@@ -447,6 +447,28 @@ try {
         evidence: [{ index: 1, of: 1, step: 'tooling/test-x.js', status: 'fail', exit: 1, signal: null, ms: 900, tail: null }] } });
     const ftr = probe('gate-window', th, REPO.repo);
     check('gate-window: a failed touched suite with no tail is a violation', ftr.status === 1 && new RegExp(`^violation ${BAD}T12:00:00.000Z fast ${BAD}-2: tooling/test-x\\.js failed with no output tail$`, 'm').test(ftr.out), ftr.out);
+    // A1: the coverage and suite-pin rows can fail the run on their own. A named one is the
+    // failed step. One that names nothing, or a green exit over a red row, is a violation.
+    const graded = (exit, rows) => ({ exit, touched: { base: 'b'.repeat(40), files: 1, suites: 1, selected: [], evidence: [], ...rows } });
+    const COV = { status: 'FAIL', reason: '1 never entered', unentered: [{ file: 'p.js', name: 'f', line: 1, count: 0 }], neverLoaded: [] };
+    const PIN = { status: 'FAIL', stale: [{ suite: 'test-x.js', pin: 'a', actual: 'b' }] };
+    const OK = { status: 'PASS' };
+    for (const [name, over, why] of [
+        ['a red coverage row that names its function is the failed step', graded(1, { coverage: COV, pins: OK }), null],
+        ['a red suite-pin row that names its suite is the failed step', graded(1, { coverage: OK, pins: PIN }), null],
+        ['a red coverage row that names nothing is a violation', graded(1, { coverage: { ...COV, unentered: [] } }), 'coverage of the diff failed and names nothing'],
+        ['a red suite-pin row that names nothing is a violation', graded(1, { pins: { ...PIN, stale: [] } }), 'suite pins failed and names nothing'],
+        ['exit 0 over a red coverage row is a violation', graded(0, { coverage: COV }), 'exit 0 but coverage of the diff reads fail'],
+        ['exit 1 with every row green is a violation', graded(1, { coverage: OK, pins: OK }), 'exit 1 with no failed step'],
+        ['a row with an unknown status is a violation', graded(1, { coverage: { ...COV, status: 'MAYBE' } }), 'coverage of the diff reads maybe'],
+    ]) {
+        const gh = home();
+        FIX['gate-window'](gh, {});
+        fastRun(gh, BAD, 2, over);
+        const r = probe('gate-window', gh, REPO.repo);
+        const v = r.out.split('\n').filter((l) => l.startsWith('violation ')).map((l) => l.trim()).join('|');
+        check(`gate-window: ${name}`, why ? r.status === 1 && v === `violation ${BAD}T12:00:00.000Z fast ${BAD}-2: ${why}` : r.status === 0 && v === '', r.out);
+    }
     // A6: a sibling profile must start a fresh session every day until it is retired by a dated
     // marker with a reason. A marker it outlives (a fresh session on or after retiredAt) is void.
     const sibling = (h, days, marker) => {
