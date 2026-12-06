@@ -165,12 +165,13 @@ for (const name of REQUIRED_DRILLS) check(`drill ${name} retained`, !drills.prob
 const inventoried = c.problems.length === 0 ? 'classified' : `UNCLASSIFIED(${c.problems.length})`;
 const summary = `inventoried=${inventoried} orphan_references=${orphans.hits.length} retained_emergency_drills=${drills.verdict}`;
 const hooksLine = `hooks_with_because=${hc.problems.length ? `PROBLEMS(${hc.problems.length})` : `${hc.listed}/${hc.wired}`}`;
+const report = `${hooksLine}\n${summary}`;
 // docs/scorecard-criteria.json is frozen and reads the summary line whole, so nothing may be added to it.
+// The check grades the text that is printed.
 const criterion = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'scorecard-criteria.json'), 'utf8')).aspects.flatMap((a) => a.criteria).find((x) => x.id === 'skill-dispositions');
-if (failures.length === 0) check('the summary is the line the scorecard criterion reads', !!criterion && new RegExp(criterion.expect, 'm').test(summary), summary);
+if (failures.length === 0) check('the summary is the line the scorecard criterion reads', !!criterion && new RegExp(criterion.expect, 'm').test(report), report);
 for (const l of lines) console.log(l);
-console.log(hooksLine);
-console.log(summary);
+console.log(report);
 if (failures.length) {
     process.stderr.write(`FAIL ${failures.length} check(s): ${failures.join('; ')}\n`);
     process.exitCode = 1;

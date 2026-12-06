@@ -456,6 +456,10 @@ try {
     for (const [name, over, why] of [
         ['a red coverage row that names its function is the failed step', graded(1, { coverage: COV, pins: OK }), null],
         ['a red suite-pin row that names its suite is the failed step', graded(1, { coverage: OK, pins: PIN }), null],
+        ['a red coverage row that names only a file never loaded is the failed step', graded(1, { coverage: { ...COV, unentered: [], neverLoaded: ['p.js'] } }), null],
+        ['exit 2 over an indeterminate coverage row is complete evidence', graded(2, { coverage: { status: 'INDETERMINATE', reason: 'no receipt' } }), null],
+        ['a red coverage row whose list is not a list is a violation', graded(1, { coverage: { status: 'FAIL', unentered: 3 } }), 'coverage of the diff failed and names nothing'],
+        ['a red suite-pin row whose list is not a list is a violation', graded(1, { pins: { status: 'FAIL', stale: {} } }), 'suite pins failed and names nothing'],
         ['a red coverage row that names nothing is a violation', graded(1, { coverage: { ...COV, unentered: [] } }), 'coverage of the diff failed and names nothing'],
         ['a red suite-pin row that names nothing is a violation', graded(1, { pins: { ...PIN, stale: [] } }), 'suite pins failed and names nothing'],
         ['exit 0 over a red coverage row is a violation', graded(0, { coverage: COV }), 'exit 0 but coverage of the diff reads fail'],
