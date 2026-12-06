@@ -239,6 +239,41 @@ function resolverOf(file) {
     check('lint runs even when there is no typecheck script', blocked(r) && /\[LINT FAILED\]/.test(r.json.reason));
 }
 
+// Biome runs from the local install only: npx without `--no` downloads a missing package at Stop.
+{
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+    const bin = path.join(TMP, 'npx-shim');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'npx.cmd'), '@echo NPX_SHIM %*\r\n@exit /b 1\r\n');
+    fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/sh\necho NPX_SHIM "$@"\nexit 1\n', { mode: 0o755 });
+    const shimmed = { [pathKey]: bin + path.delimiter + process.env[pathKey] };
+    const install = (dir) => {
+        const at = path.join(dir, 'node_modules', '@biomejs', 'biome');
+        fs.mkdirSync(at, { recursive: true });
+        fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: '@biomejs/biome', version: '0.0.0', bin: { biome: 'b.js' } }));
+        fs.writeFileSync(path.join(at, 'b.js'), '#!/usr/bin/env node\nconsole.log("LOCAL_BIOME " + process.argv.slice(2).join(" ")); process.exit(1);\n', { mode: 0o755 });
+        const dotBin = path.join(dir, 'node_modules', '.bin');
+        fs.mkdirSync(dotBin, { recursive: true });
+        fs.writeFileSync(path.join(dotBin, 'biome.cmd'), '@node "%~dp0..\\@biomejs\\biome\\b.js" %*\r\n');
+        fs.writeFileSync(path.join(dotBin, 'biome'), '#!/bin/sh\nexec node "$(dirname "$0")/../@biomejs/biome/b.js" "$@"\n', { mode: 0o755 });
+    };
+    const biome = () => project({ scripts: {}, pending: ['src/app.ts'], extraFiles: { 'biome.json': '{}' } });
+
+    const none = run(biome(), { env: shimmed });
+    check('biome configured but not installed: npx is never called and nothing blocks', none.status === 0 && none.stderr === '' && !blocked(none) && !/NPX_SHIM/.test(none.stdout));
+    check('  and the operator is told lint was not checked', !!none.json && /biome is configured but not installed/.test(none.json.systemMessage || ''));
+
+    const here = biome();
+    install(here);
+    const asked = run(here, { env: shimmed });
+    check('biome installed: npx is called with --no and the scoped package name', blocked(asked) && /NPX_SHIM --no @biomejs\/biome check \./.test(asked.json.reason));
+
+    const real = biome();
+    install(real);
+    const ran = run(real);
+    check('biome installed: the real npx runs the local install, and its failure blocks', blocked(ran) && /LOCAL_BIOME check \./.test(ran.json.reason));
+}
+
 // Long output is trimmed, or one noisy run floods the context it is meant to help.
 {
     const many = 'node -e "for (let i=0;i<50;i++) console.log(\'lint-line-\'+i); process.exit(1)"';

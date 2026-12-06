@@ -834,11 +834,11 @@
     },
     "test-stop-typecheck.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-12-01: every fixture project, layout and shim lives under its own mkdtemp TMP and each hook runs with cwd and payload cwd inside it; stop-typecheck and post-tool-typecheck write only <project>/.claude under TMP and read nothing from the profile; the typecheck command runs in the fixture project",
+      "reason": "reviewed 2026-12-01: every fixture project, layout and shim lives under its own mkdtemp TMP and each hook runs with cwd and payload cwd inside it; stop-typecheck and post-tool-typecheck write only <project>/.claude under TMP and read nothing from the profile; the typecheck command, and the npx that runs a fixture's own biome, run in the fixture project",
       "accepted": [
         "profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR"
       ],
-      "sha256": "c26da853bfbb4079ead5a60cbb4d448c75ce85699c817aa519a983490f7e59a5"
+      "sha256": "877599fff805f672c87af6d93d7f794d950222534e5026a6a1ec4e7d581a26de"
     },
     "test-stop-workflow-wall-note.js": {
       "isolation": "serial",
