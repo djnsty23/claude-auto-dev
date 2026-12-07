@@ -95,6 +95,40 @@ const LINT_CONFIG_NAMES = new Set([
     'stylelint.config.js', 'stylelint.config.cjs', 'stylelint.config.mjs',
 ]);
 
+/** The refusal text when this edit grows the always-on rules past their budget, else ''. */
+function rulesOverBudget(tool, t) {
+    const target = path.resolve(t.file_path || '');
+    const base = path.basename(target);
+    const inRules = path.basename(path.dirname(target)).toLowerCase() === 'rules' && base.endsWith('.md');
+    if (!inRules && base !== 'CLAUDE.md') return '';
+    const scripts = path.join(__dirname, '..', 'scripts');
+    const home = process.env.USERPROFILE || process.env.HOME || '';
+    const profiles = new Set([require(path.join(scripts, 'claude-paths.js')).configDir(process.env), home && path.join(home, '.claude')].filter(Boolean));
+    const real = (p) => { try { return fs.realpathSync.native(p); } catch { return ''; } };
+    for (const configDir of profiles) {
+        // Compared resolved, because one profile's rules folder can be a link to another's.
+        const owner = real(inRules ? path.join(configDir, 'rules') : configDir);
+        if (!owner || owner !== real(path.dirname(target))) continue;
+        let next;
+        if (tool === 'Write') next = String(t.content);
+        else {
+            // Line endings are normalised to match, then the file's own are put back before counting.
+            const raw = fs.readFileSync(target, 'utf8');
+            const lf = (v) => String(v).replace(/\r\n/g, '\n');
+            const parts = lf(raw).split(lf(t.old_string));
+            if (parts.length < 2) continue;
+            next = t.replace_all ? parts.join(lf(t.new_string)) : parts[0] + lf(t.new_string) + parts.slice(1).join(lf(t.old_string));
+            if (raw.includes('\r\n')) next = next.replace(/\n/g, '\r\n');
+        }
+        const r = require(path.join(scripts, 'instruction-envelope.js'))
+            .preflight({ configDir, files: { [inRules ? `rules/${base}` : base]: Buffer.from(next) } });
+        if (r.after.rulesTotal > r.budget && r.after.rulesTotal > r.before.rulesTotal) {
+            return `Blocked: the always-loaded rules would be ${r.after.rulesTotal} bytes, over the ${r.budget} budget (now ${r.before.rulesTotal}). Trim at least ${r.after.rulesTotal - r.budget} bytes first, then make this edit.\n`;
+        }
+    }
+    return '';
+}
+
 try {
     const input = fs.readFileSync(0, 'utf8');
 
@@ -122,6 +156,18 @@ try {
                 process.stderr.write(`Blocked: Cannot modify security-critical file: ${filePath}\nInstalled plugin files are managed by Claude Code — edit them in the source repo and run /plugin marketplace update.\n`);
                 process.exit(2);
             }
+        }
+    }
+
+    // Always-on instruction budget, at write time. The SessionStart check only reports, so the set
+    // went over its budget again after every trim. A change that shrinks an oversize set passes.
+    // FAIL OPEN, like the private-name block: the SessionStart report is still behind it.
+    if (toolName === 'Write' || toolName === 'Edit') {
+        let over = '';
+        try { over = rulesOverBudget(toolName, toolInput); } catch { /* unreadable profile: not a reason to block */ }
+        if (over) {
+            process.stderr.write(over);
+            process.exit(2);
         }
     }
 
