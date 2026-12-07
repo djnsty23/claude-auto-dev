@@ -22,6 +22,21 @@ function check(name, ok, detail) {
 const src = fs.existsSync(VBS) ? fs.readFileSync(VBS, 'utf8') : '';
 check('the launcher ships, and is ASCII so wscript reads it on any code page', src && !/[^\x00-\x7f]/.test(src), VBS);
 
+// The refusing child on its own, on every platform. Without it nothing ran the subject off
+// Windows, and the Linux sweep rightly called this suite vacuous.
+{
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-hidden-direct-'));
+    try {
+        const env = { ...process.env, BRAIN_CLOCK_CLAUDE_DIR: dir };
+        delete env.AUTODEV_RUNTIME_DIR;
+        const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'runtime-release.js'), 'run', 'brain-clock.js', 'tick'],
+            { env, encoding: 'utf8', timeout: 60000, windowsHide: true });
+        check('the hosted command exits 1 when no release is active', r.status === 1, r.status);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+}
+
 if (process.platform !== 'win32') {
     console.log('SKIP the wscript cases: wscript.exe is Windows only');
 } else {
