@@ -22,16 +22,19 @@
 //
 // Then one atomic push over SSH with the deploy key creates the tag and moves
 // stable, and a read-back over the normal origin asserts both name the commit.
+// Last, activate-release.js installs it here and makes the clock run it. Running
+// this again on a published release retries that step.
 //
 // The private key is never read, printed or passed on argv: git's ssh opens it
 // by path. GitHub's host keys come from `gh api meta` over HTTPS, so there is no
 // trust-on-first-use prompt.
 //
 // Run:
-//   node tooling/publish-release.js --version 8.193.0 --gate-receipt FILE [--head SHA] [--dry-run]
+//   node tooling/publish-release.js --version 8.193.0 --gate-receipt FILE [--head SHA] [--dry-run] [--no-activate]
 //   options: --key PATH (default ~/.ssh/claude-auto-dev-publish, or AUTODEV_PUBLISH_KEY)
 //            --repo owner/name (default from package.json)
-// Exit: 0 published or already published · 1 refused · 2 could not tell (network, gh)
+// Exit: 0 published and active · 1 refused · 2 could not tell (network, gh)
+//       3 published but not active on this machine
 
 'use strict';
 
@@ -39,6 +42,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { activateRelease } = require('./activate-release.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
@@ -55,6 +59,7 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const k = argv[i];
         if (k === '--dry-run') a.dryRun = true;
+        else if (k === '--no-activate') a.noActivate = true;
         else if (k === '--help' || k === '-h') a.help = true;
         else if (['--version', '--gate-receipt', '--head', '--key', '--repo'].includes(k)) a[k.slice(2).replace(/-(.)/g, (_, c) => c.toUpperCase())] = argv[++i];
         else a.unknown = k;
@@ -157,7 +162,7 @@ function main() {
         for (const r of verdict.refusals) console.error(`publish-release: refused: ${r}`);
         return 1;
     }
-    if (verdict.already) { console.log(`publish-release: v${a.version} is already published, stable = ${f.commit}`); return 0; }
+    if (verdict.already) { console.log(`publish-release: v${a.version} is already published, stable = ${f.commit}`); return activateStep(a); }
     if (!fs.existsSync(key)) { console.error(`publish-release: no deploy key at ${key}. See docs/release-rulesets/README.md`); return 1; }
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-release-'));
@@ -188,7 +193,16 @@ function main() {
     console.log(`publish-release: read back stable=${stableNow} v${a.version}^{}=${tagNow}`);
     if (stableNow !== f.commit || tagNow !== f.commit) { console.error('publish-release: the read-back does not match the release commit'); return 2; }
     console.log(`publish-release: v${a.version} published`);
-    return 0;
+    return activateStep(a);
+}
+
+/** The exit code of the last step: 0 active or not asked for, 3 published but not active here. */
+function activateStep(a, activate = activateRelease) {
+    if (a.dryRun || a.noActivate) return 0;
+    const r = activate(a.version);
+    if (r.ok) { console.log(`publish-release: ${r.message}`); return 0; }
+    console.error(`publish-release: v${a.version} is PUBLISHED BUT NOT ACTIVE: ${r.message}\n  retry: node tooling/activate-release.js --version ${a.version}`);
+    return 3;
 }
 
 /** The release bar: a full gate receipt for a 40-hex head, never a wrapped gate:fast run. */
@@ -198,6 +212,6 @@ function releaseReceiptProblem(gateReceipt, head) {
     return receiptProblem(gateReceipt, head, { full: true });
 }
 
-module.exports = { judge, parseArgs, releaseReceiptProblem };
+module.exports = { judge, parseArgs, releaseReceiptProblem, activateStep };
 
 if (require.main === module) process.exitCode = main();

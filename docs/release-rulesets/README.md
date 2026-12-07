@@ -55,6 +55,10 @@ Without `--head` the receipt must name the tag commit itself. The script pushes
 the tag and stable in one atomic SSH push with the deploy key, then reads both
 back over HTTPS.
 
+It ends by running `activate-release.js`, which updates the plugins on this
+machine and makes the clock run the new release. Exit 3 means published but not
+active here. `--no-activate` skips the step.
+
 ## One-time setup of the deploy key
 
 The private key stays in the operator's `~/.ssh`, readable only by that

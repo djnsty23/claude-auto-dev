@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { judge, parseArgs, releaseReceiptProblem } = require('./publish-release.js');
+const { judge, parseArgs, releaseReceiptProblem, activateStep } = require('./publish-release.js');
 
 let passed = 0;
 let failed = 0;
@@ -50,6 +50,14 @@ check('the same tag with stable behind still publishes', judge({ ...good, remote
 
 const a = parseArgs(['--version', '9.1.0', '--gate-receipt', 'r.log', '--head', C, '--dry-run']);
 check('arguments parse', a.version === '9.1.0' && a.gateReceipt === 'r.log' && a.head === C && a.dryRun === true);
+{
+    const asked = [];
+    const as = (ok) => (v) => { asked.push(v); return { ok, message: 'stub' }; };
+    check('a publish that does not activate exits 3, one that does exits 0',
+        activateStep({ version: '9.1.0' }, as(false)) === 3 && activateStep({ version: '9.1.0' }, as(true)) === 0 && asked.join() === '9.1.0,9.1.0');
+    check('a dry run or --no-activate activates nothing',
+        activateStep({ version: '9.1.0', dryRun: true }, as(false)) === 0 && activateStep(parseArgs(['--version', '9.1.0', '--no-activate']), as(false)) === 0 && asked.length === 2);
+}
 check('an unknown argument is caught', parseArgs(['--force']).unknown === '--force');
 
 // The wiring gather() uses: the release bar is the full gate, never a wrapped gate:fast run.
