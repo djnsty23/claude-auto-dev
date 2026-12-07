@@ -9,8 +9,8 @@
     },
     "test-archive-keeplist-prose.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "5ea1c3b8a085abada4fe03b2180f65e3fb037dc14058d97bea03095562139181"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the only edit is the path of the skill file it reads",
+      "sha256": "2bbb1fcc10243568560889a3e982fd8d5d37201db2842d5700d5a565b9561cf8"
     },
     "test-archive-path-durability.js": {
       "isolation": "serial",
@@ -236,8 +236,8 @@
     },
     "test-fleet-decisions.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "20d008a88476ac46b302238bd5fcdd2a8202ff6c8cccb959bc70fd7423f16ddf"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the release and lifetime cases keep their preloads, logs, locks and markers in fresh config dirs under its mkdtemp ROOT, set as CLAUDE_CONFIG_DIR in each child; every wait is on a file in that dir",
+      "sha256": "150c1ae1a9325b3ed30a71bf673a309b7437fc6d703161e9bb2361e2cb603a23"
     },
     "test-fleet-heartbeat.js": {
       "isolation": "serial",
@@ -276,8 +276,8 @@
     },
     "test-fleet-snapshot.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "0d30fb864bf9a454b5ad0b0f053b836c09051c6dd27e410ba95e42cdfe8b54cf"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new case calls pure functions and writes nothing",
+      "sha256": "a71fc85e0b827610f30e79b1f2979de4aa4490145c782c554bd3212d7d309c40"
     },
     "test-fleet-status.js": {
       "isolation": "parallel",
@@ -291,8 +291,8 @@
     },
     "test-fleet-view.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "a154a85addee2ce1bf7f86004b18d5395703a7284b2900dcac326a76cc82f70f"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the second account, the bad config dirs and the baseline home all sit under its mkdtemp ROOT; AUTODEV_CAPACITY=off keeps the machine-wide capacity ledger out; servers listen on port 0; a relaunch outbox is named by a hash of its own report path",
+      "sha256": "fe0ff0ccf6728880889079102c35da2d7133d9bc2eff77eabaefca1ca78ecd5c"
     },
     "test-flow-evidence.js": {
       "isolation": "serial",
@@ -429,13 +429,13 @@
     },
     "test-memory-audit.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "9252e35afda27f8e859e80e779c824efcd1922c80285dfc41b755cb86b1f3e03"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new stores, rules and global memories sit under its own CONFIG and TMP, passed to each child as CLAUDE_CONFIG_DIR",
+      "sha256": "e4ca7d724cadbd5d72beba2b79f122040173f4f9b298f1067e91273c5d262de3"
     },
     "test-memory-db-cli.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "ac053e42a6cd14ed65b683c52187f6950590a663cf9b5c5f8d25e3f1a17649a5"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new cases query the store under its mkdtemp HOME and make one directory inside that home",
+      "sha256": "4346636ad3bb2eafd2640a90ceb247e491dc21dd5cbb52e867990f31e1e30c82"
     },
     "test-memory-db-contention.js": {
       "isolation": "parallel",
@@ -637,8 +637,8 @@
     },
     "test-quota-burn.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "977571278cc9ae81de4416acd7a6211b2f120d8fcb67c9887c53ed2797fab542"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new cases price in-process through two modules whose main is behind require.main, or run on a fixture CLAUDE_CONFIG_DIR",
+      "sha256": "d6517b78e20a84b4edb4613f8bbe98e7582af429c757163b9c198a3b74f0d00f"
     },
     "test-quota-tripwire.js": {
       "isolation": "parallel",
@@ -892,8 +892,11 @@
     },
     "test-unattended-queue.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "fb3e1edc3aff4e215394af7a131e9a8153212ae5ffb5ab13be968a91f4f40209"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: every new write, the outbox and the git commits and push target its mkdtemp scratch repo and its scratch origin; AUTODEV_CAPACITY=off keeps the machine-wide capacity ledger out. The repo-write signal is the scratch repo, whose variable is named repo",
+      "accepted": [
+        "repo-write: writeFileSync on a path built from the repo root"
+      ],
+      "sha256": "d07d53770757447477dbd38e97b5145e72d1ad76c8f083a0aa4c3e8c3d44777c"
     },
     "test-unattended-worker-version.js": {
       "isolation": "serial",
@@ -902,8 +905,8 @@
     },
     "test-unattended-worker.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "b84a54fa3997b1f794baa93cff9375aef545fa734f9b953bd5569f113d336890"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new checks are pure briefContract calls plus the output of shared-install, which finds no lockfile in the mkdtemp repo and writes nothing",
+      "sha256": "cc69404e5d98bd0b7e38d371e6f2e9aa72c443f1107afdb28470222d222685b7"
     },
     "test-untrusted-fence.js": {
       "isolation": "parallel",
@@ -935,8 +938,8 @@
     },
     "test-watch-panels.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "644f073d09363bbaf0ddcaabe542ed1d97dcc77007659c7c045323175bf56b73"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new copied module and scan marker sit under its mkdtemp fixture, and the fixed 250 ms settle became a wait for that marker, which load cannot outrun",
+      "sha256": "7bf4622df5a0685482c9656ea89c197636a3d867ed09512004f34da0fceae46e"
     },
     "test-work-cost.js": {
       "isolation": "serial",
