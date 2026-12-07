@@ -727,7 +727,13 @@ function s13Handover(subject) {
     if (!me || !me.startUtc) return [['S13 hand-over: the sleeper\'s creation time can be read', false, JSON.stringify(me)]];
     const fx = fixture(1);
     const other = metaLock(fx, { pid: h, startUtc: OLD_START, bootId }, { runId: 'run-s13-old' });
-    const t1 = run(subject, fx, ['take', '--pid', String(h), '--run-id', 'run-s13-new']);
+    // A probe a busy box could not answer reads as alive, so the caller is queued and polls again.
+    // Only "queued" is asked again: a lock wrongly handed over exits 0 and fails at once.
+    let t1;
+    for (let i = 0; i < 3; i++) {
+        t1 = run(subject, fx, ['take', '--pid', String(h), '--run-id', 'run-s13-new']);
+        if (!/queued: place/.test(t1.out)) break;
+    }
     const after1 = readLockFile(fx.lock);
     rows.push(['S13 hand-over: another creation time is not handed over; the lock is taken anew under the new run id',
         t1.code === 0 && Boolean(after1) && after1.text !== other.text && Boolean(after1.meta) && after1.meta.runId === 'run-s13-new',

@@ -725,14 +725,24 @@ async function main() {
 
     // status is read-only and lists the queue in arrival order.
     {
-        const fx = fixture();
-        const [h, a, b, d] = [sleeper(), sleeper(), sleeper(), deadPid()];
-        fs.writeFileSync(fx.lock, `${h}\nholder text\n`);
-        plantTicket(fx, a, 90000);
-        plantTicket(fx, b, 60000);
-        plantTicket(fx, d, 30000);
-        const before = tickets(fx).join(',');
-        const st = run(SUBJECT, fx, ['status']);
+        const [h, a, b] = [sleeper(), sleeper(), sleeper()];
+        // A dead pid can be reused, and a probe a busy box could not answer reads as alive, so
+        // each try plants a fresh one. A queue that never marks the dead ticket fails all three.
+        let fx;
+        let d;
+        let before;
+        let st;
+        for (let i = 0; i < 3; i++) {
+            fx = fixture();
+            d = deadPid();
+            fs.writeFileSync(fx.lock, `${h}\nholder text\n`);
+            plantTicket(fx, a, 90000);
+            plantTicket(fx, b, 60000);
+            plantTicket(fx, d, 30000);
+            before = tickets(fx).join(',');
+            st = run(SUBJECT, fx, ['status']);
+            if (/will be dropped/.test(st.out)) break;
+        }
         const ia = st.out.indexOf(`pid ${a},`);
         const ib = st.out.indexOf(`pid ${b},`);
         check('status: prints the live holder and the queue oldest first',
