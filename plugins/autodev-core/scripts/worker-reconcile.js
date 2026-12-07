@@ -316,7 +316,7 @@ function apply(rec, d, { p }) {
     }
 }
 
-/** Settle every ended headless run that no unattended record launched. Live only. */
+/** Settle every ended headless run that no started record owns, since nothing else will. Live only. */
 function settleLoose(records, { p, boot, cache }) {
     cache.delete(p.headlessLedger);
     const runs = runsIn(cache, p.headlessLedger);
@@ -419,7 +419,8 @@ function tick(opts) {
         const count = (k) => outcomes.filter((o) => o.outcome === k).length;
         const line = `reconcile (${live ? 'live' : 'dry'}): ${outcomes.length} started, ${count('SETTLED')} settled, ${count('HELD')} held, ${count('DEFERRED')} deferred, `
             + `${count('UNKNOWN')} unknown, ${count('REJECT')} rejected, ${count('PENDING')} pending, ${count('ORPHAN')} orphan, ${count('STUCK')} stuck; `
-            + `${released.filter((r) => r.outcome === 'RELEASE').length} released; ${verify.pending} to verify; ${loose.filter((l) => l.outcome === 'LOOSE').length} of ${loose.length} loose settled`;
+            + `${released.filter((r) => r.outcome === 'RELEASE').length} released; ${verify.pending} to verify`
+            + (live ? `; ${loose.filter((l) => l.outcome === 'LOOSE').length} of ${loose.length} loose settled` : '');
         return { live, outcomes, released, loose, verify, line };
     } finally { lock.release(); }
 }

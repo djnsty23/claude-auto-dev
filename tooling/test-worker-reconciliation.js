@@ -410,6 +410,7 @@ try {
         const live = loose('l4', { h: { pid: process.pid } });
         const dry = w.tick([]);
         check(null, 'control: a dry tick settles no loose run', dry.status === 0 && [silent, turned, doneCode, live].every((c) => w.run(c).state === 'running'), dry.detail);
+        check(null, 'a dry tick, which counts no loose run, reports no loose count', dry.value && !dry.value.line.includes('loose'), dry.detail);
         const t = w.tick(['--live', '--wait']);
         check(null, 'a loose run that exited with no RESULT line settles unreported', w.run(silent).state === 'settled' && w.run(silent).result === 'unreported', JSON.stringify(w.run(silent)));
         check(null, 'a loose run turned away by capacity settles deferred', w.run(turned).result === 'deferred', JSON.stringify(w.run(turned)));
