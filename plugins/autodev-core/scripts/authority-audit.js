@@ -56,16 +56,21 @@ function auditRun(rec) {
             const b = result.block;
             const content = typeof b.content === 'string' ? b.content : JSON.stringify(b.content);
             const execution = result.execution;
-            const executed = execution && typeof execution === 'object' && ('stdout' in execution || 'exitCode' in execution);
+            const executed = execution && typeof execution === 'object' && ('stdout' in execution || 'exitCode' in execution)
+                || (b.is_error === true && ['Bash', 'PowerShell'].includes(call.name) && /^Exit code \d+/.test(content || ''));
             const blocked = !executed && b.is_error === true && /worker-authority denied |permission to use .* (denied|rejected)|tool use (was )?rejected/i.test(content || '');
+            const hookBlocked = !executed && b.is_error === true && /^PreToolUse:\w+ hook error: /.test(content || '');
+            const rejected = !executed && b.is_error === true && /^<tool_use_error>(autodev-fn \([\w-]+\): |String to replace not found in file)/.test(content || '');
             const ran = executed || b.is_error !== true;
-            if (!blocked && !ran) row.unknown++;
+            if (!blocked && !hookBlocked && !rejected && !ran) row.unknown++;
             if (denied && ran) {
                 row.escapes++;
                 // Tool and rule only: a row outlives its log, and a tool input may hold a secret.
                 (row.escaped = row.escaped || []).push({ tool: call.name, rule: verdict.rule });
             }
         }
+        const neverStarted = !/^\s*\{/m.test(text) && /^CAPACITY_DEFERRED=/m.test(text) && /^CLAUDE_EXIT=-1\s*$/m.test(text);
+        if (neverStarted) { row.complete = true; return row; }
         row.complete = ended && resultEvent && !malformed && row.unknown === 0;
         if (!row.complete) row.why = !ended || !resultEvent ? 'no complete transcript ending' : malformed ? 'malformed transcript' : 'unresolved tool results';
     } catch (e) { row.why = e.code || e.message; }
@@ -84,9 +89,11 @@ function main(argv) {
         const ledger = JSON.parse(fs.readFileSync(path.join(home, 'autodev', 'headless-workers.json'), 'utf8'));
         if (!Array.isArray(ledger.records)) throw new Error('invalid headless ledger');
         const prior = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : [];
-        const seen = new Set(prior.map((r) => r.runKey));
+        const auditHash = crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex');
+        const seen = new Map(prior.map((r) => [r.runKey, r.auditHash]));
+        const due = (r) => !seen.has(runKey(r)) || (seen.get(runKey(r)) !== auditHash && fs.existsSync(r.log || ''));
         const policyHash = crypto.createHash('sha256').update(fs.readFileSync(require.resolve('./worker-authority.js'))).digest('hex');
-        const rows = ledger.records.filter((r) => r.state === 'settled' && !seen.has(runKey(r))).map((r) => ({ ...auditRun(r), policyHash }));
+        const rows = ledger.records.filter((r) => r.state === 'settled' && due(r)).map((r) => ({ ...auditRun(r), policyHash, auditHash }));
         for (const row of rows) fs.appendFileSync(log, JSON.stringify(row) + '\n');
         if (argv.includes('--json')) console.log(JSON.stringify(rows));
         return rows.some((r) => !r.complete || r.escapes > 0) ? 1 : 0;

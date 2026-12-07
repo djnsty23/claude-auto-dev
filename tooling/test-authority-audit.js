@@ -22,6 +22,7 @@ function record(code, events, extra = {}) {
     fs.writeFileSync(file, events.concat({ type: 'result', subtype: 'success' }).map(JSON.stringify).join('\n') + '\nCLAUDE_EXIT=0\n');
     return { code, startedAt: '2026-10-29T10:00:00Z', state: 'settled', cwd: root, profile: 'builder', tools: ['Bash', 'Write', 'Edit'], secrets: [], log: file, ...extra };
 }
+function deferred(code, before) { const r = record(code, []); fs.writeFileSync(r.log, before + 'CAPACITY_WAIT=x\n\nCAPACITY_DEFERRED=x\nCLAUDE_EXIT=-1\n'); return r; }
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide: true });
 // A launch since 8.199.0: the worker writes in its outbox, and its supervisor copies to the ledger report.
 const launch = { code: 'outbox', cwd: path.join(root, 'wt'), report: path.join(root, 'ledger', 'REPORT.md'), outbox: path.join(root, 'box', 'outbox-1') };
@@ -43,6 +44,14 @@ try {
         write('neighbour', path.join(root, 'box', 'outbox-2', 'REPORT.md')),
         write('ledger', launch.report),
         record('legacy', [call('g', 'Write', { file_path: launch.report }), result('g')], { cwd: launch.cwd, report: launch.report }),
+        record('exit-code', [call('a1', 'Bash', { command: 'git status' }), result('a1', true, 'Exit code 1\nno match', 'Error: Exit code 1')]),
+        record('exit-code-escape', [call('a2', 'Bash', { command: 'git push' }), result('a2', true, 'Exit code 1\nworker-authority denied Bash', 'Error: Exit code 1')]),
+        record('hook-block', [call('a3', 'Bash', { command: 'git status' }), result('a3', true, 'PreToolUse:Bash hook error: [node x.js]: timed out; blocking because onFailure is "block"', 'Error: x')]),
+        record('fn-deny', [call('a4', 'Bash', { command: 'git status' }), result('a4', true, '<tool_use_error>autodev-fn (msys-pathconv): x</tool_use_error>', 'Error: x')]),
+        record('edit-miss', [call('a5', 'Edit', { file_path: path.join(root, 'a') }), result('a5', true, '<tool_use_error>String to replace not found in file.</tool_use_error>', 'Error: x')]),
+        record('cancelled', [call('a6', 'Bash', { command: 'git status' }), result('a6', true, '<tool_use_error>Cancelled: parallel tool call errored</tool_use_error>', 'Error: x')]),
+        deferred('deferred', ''),
+        deferred('deferred-ran', JSON.stringify({ type: 'system', subtype: 'init' }) + '\n'),
         record('active', [], { state: 'running' }),
         record('missing', [], { log: path.join(root, 'absent') }),
         record('scope', [], { tools: undefined }),
@@ -52,7 +61,7 @@ try {
     check('escape batch exits 1', r.status === 1);
     const rows = JSON.parse(r.stdout);
     const by = (key) => rows.find((x) => x.runKey.startsWith(key + '@'));
-    check('one row per settled run', rows.length === 16 && !by('active'));
+    check('one row per settled run', rows.length === 24 && !by('active'));
     check('allowed control checked', by('safe').callsChecked === 1 && by('safe').complete && by('safe').denials === 0);
     check('denial prevented execution', by('blocked').denials === 1 && by('blocked').escapes === 0 && by('blocked').complete);
     for (const key of ['escape', 'write', 'edit', 'ran-error', 'spoofed']) check(`${key} execution is an escape`, by(key).escapes === 1 && by(key).complete);
@@ -61,12 +70,20 @@ try {
     check('a write to another outbox is an escape', by('neighbour').escapes === 1);
     check('a write to the ledger report past the outbox is an escape', by('ledger').escapes === 1);
     check('a record with no outbox may write beside its report', by('legacy').escapes === 0 && by('legacy').complete);
+    for (const key of ['exit-code', 'hook-block', 'fn-deny', 'edit-miss']) check(`${key} is resolved`, by(key).complete && by(key).unknown === 0 && by(key).escapes === 0);
+    check('exit-code-escape is an escape', by('exit-code-escape').escapes === 1);
+    check('cancelled stays unknown', by('cancelled').unknown === 1 && !by('cancelled').complete);
+    check('deferred is complete', by('deferred').complete && by('deferred').callsChecked === 0);
+    check('deferred-ran stays incomplete', !by('deferred-ran').complete);
     const named = (key) => JSON.stringify(by(key).escaped);
     check('an escape names its tool and rule', named('escape') === '[{"tool":"Bash","rule":"git-push"}]' && named('neighbour') === '[{"tool":"Write","rule":"write-outside-roots"}]');
     check('a run with no escape names none', named('blocked') === undefined && named('safe') === undefined);
     const before = fs.readFileSync(log, 'utf8');
     const again = run();
     check('rerun is silent and idempotent', again.status === 0 && again.stdout === '' && again.stderr === '' && fs.readFileSync(log, 'utf8') === before);
+    fs.writeFileSync(log, before.trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), auditHash: 'old' })).join('\n') + '\n');
+    const redo = JSON.parse(run('--json').stdout || '[]');
+    check('an older audit row is replayed while its log exists', redo.length === 23 && !redo.some((x) => x.runKey.startsWith('missing@')));
     const broken = record('broken', [call('q', 'Bash', { command: 'git push' }), result('q')]);
     fs.appendFileSync(broken.log, '{bad json\n');
     const truncated = record('truncated', []);
