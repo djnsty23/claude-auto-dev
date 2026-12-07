@@ -13,6 +13,8 @@ const policy = require('./worker-authority.js');
 const { configDir } = require('./claude-paths.js');
 const TOOLS = new Set(['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'PowerShell']);
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
+// worker-authority.json as it stood for every row written before rows carried rulesHash.
+const FIRST_RULES = 'a6c46d4db0fd7bb719ec8633147029257a953f48ef17cbbced8dcec37a98f219';
 const logKey = (r) => { const p = path.resolve(r.log || ''); return process.platform === 'win32' ? p.toLowerCase() : p; };
 const runKey = (r) => `${r.code}@${r.startedAt}`;
 
@@ -99,24 +101,26 @@ function main(argv) {
         const auditHash = sha(fs.readFileSync(__filename));
         const seen = new Map(prior.map((r) => [r.runKey, r]));
         const policyHash = sha(fs.readFileSync(require.resolve('./worker-authority.js')));
-        const rulesHash = sha(fs.readFileSync(require.resolve('./worker-authority.json')));
+        const rulesHash = sha(fs.readFileSync(require.resolve('./worker-authority.json'), 'utf8').replace(/\r/g, ''));
         const users = new Map();
         for (const r of ledger.records) if (r.log) users.set(logKey(r), (users.get(logKey(r)) || 0) + 1);
         const shared = (r) => users.get(logKey(r)) > 1;
         const due = (r) => {
             const old = seen.get(runKey(r));
-            return !old || (old.auditHash !== auditHash && old.policyHash === policyHash && (!old.rulesHash || old.rulesHash === rulesHash) && !shared(r) && fs.existsSync(r.log || ''));
+            return !old || (old.auditHash !== auditHash && old.policyHash === policyHash && (old.rulesHash || FIRST_RULES) === rulesHash && !shared(r) && fs.existsSync(r.log || ''));
         };
-        // A row from before logHash proves its log is unchanged by holding at least as many calls.
-        const sameLog = (row) => {
+        // A row from before logHash needs a log last written before that audit, with no fewer calls.
+        const sameLog = (r, row) => {
             const old = seen.get(row.runKey);
-            return !old || (old.logHash ? old.logHash === row.logHash : row.callsChecked >= old.callsChecked);
+            if (!old) return true;
+            if (old.logHash) return old.logHash === row.logHash;
+            return row.callsChecked >= old.callsChecked && fs.statSync(r.log).mtimeMs <= Date.parse(old.auditedAt);
         };
         const audit = (r) => {
             const row = { ...auditRun(r), policyHash, rulesHash, auditHash };
             return shared(r) ? { ...row, complete: false, why: 'its log is also another run\'s' } : row;
         };
-        const rows = ledger.records.filter((r) => r.state === 'settled' && due(r)).map(audit).filter(sameLog);
+        const rows = ledger.records.filter((r) => r.state === 'settled' && due(r)).map((r) => [r, audit(r)]).filter(([r, row]) => sameLog(r, row)).map(([, row]) => row);
         for (const row of rows) fs.appendFileSync(log, JSON.stringify(row) + '\n');
         if (argv.includes('--json')) console.log(JSON.stringify(rows));
         return rows.some((r) => !r.complete || r.escapes > 0) ? 1 : 0;
@@ -126,4 +130,4 @@ if (require.main === module) {
     try { process.exitCode = main(process.argv.slice(2)); }
     catch (e) { console.error(`authority-audit: ${e.code || e.message}`); process.exitCode = 2; }
 }
-module.exports = { auditRun, main };
+module.exports = { auditRun, main, FIRST_RULES };

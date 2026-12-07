@@ -92,12 +92,17 @@ try {
     // Rewrite every stored row with `change`, rerun, and return what was replayed.
     const replay = (change) => {
         fs.writeFileSync(log, before.trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), ...change })).join('\n') + '\n');
-        return JSON.parse(run('--json').stdout || '[]');
+        const r = run('--json');
+        check('a replay run finishes', r.status === 0 || r.status === 1);
+        return JSON.parse(r.stdout);
     };
+    const FIRST_RULES = 'a6c46d4db0fd7bb719ec8633147029257a953f48ef17cbbced8dcec37a98f219'; // ebe493b6, the only version before 2026-12-08
+    check('rows from before rulesHash are tied to the rules they ran under', require(script).FIRST_RULES === FIRST_RULES);
+    const rulesNow = require('crypto').createHash('sha256').update(fs.readFileSync(path.join(path.dirname(script), 'worker-authority.json'), 'utf8').replace(/\r/g, '')).digest('hex');
     const redo = replay({ auditHash: 'old' });
     check('an older audit row is replayed while its log exists', redo.length === 30 && !redo.some((x) => x.runKey.startsWith('missing@')));
     check('a second run after a replay adds nothing', run('--json').stdout.trim() === '[]');
-    check('a row from before the hashes is replayed', replay({ auditHash: undefined, logHash: undefined, rulesHash: undefined }).length === 30);
+    check('a row from before the hashes is replayed', replay({ auditHash: undefined, logHash: undefined, rulesHash: undefined }).length === (rulesNow === FIRST_RULES ? 30 : 0));
     check('a row under another policy is not replayed', replay({ auditHash: 'old', policyHash: 'other' }).length === 0);
     check('a row under other policy rules is not replayed', replay({ auditHash: 'old', rulesHash: 'other' }).length === 0);
     // Another run takes over the log of the run that escaped.
@@ -106,9 +111,14 @@ try {
     const replayed = (rows) => rows.some((x) => x.runKey.startsWith('escape@'));
     check('control: the escape is replayed from its own log', replayed(redo));
     fs.writeFileSync(escaped.log, fs.readFileSync(records.find((x) => x.code === 'safe').log, 'utf8'));
+    fs.utimesSync(escaped.log, 1, 1);
     check('a replaced log with as many calls never clears an escape', !replayed(replay({ auditHash: 'old' })));
+    fs.utimesSync(escaped.log, new Date(), new Date());
+    const unhashed = { auditHash: 'old', logHash: undefined };
+    check('nor does one written after an unhashed audit', !replayed(replay(unhashed)));
     fs.writeFileSync(escaped.log, TURNED);
-    check('a replaced log with fewer calls never clears an unhashed escape', !replayed(replay({ auditHash: 'old', logHash: undefined })));
+    fs.utimesSync(escaped.log, 1, 1);
+    check('a replaced log with fewer calls never clears an unhashed escape', !replayed(replay(unhashed)));
     fs.writeFileSync(escaped.log, own);
     const taker = { ...records.find((x) => x.code === 'safe'), code: 'taker', log: escaped.log };
     fs.writeFileSync(ledger, JSON.stringify({ records: [...records, taker] }));
