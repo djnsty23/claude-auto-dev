@@ -12,11 +12,13 @@
  *   2. the loss: every clock state file is deleted,
  *   3. `runtime-release.js restore --backup <name>`,
  *   4. every restored file must hash-equal the copied original, and `ask-queue.js status` must
- *      report every intent it reported delivered before, still delivered.
+ *      report every intent it reported delivered before, still delivered. One intent is accepted
+ *      and acknowledged in the copy first, so a live queue with nothing delivered is still tested.
  * The scratch dir is removed afterwards. Nothing live is written but the drill's own row.
  *
  * ROW. One JSON line appended to <claude dir>/autodev/windows/restore-drills.jsonl:
- *   { at, ok, durationMs, files, bytes, intentsDelivered, intentsKept, why }
+ *   { at, ok, durationMs, files, bytes, intentsDelivered, intentsKept, intentsSeeded, why }
+ * intentsDelivered and intentsKept count the seeded intent too.
  * <claude dir> is BRAIN_CLOCK_CLAUDE_DIR, else ~/.claude, the clock's own rule.
  *
  * USAGE. node restore-drill.js [--json]
@@ -64,7 +66,7 @@ function delivered(env) {
 function drill(opts = {}) {
     const now = opts.now || Date.now;
     const t0 = now();
-    const row = { at: new Date(t0).toISOString(), ok: false, durationMs: null, files: 0, bytes: 0, intentsDelivered: null, intentsKept: null, why: null };
+    const row = { at: new Date(t0).toISOString(), ok: false, durationMs: null, files: 0, bytes: 0, intentsDelivered: null, intentsKept: null, intentsSeeded: 0, why: null };
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-drill-'));
     try {
         const claude = path.join(scratch, 'claude');
@@ -83,7 +85,13 @@ function drill(opts = {}) {
         if (fs.existsSync(LIVE_QUEUE)) fs.cpSync(LIVE_QUEUE, queue, { recursive: true });
         const env = { ...process.env, BRAIN_CLOCK_CLAUDE_DIR: claude, AUTODEV_RUNTIME_DIR: path.join(claude, 'autodev', 'runtime'), ASK_QUEUE_DIR: queue };
         delete env.BRAIN_CLOCK_OBSERVERS;
+        const { intentId } = verb(ASK_QUEUE, ['accept', '--source', 'restore-drill', '--key', `seed-${row.at}`, '--body', 'restore drill seed'], env);
+        const { epoch } = verb(ASK_QUEUE, ['claim', '--intent', intentId], env);
+        verb(ASK_QUEUE, ['start', '--intent', intentId, '--epoch', String(epoch)], env);
+        verb(ASK_QUEUE, ['ack', '--intent', intentId, '--epoch', String(epoch), '--receipt', 'restore-drill'], env);
         const before = delivered(env);
+        if (!before.includes(intentId)) throw new Error('the seeded intent never read delivered');
+        row.intentsSeeded = 1;
         row.intentsDelivered = before.length;
 
         const b = verb(RUNTIME_RELEASE, ['backup', '--wait-s', '30'], env);
