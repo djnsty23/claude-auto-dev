@@ -14,6 +14,7 @@ const profile = path.join(root, '.claude');
 const linked = path.join(root, '.claude-b');
 const rule = path.join(profile, 'rules', 'a.md');
 let pass = 0;
+let skipped = 0;
 const failed = [];
 
 // 31,900 of the 32,000 byte budget: 100 bytes of headroom.
@@ -55,6 +56,27 @@ try {
     check('a second profile editing shared rules is refused', 'Edit', edit(rule, 'x'.repeat(200)), 2, OVER, linked);
     check('an Edit whose text is absent is left to the tool', 'Edit', { file_path: rule, old_string: 'ABSENT', new_string: 'x'.repeat(200) }, 0);
 
+    // Only a case-insensitive disk opens the same file under another case.
+    if (fs.existsSync(path.join(profile, 'claude.md'))) {
+        check('claude.md in another case is still the profile CLAUDE.md', 'Edit', edit(path.join(profile, 'claude.md'), 'x'.repeat(200)), 2, OVER);
+        check('a rule named in another case is still that rule', 'Edit', edit(path.join(profile, 'rules', 'A.MD'), 'x'.repeat(200)), 2, OVER);
+    } else skipped = 2;
+
+    // A CLAUDE.md that links to a file with another name is still CLAUDE.md. Windows needs a privilege to link a file.
+    fs.renameSync(path.join(profile, 'CLAUDE.md'), path.join(root, 'shared.md'));
+    let canLink = true;
+    try { fs.symlinkSync(path.join(root, 'shared.md'), path.join(profile, 'CLAUDE.md'), 'file'); } catch (e) { if (e.code !== 'EPERM') throw e; canLink = false; }
+    if (canLink) {
+        check('a linked CLAUDE.md is still the profile CLAUDE.md', 'Edit', edit(path.join(profile, 'CLAUDE.md'), 'x'.repeat(200)), 2, OVER);
+        fs.unlinkSync(path.join(profile, 'CLAUDE.md'));
+    } else skipped++;
+    fs.renameSync(path.join(root, 'shared.md'), path.join(profile, 'CLAUDE.md'));
+
+    // The session's own profile is unreadable, and the default one sharing its rules still counts.
+    fs.writeFileSync(path.join(linked, 'instruction-envelope.json'), '{ broken');
+    check('an unreadable profile does not excuse a readable one', 'Edit', edit(rule, 'x'.repeat(200)), 2, OVER, linked);
+    fs.rmSync(path.join(linked, 'instruction-envelope.json'));
+
     fs.writeFileSync(rule, 'MARK '.repeat(8).padEnd(30900, 'r'));
     check('replace_all counts every replacement', 'Edit', edit(rule, 'x'.repeat(24), true), 2, OVER);
     check('the same Edit without replace_all fits', 'Edit', edit(rule, 'x'.repeat(24)), 0);
@@ -75,4 +97,4 @@ try {
 
 console.log(`\n${pass} passed, ${failed.length} failed`);
 for (const f of failed) console.log(`  ${f}`);
-process.exitCode = failed.length || pass !== 17 ? 1 : 0;
+process.exitCode = failed.length || pass + skipped !== 21 ? 1 : 0;
