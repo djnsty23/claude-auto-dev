@@ -294,6 +294,35 @@ const PRD = { stories: { 'ST-7': { title: 'Add a line', passes: null, acceptance
 }
 
 // ---------------------------------------------------------------------------
+// agy's updater opens a console window unless its last check is recent.
+// ---------------------------------------------------------------------------
+{
+    const home = path.join(root, 'agy-home');
+    const stamp = path.join(home, '.gemini', 'antigravity-cli', 'last_check.timestamp');
+    const old = new Date(Date.now() - 3600000);
+    const age = () => Date.now() - fs.statSync(stamp).mtimeMs;
+    const agy = { kind: 'agy', argv: ['agy'] };
+    const on = { platform: 'win32', env: { USERPROFILE: home } };
+    check('quietUpdater: a missing timestamp is not an error, and none is made', cr.quietUpdater(agy, on) === false && !fs.existsSync(stamp));
+    fs.mkdirSync(path.dirname(stamp), { recursive: true });
+    fs.writeFileSync(stamp, '');
+    fs.utimesSync(stamp, old, old);
+    check('quietUpdater: another reviewer or platform leaves the timestamp alone',
+        !cr.quietUpdater({ kind: 'gemini', argv: ['g'] }, on) && !cr.quietUpdater(agy, { ...on, platform: 'linux' }) && age() > 3000000, String(age()));
+    check('quietUpdater: an agy run on win32 freshens it', cr.quietUpdater(agy, on) === true && age() < 60000, String(age()));
+    if (process.platform === 'win32') {
+        // node stands in for agy.exe: it cannot review, but it is started the way agy is.
+        const exe = path.join(root, 'la', 'agy', 'bin', 'agy.exe');
+        fs.mkdirSync(path.dirname(exe), { recursive: true });
+        try { fs.linkSync(process.execPath, exe); } catch { fs.copyFileSync(process.execPath, exe); }
+        fs.utimesSync(stamp, old, old);
+        const gitDir = path.dirname(spawnSync('where.exe', ['git'], { encoding: 'utf8', windowsHide: true }).stdout.split(/\r?\n/)[0]);
+        const x = run({ noReviewerCmd: true, env: { PATH: gitDir, Path: gitDir, LOCALAPPDATA: path.join(root, 'la'), USERPROFILE: home, AUTODEV_REVIEWER_CMD: '' } });
+        check('a review that starts agy freshens it first', x.receipt && /agy/.test(x.receipt.reviewer) && age() < 60000, `age ${age()} ${x.r.stderr} ${JSON.stringify(x.receipt)}`);
+    } else console.log('SKIP  a review that starts agy freshens it first: win32 only');
+}
+
+// ---------------------------------------------------------------------------
 // Unit tests of the exports.
 // ---------------------------------------------------------------------------
 const good = () => ({ verdict: 'approve', findings: [], checked_clean: ['x'], acceptance: [] });

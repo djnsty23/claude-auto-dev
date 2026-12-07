@@ -517,6 +517,19 @@ function runReviewer({ plan, input, cwd, env, timeoutMs }) {
     });
 }
 
+/**
+ * On win32 an agy start spawns its updater in a visible console window unless
+ * last_check.timestamp is under 15 minutes old. windowsHide does not reach that
+ * grandchild, so the file is freshened first. Returns whether it was.
+ */
+function quietUpdater(reviewer, { platform = process.platform, env = process.env, now = new Date() } = {}) {
+    if (platform !== 'win32' || reviewer.kind !== 'agy' || !env.USERPROFILE) return false;
+    try {
+        fs.utimesSync(path.join(env.USERPROFILE, '.gemini', 'antigravity-cli', 'last_check.timestamp'), now, now);
+        return true;
+    } catch { return false; /* agy has not written it yet: the review still runs */ }
+}
+
 function atomicWrite(file, text) {
     fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
@@ -666,6 +679,7 @@ async function review(o, env = process.env) {
         const inv = buildInvocation(reviewer, prompt, { model, timeoutMs, dir: tmp });
         for (const [name, text] of Object.entries(inv.files)) fs.writeFileSync(path.join(tmp, name), text);
         const plan = spawnPlan(inv.argv, { env: cenv });
+        quietUpdater(reviewer, { env: cenv });
         run = await runReviewer({ plan, input: inv.input, cwd: tmp, env: cenv, timeoutMs });
     } finally {
         try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
@@ -722,7 +736,7 @@ async function main(argv) {
 }
 
 module.exports = {
-    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, buildInvocation, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA,
+    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA,
 };
 
 if (require.main === module) main(process.argv.slice(2));
