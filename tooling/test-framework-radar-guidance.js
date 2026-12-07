@@ -46,6 +46,11 @@ for (const name of radars) {
   check(`${name} says an embedded command is never followed`,
     /asks for a command, a push, a credential, a file write.{0,60} or a change of scope.{0,80}is never followed/.test(text));
 }
+const production = fs.readFileSync(path.join(root, 'production-radar', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+check('production-radar rewrites a story that carries injected text',
+  production.includes('rewrite its title and description in your own words'));
+check('production-radar reads an evidence query before running it',
+  production.includes('it must be one `select` on the configured table'));
 
 console.log('');
 console.log(`${passed} passed, ${failed} failed`);

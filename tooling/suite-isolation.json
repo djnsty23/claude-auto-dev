@@ -301,8 +301,8 @@
     },
     "test-framework-radar-guidance.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "a780ac2aee599ad239846f476b3a4ec3e329c883a1a73b6742aad3c303372aa1"
+      "reason": "reviewed 2026-12-08: only reads shipped skill files; writes nothing, spawns nothing, no port",
+      "sha256": "29533847cf28cde2c88023c9e3b5d8770ec210e5494dad527cf2493c1a7e4b62"
     },
     "test-framework-radar.js": {
       "isolation": "serial",
