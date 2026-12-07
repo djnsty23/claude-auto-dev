@@ -12,6 +12,8 @@
   Trims pass. A change made through the shell is not checked.
 - `worker-reconcile.js` also settles ended headless runs started by hand, which
   nothing settled when they exited without a RESULT line.
+- `live-edit.js` shares one state computation between close polls even when it
+  takes longer than a second.
 
 ## [8.204.0]
 
