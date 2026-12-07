@@ -272,6 +272,34 @@ function resolverOf(file) {
     install(real);
     const ran = run(real);
     check('biome installed: the real npx runs the local install, and its failure blocks', blocked(ran) && /LOCAL_BIOME check \./.test(ran.json.reason));
+
+    // The ESLint fallback, same rule: local install only, and no `run lint` for a script that is not there.
+    const eslint = () => project({ scripts: {}, pending: ['src/app.ts'], extraFiles: { 'eslint.config.js': '' } });
+    const installEslint = (dir) => {
+        const at = path.join(dir, 'node_modules', 'eslint');
+        fs.mkdirSync(at, { recursive: true });
+        fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: 'eslint', version: '0.0.0', bin: { eslint: 'fake-eslint.js' } }));
+        fs.writeFileSync(path.join(at, 'fake-eslint.js'), '#!/usr/bin/env node\nconsole.log("LOCAL_ESLINT " + process.argv.slice(2).join(" ")); process.exit(1);\n', { mode: 0o755 });
+        const dotBin = path.join(dir, 'node_modules', '.bin');
+        fs.mkdirSync(dotBin, { recursive: true });
+        fs.writeFileSync(path.join(dotBin, 'eslint.cmd'), '@node "%~dp0..\\eslint\\fake-eslint.js" %*\r\n');
+        fs.writeFileSync(path.join(dotBin, 'eslint'), '#!/bin/sh\nexec node "$(dirname "$0")/../eslint/fake-eslint.js" "$@"\n', { mode: 0o755 });
+    };
+
+    const noEslint = run(eslint(), { env: shimmed });
+    check('eslint configured but not installed: npx is never called and nothing blocks', noEslint.status === 0 && noEslint.stderr === '' && !blocked(noEslint) && !/NPX_SHIM/.test(noEslint.stdout));
+    check('  and the operator is told lint was not checked', !!noEslint.json && /eslint is configured but not installed/.test(noEslint.json.systemMessage || ''));
+
+    const eslintHere = eslint();
+    installEslint(eslintHere);
+    const eslintAsked = run(eslintHere, { env: shimmed });
+    check('eslint installed: npx is called with --no', blocked(eslintAsked) && /NPX_SHIM --no eslint \./.test(eslintAsked.json.reason));
+    check('  and the absent lint script is not run first', blocked(eslintAsked) && !/Missing script/i.test(eslintAsked.json.reason));
+
+    const eslintReal = eslint();
+    installEslint(eslintReal);
+    const eslintRan = run(eslintReal);
+    check('eslint installed: the real npx runs the local install, and its failure blocks', blocked(eslintRan) && /LOCAL_ESLINT \./.test(eslintRan.json.reason));
 }
 
 // Long output is trimmed, or one noisy run floods the context it is meant to help.
