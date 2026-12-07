@@ -1,5 +1,14 @@
 # Changelog
 
+## [8.205.0]
+
+- `cheap-review.js` marks agy's update check as recent before starting it on
+  Windows, so agy's updater no longer opens a console window. A review no longer
+  updates agy.
+- Publishing a release now installs and activates it on the publishing machine.
+  Exit 3 means published but not active, and `--no-activate` skips the step.
+- The gate queue suites retry liveness reads that a busy machine cannot answer.
+
 ## [8.204.0]
 
 ### Workers and the Brain
