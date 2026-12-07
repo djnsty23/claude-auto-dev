@@ -82,7 +82,8 @@ function drill(opts = {}) {
             row.bytes += fs.statSync(path.join(state, n)).size;
         }
         row.files = names.length;
-        if (fs.existsSync(LIVE_QUEUE)) fs.cpSync(LIVE_QUEUE, queue, { recursive: true });
+        // A copied link would still point at the live queue, and the seed below writes.
+        if (fs.existsSync(LIVE_QUEUE)) fs.cpSync(fs.realpathSync(LIVE_QUEUE), queue, { recursive: true, dereference: true });
         const env = { ...process.env, BRAIN_CLOCK_CLAUDE_DIR: claude, AUTODEV_RUNTIME_DIR: path.join(claude, 'autodev', 'runtime'), ASK_QUEUE_DIR: queue };
         delete env.BRAIN_CLOCK_OBSERVERS;
         const { intentId } = verb(ASK_QUEUE, ['accept', '--source', 'restore-drill', '--key', `seed-${row.at}`, '--body', 'restore drill seed'], env);
