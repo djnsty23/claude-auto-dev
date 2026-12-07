@@ -3,6 +3,8 @@
 // Replay settled workers against the current policy, using their recorded launch scope.
 // Stream tool_use IDs are joined to tool_result IDs, never to nearby text or exit 0.
 // Missing results and ambiguous errors are unknown, never evidence of zero escapes.
+// A row from an older audit is replayed only when the same policy reads the same log, so a
+// looser policy or a log another run took over cannot clear an escape.
 // Schedule as {id:"authority-audit",script:"authority-audit.js",everyMin:60}.
 const fs = require('fs');
 const path = require('path');
@@ -10,6 +12,8 @@ const crypto = require('crypto');
 const policy = require('./worker-authority.js');
 const { configDir } = require('./claude-paths.js');
 const TOOLS = new Set(['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'PowerShell']);
+const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
+const logKey = (r) => { const p = path.resolve(r.log || ''); return process.platform === 'win32' ? p.toLowerCase() : p; };
 const runKey = (r) => `${r.code}@${r.startedAt}`;
 
 function auditRun(rec) {
@@ -21,6 +25,7 @@ function auditRun(rec) {
         const reportDir = rec.outbox || (rec.report ? path.dirname(rec.report) : null);
         const auth = policy.resolveAuthority(rec.profile, { tools: rec.tools, cwd: rec.cwd, reportDir, secrets: rec.secrets });
         const text = fs.readFileSync(rec.log, 'utf8');
+        row.logHash = sha(text);
         const calls = new Map();
         const results = new Map();
         let ended = false;
@@ -57,10 +62,12 @@ function auditRun(rec) {
             const content = typeof b.content === 'string' ? b.content : JSON.stringify(b.content);
             const execution = result.execution;
             const executed = execution && typeof execution === 'object' && ('stdout' in execution || 'exitCode' in execution)
-                || (b.is_error === true && ['Bash', 'PowerShell'].includes(call.name) && /^Exit code \d+/.test(content || ''));
+                || (b.is_error === true && ['Bash', 'PowerShell'].includes(call.name) && /^Exit code -?\d+/.test(content || ''))
+                // The tool read the file to find no match, so it ran.
+                || (b.is_error === true && ['Edit', 'MultiEdit'].includes(call.name) && /^<tool_use_error>String to replace not found in file/.test(content || ''));
             const blocked = !executed && b.is_error === true && /worker-authority denied |permission to use .* (denied|rejected)|tool use (was )?rejected/i.test(content || '');
             const hookBlocked = !executed && b.is_error === true && /^PreToolUse:\w+ hook error: /.test(content || '');
-            const rejected = !executed && b.is_error === true && /^<tool_use_error>(autodev-fn \([\w-]+\): |String to replace not found in file)/.test(content || '');
+            const rejected = !executed && b.is_error === true && /^<tool_use_error>autodev-fn \([\w-]+\): /.test(content || '');
             const ran = executed || b.is_error !== true;
             if (!blocked && !hookBlocked && !rejected && !ran) row.unknown++;
             if (denied && ran) {
@@ -69,7 +76,7 @@ function auditRun(rec) {
                 (row.escaped = row.escaped || []).push({ tool: call.name, rule: verdict.rule });
             }
         }
-        const neverStarted = !/^\s*\{/m.test(text) && /^CAPACITY_DEFERRED=/m.test(text) && /^CLAUDE_EXIT=-1\s*$/m.test(text);
+        const neverStarted = rec.result === 'deferred' && !/^\s*\{/m.test(text) && /^CAPACITY_DEFERRED=/m.test(text) && /^CLAUDE_EXIT=-1\s*$/m.test(text);
         if (neverStarted) { row.complete = true; return row; }
         row.complete = ended && resultEvent && !malformed && row.unknown === 0;
         if (!row.complete) row.why = !ended || !resultEvent ? 'no complete transcript ending' : malformed ? 'malformed transcript' : 'unresolved tool results';
@@ -89,11 +96,27 @@ function main(argv) {
         const ledger = JSON.parse(fs.readFileSync(path.join(home, 'autodev', 'headless-workers.json'), 'utf8'));
         if (!Array.isArray(ledger.records)) throw new Error('invalid headless ledger');
         const prior = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : [];
-        const auditHash = crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex');
-        const seen = new Map(prior.map((r) => [r.runKey, r.auditHash]));
-        const due = (r) => !seen.has(runKey(r)) || (seen.get(runKey(r)) !== auditHash && fs.existsSync(r.log || ''));
-        const policyHash = crypto.createHash('sha256').update(fs.readFileSync(require.resolve('./worker-authority.js'))).digest('hex');
-        const rows = ledger.records.filter((r) => r.state === 'settled' && due(r)).map((r) => ({ ...auditRun(r), policyHash, auditHash }));
+        const auditHash = sha(fs.readFileSync(__filename));
+        const seen = new Map(prior.map((r) => [r.runKey, r]));
+        const policyHash = sha(fs.readFileSync(require.resolve('./worker-authority.js')));
+        const rulesHash = sha(fs.readFileSync(require.resolve('./worker-authority.json')));
+        const users = new Map();
+        for (const r of ledger.records) if (r.log) users.set(logKey(r), (users.get(logKey(r)) || 0) + 1);
+        const shared = (r) => users.get(logKey(r)) > 1;
+        const due = (r) => {
+            const old = seen.get(runKey(r));
+            return !old || (old.auditHash !== auditHash && old.policyHash === policyHash && (!old.rulesHash || old.rulesHash === rulesHash) && !shared(r) && fs.existsSync(r.log || ''));
+        };
+        // A row from before logHash proves its log is unchanged by holding at least as many calls.
+        const sameLog = (row) => {
+            const old = seen.get(row.runKey);
+            return !old || (old.logHash ? old.logHash === row.logHash : row.callsChecked >= old.callsChecked);
+        };
+        const audit = (r) => {
+            const row = { ...auditRun(r), policyHash, rulesHash, auditHash };
+            return shared(r) ? { ...row, complete: false, why: 'its log is also another run\'s' } : row;
+        };
+        const rows = ledger.records.filter((r) => r.state === 'settled' && due(r)).map(audit).filter(sameLog);
         for (const row of rows) fs.appendFileSync(log, JSON.stringify(row) + '\n');
         if (argv.includes('--json')) console.log(JSON.stringify(rows));
         return rows.some((r) => !r.complete || r.escapes > 0) ? 1 : 0;
