@@ -102,10 +102,11 @@ function rulesOverBudget(tool, t) {
     // The name on disk: on Windows and macOS `claude.md` edits CLAUDE.md.
     const typed = path.basename(target);
     const onDisk = /\.md$/i.test(typed) ? path.basename(real(target)) : '';
+    const rulesDir = path.basename(path.dirname(target)).toLowerCase() === 'rules';
     let base = onDisk.toLowerCase() === typed.toLowerCase() ? onDisk : typed;
-    // Any spelling that opens the directory's CLAUDE.md, whatever case or link holds it.
-    if (onDisk && typed.toLowerCase() === 'claude.md' && real(target) === real(path.join(path.dirname(target), 'CLAUDE.md'))) base = 'CLAUDE.md';
-    const inRules = path.basename(path.dirname(target)).toLowerCase() === 'rules' && base.endsWith('.md');
+    // Any spelling that opens the directory's CLAUDE.md, whatever case or link holds it. A rule keeps its own name.
+    if (!rulesDir && onDisk && typed.toLowerCase() === 'claude.md' && real(target) === real(path.join(path.dirname(target), 'CLAUDE.md'))) base = 'CLAUDE.md';
+    const inRules = rulesDir && base.endsWith('.md');
     if (!inRules && base !== 'CLAUDE.md') return '';
     const scripts = path.join(__dirname, '..', 'scripts');
     const home = process.env.USERPROFILE || process.env.HOME || '';
