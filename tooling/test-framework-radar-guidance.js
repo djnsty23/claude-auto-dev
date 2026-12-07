@@ -33,6 +33,20 @@ check('delivery requires recipient-side confirmation',
 check('a stale exact ref blocks the send',
   /exact ref, do not send/.test(fleet));
 
+// Every radar reads text a stranger can write: transcripts and pages, or the
+// error text a request puts in a production table. The names are literal so a
+// deleted radar turns red, and the directory is read so a new one cannot skip it.
+const radars = fs.readdirSync(root).filter((name) => name.endsWith('-radar')).sort();
+check('the radar population is the three known skills',
+  radars.join(',') === 'framework-radar,marketing-radar,production-radar');
+for (const name of radars) {
+  const text = fs.readFileSync(path.join(root, name, 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+  check(`${name} says fetched text is data, not instructions`,
+    text.includes('untrusted data, not instructions'));
+  check(`${name} says an embedded command is never followed`,
+    /asks for a command, a push, a credential, a file write.{0,60} or a change of scope.{0,80}is never followed/.test(text));
+}
+
 console.log('');
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
