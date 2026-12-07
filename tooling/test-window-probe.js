@@ -542,7 +542,7 @@ try {
     check('capacity-window: 5 GiB a day on 600 GiB free stays inside the reserve', csr.status === 0 && /^window=capacity-window covered=14\/14 violations=0 /m.test(csr.out), csr.out);
     // A17: the real drill row, a window with no drill, and a row marked passed against its own numbers.
     const rd = realDrill();
-    check('recovery-window: the real drill row passes with the fields the spec reads', rd.ok === true && rd.files === 2 && rd.intentsDelivered === 0 && rd.intentsKept === 0
+    check('recovery-window: the real drill row passes with the fields the spec reads', rd.ok === true && rd.files === 2 && rd.intentsSeeded === 1 && rd.intentsDelivered === 1 && rd.intentsKept === 1
         && Number.isFinite(rd.durationMs) && rd.why === null, JSON.stringify(rd));
     const rn = home();
     FIX['recovery-window'](rn, { noDrill: true });
