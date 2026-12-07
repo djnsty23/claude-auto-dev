@@ -98,14 +98,18 @@ const LINT_CONFIG_NAMES = new Set([
 /** The refusal text when this edit grows the always-on rules past their budget, else ''. */
 function rulesOverBudget(tool, t) {
     const target = path.resolve(t.file_path || '');
-    const base = path.basename(target);
+    const real = (p) => { try { return fs.realpathSync.native(p); } catch { return ''; } };
+    // The name on disk: on Windows and macOS `claude.md` edits CLAUDE.md.
+    const typed = path.basename(target);
+    const onDisk = /\.md$/i.test(typed) ? path.basename(real(target)) : '';
+    const base = onDisk.toLowerCase() === typed.toLowerCase() ? onDisk : typed;
     const inRules = path.basename(path.dirname(target)).toLowerCase() === 'rules' && base.endsWith('.md');
     if (!inRules && base !== 'CLAUDE.md') return '';
     const scripts = path.join(__dirname, '..', 'scripts');
     const home = process.env.USERPROFILE || process.env.HOME || '';
     const profiles = new Set([require(path.join(scripts, 'claude-paths.js')).configDir(process.env), home && path.join(home, '.claude')].filter(Boolean));
-    const real = (p) => { try { return fs.realpathSync.native(p); } catch { return ''; } };
-    for (const configDir of profiles) {
+    // One unreadable profile must not excuse the others.
+    for (const configDir of profiles) try {
         // Compared resolved, because one profile's rules folder can be a link to another's.
         const owner = real(inRules ? path.join(configDir, 'rules') : configDir);
         if (!owner || owner !== real(path.dirname(target))) continue;
@@ -125,7 +129,7 @@ function rulesOverBudget(tool, t) {
         if (r.after.rulesTotal > r.budget && r.after.rulesTotal > r.before.rulesTotal) {
             return `Blocked: the always-loaded rules would be ${r.after.rulesTotal} bytes, over the ${r.budget} budget (now ${r.before.rulesTotal}). Trim at least ${r.after.rulesTotal - r.budget} bytes first, then make this edit.\n`;
         }
-    }
+    } catch { /* unreadable profile: not a reason to block */ }
     return '';
 }
 

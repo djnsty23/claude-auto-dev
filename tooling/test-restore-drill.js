@@ -31,7 +31,7 @@ const state = path.join(live, 'autodev', 'brain-clock');
 const log = path.join(live, 'autodev', 'windows', 'restore-drills.jsonl');
 const env = { ...process.env, BRAIN_CLOCK_CLAUDE_DIR: live, HOME: root, USERPROFILE: root };
 for (const k of ['AUTODEV_RUNTIME_DIR', 'ASK_QUEUE_DIR', 'ASK_QUEUE_BOARD', 'BRAIN_CLOCK_OBSERVERS']) delete env[k];
-const drill = () => spawnSync(process.execPath, [DRILL], { env, encoding: 'utf8', timeout: 120000 });
+const drill = (extra = {}) => spawnSync(process.execPath, [DRILL], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 120000 });
 const rows = () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const last = () => rows().slice(-1)[0] || {};
 const q = (...a) => { const r = spawnSync(process.execPath, [QUEUE, ...a], { env, encoding: 'utf8', timeout: 30000 }); return JSON.parse(r.stdout.trim().split('\n').pop()); };
@@ -66,8 +66,8 @@ try {
     const before = tree(live);
     r = drill();
     const row = last();
-    check('a drill on readable state passes: exit 0, the state files and the delivered intent counted',
-        r.status === 0 && /^restore-drill: PASS 3 files, 1 of 1 delivered intents kept/.test(r.stdout) && row.ok === true && row.files === 3 && row.intentsDelivered === 1 && row.intentsKept === 1 && row.why === null,
+    check('a drill on readable state passes: exit 0, the state files, the delivered intent and the seeded one counted',
+        r.status === 0 && /^restore-drill: PASS 3 files, 2 of 2 delivered intents kept/.test(r.stdout) && row.ok === true && row.files === 3 && row.intentsDelivered === 2 && row.intentsKept === 2 && row.intentsSeeded === 1 && row.why === null,
         r.stdout + r.stderr + JSON.stringify(row));
     check('the row carries a duration under the 60 minute limit', Number.isFinite(row.durationMs) && row.durationMs >= 0 && row.durationMs < 60 * 60 * 1000, JSON.stringify(row));
     const after = tree(live);
@@ -77,6 +77,18 @@ try {
 
     r = drill();
     check('every drill appends exactly one row', rows().length === 3, rows().length);
+
+    // The seed is the only delivered intent here, and a planted restore loses it.
+    const liveQueue = path.join(live, 'autodev', 'ask-queue');
+    fs.rmSync(liveQueue, { recursive: true, force: true });
+    r = drill();
+    check('an empty live queue still drills one delivered intent, and gains nothing',
+        r.status === 0 && last().intentsDelivered === 1 && last().intentsKept === 1 && !fs.existsSync(liveQueue), r.stdout + r.stderr);
+    const plant = path.join(root, 'plant.js');
+    fs.writeFileSync(plant, "if (require('path').basename(process.argv[1] || '') === 'runtime-release.js' && process.argv[2] === 'restore') require('fs').rmSync(require('path').join(process.env.ASK_QUEUE_DIR, 'intents'), { recursive: true, force: true });");
+    r = drill({ NODE_OPTIONS: `--require "${plant.split(path.sep).join('/')}"` });
+    check('a restore that loses the seeded intent fails the drill',
+        r.status === 1 && last().ok === false && last().intentsKept === 0 && (last().why || '').includes('1 delivered intent(s) were no longer delivered'), r.stdout + r.stderr + JSON.stringify(last()));
 
     fs.rmSync(path.dirname(log), { recursive: true, force: true });
     fs.mkdirSync(path.dirname(path.dirname(log)), { recursive: true });
