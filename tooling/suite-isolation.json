@@ -14,13 +14,13 @@
     },
     "test-archive-path-durability.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git init, add (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "36d34aa64c94285541253d213329e9e0ad4bcec7ce75e56854f3aca9fa4d9169"
+      "reason": "audit 2026-12-08: git-write: git init, add (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "4aceac5c5c9d73b1a374944f09c9d0bb2b97602894cc612f264ef5dbb3a32e01"
     },
     "test-archive-prd.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: loads plugin code in-process without overriding the profile. Ambiguous or shared side effects run alone",
-      "sha256": "efa49f4d7714837fd71dae37d5d1c53d4bcbe42e0fe62aa2a42c3559498fff5b"
+      "reason": "audit 2026-12-08: profile: loads plugin code in-process without overriding the profile. Ambiguous or shared side effects run alone",
+      "sha256": "86f9d6f3eac80173353cb54e4bca59288acae0284e5b90cae60538feddfafcd7"
     },
     "test-argv-injection.js": {
       "isolation": "serial",
@@ -39,8 +39,8 @@
     },
     "test-auth-matrix.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "2f07453df9e1b79ba9c12380ab494f1733315184bca56caf1591a3ace7956f25"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "ec817ae2e912020c7dfc07d0595bfe8fa3c8b755e4e1abe1649e67ce05bf3658"
     },
     "test-auto-brain-survey.js": {
       "isolation": "serial",
@@ -59,8 +59,8 @@
     },
     "test-brain-judge.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync, mkdirSync, appendFileSync, unlinkSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "909431d5d1810f3126b21da01103719bb38b22869b6b03b9d176ca8c60600faf"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync, mkdirSync, appendFileSync, rmSync, unlinkSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "9bf4aa700c65dc62cd785ee4fe99c86dbc6f90fff5da2ddf5d8c9f106733a107"
     },
     "test-brain-panels.js": {
       "isolation": "serial",
@@ -74,8 +74,8 @@
     },
     "test-check-brain-role.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "251fdfd53b3e9c247604a31786d9989d55fecffa3a4be03d8504322dfd209b5f"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "09debb9d3feca2568a6a79bd02b362597f251cd579305577d4940a0c46e7a2a2"
     },
     "test-check-branch-landed.js": {
       "isolation": "serial",
@@ -89,8 +89,8 @@
     },
     "test-check-claude-md.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: copyFileSync, cpSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "465566fe907c04d3857179eeb88c405a602a19a77ca506aaca65581050af0ac0"
+      "reason": "audit 2026-12-08: repo-write: copyFileSync, cpSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "8738342405906a06d352cfdea1fa2c3f560fb73ed291d17d14c7cf1d07804a91"
     },
     "test-check-conflict-markers.js": {
       "isolation": "serial",
@@ -109,8 +109,8 @@
     },
     "test-check-doc-staleness.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "bf027efcbaba0eee5a5d1146bf329a2ef991cdb4a19e5d31da92509b16b21d4f"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "cc292588c50233e20417132a99ac2c700dd3184f529c7c55b08d9a4c4f02b065"
     },
     "test-check-hook-parse.js": {
       "isolation": "serial",
@@ -119,8 +119,8 @@
     },
     "test-check-pr-ready.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "774c9e6c8488b5d192f86b9213c1b931727c203f65705aec323fac6ab1587fc9"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "b4a4441937ee0b4b8e16a654f945379c2e6ac627bb36f6c3f63e1d110e7f587b"
     },
     "test-check-queue-freshness.js": {
       "isolation": "serial",
@@ -139,8 +139,8 @@
     },
     "test-check-suites-can-fail.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: copyFileSync on a path built from the repo root; git-write: git worktree; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR; nested-runner: drives check-suites-can-fail. Ambiguous or shared side effects run alone",
-      "sha256": "7254cdc6f3430bd6d2dc7942cce68407b4c3402782c609fb61ff4f6794d250bb"
+      "reason": "audit 2026-12-08: repo-write: copyFileSync on a path built from the repo root; git-write: git worktree; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR; nested-runner: drives check-suites-can-fail, test-all.js. Ambiguous or shared side effects run alone",
+      "sha256": "18c3b0196484c168e085a8d051fea4f22db9548fd457d6863c7ebadf76d4cbc4"
     },
     "test-claude-paths.js": {
       "isolation": "parallel",
@@ -216,8 +216,8 @@
     },
     "test-find-shared-rmw.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: unlinkSync on a path built from the repo root; profile: reads the home directory without overriding HOME or USERPROFILE; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "5f756ac89c1c0fe8bf17e393ab1bfba91de65997af0df76a48fec0b0b253f6b8"
+      "reason": "audit 2026-12-08: repo-write: unlinkSync on a path built from the repo root; profile: reads the home directory without overriding HOME or USERPROFILE; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "c0dc4d92e2342bf360378de98addab0b943efd7006bef698400ecc2e7e3a29d6"
     },
     "test-fleet-board-entrypoints.js": {
       "isolation": "parallel",
@@ -251,8 +251,8 @@
     },
     "test-fleet-notify.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: appendFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "b43c508e7dd14465bb7aabf30e50b41bc247fa37051ea140d58a766a7675d12c"
+      "reason": "audit 2026-12-08: repo-write: appendFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "f4a61f7e6e159bf5ec876f3af6e4dad7f33ba4aa7c53aaeb18af295d51e81f42"
     },
     "test-fleet-overlap.js": {
       "isolation": "serial",
@@ -311,13 +311,13 @@
     },
     "test-frontier.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: copyFileSync on a path built from the repo root; nested-runner: drives test-all.js, find-untested-functions; npm: spawns npm. Ambiguous or shared side effects run alone",
-      "sha256": "c5868a11d247940f7979346ada0e1d5e05347c6cf948dff20f7bf8e0bb107c41"
+      "reason": "audit 2026-12-08: repo-write: mkdirSync, writeFileSync, copyFileSync on a path built from the repo root; nested-runner: drives test-all.js, find-untested-functions; npm: spawns npm. Ambiguous or shared side effects run alone",
+      "sha256": "cfc1cd7f36a7e333b200674bd6a28de89ea832a71e537e1da03446b35a77fb2d"
     },
     "test-full-gate-queue.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync, utimesSync on a path built from the repo root; nested-runner: drives full-gate-queue. Ambiguous or shared side effects run alone",
-      "sha256": "d6e810977ac2b2e823c3b5e1d53982ce162ab0e1d349f8fd60bb037f99a59fd1"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync, utimesSync, copyFileSync on a path built from the repo root; nested-runner: drives full-gate-queue. Ambiguous or shared side effects run alone",
+      "sha256": "3ec62583ff4fc44168365aa640c385e01bb6b97396510a5f7b546139ebfa174f"
     },
     "test-function-json-exit.js": {
       "isolation": "serial",
@@ -331,8 +331,8 @@
     },
     "test-gate-lock.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: renameSync, rmSync on a path built from the repo root; nested-runner: drives gate-lock. Ambiguous or shared side effects run alone",
-      "sha256": "53956a0d0c669d60c1ffa443eed0a38bbcacc75d9a73d403ec75773f2a7415de"
+      "reason": "audit 2026-12-08: repo-write: renameSync, rmSync on a path built from the repo root; nested-runner: drives gate-lock. Ambiguous or shared side effects run alone",
+      "sha256": "6a923e16d15d99bcfb2f312892128e7410b3d0b4f94cfe87af465ab085282a14"
     },
     "test-generate-agents-md.js": {
       "isolation": "serial",
@@ -359,33 +359,33 @@
     },
     "test-headless-guard.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: npm: spawns npm. Ambiguous or shared side effects run alone",
-      "sha256": "3a744af2b05e7a5017bffb6684cf0c4860d34780916acb787aea9feb731524c6"
+      "reason": "audit 2026-12-08: npm: spawns npm. Ambiguous or shared side effects run alone",
+      "sha256": "da2ac0cee13f84741e3c3684c9362442fbfc7a419c0004f2a4021d55434c0ece"
     },
     "test-headless-worker.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: copyFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "774e4e0b164285fa9f97e88e3acffb2b1a62999b26d39f3a67eb2259aedfccf4"
+      "reason": "audit 2026-12-08: repo-write: mkdirSync, writeFileSync, linkSync, unlinkSync, utimesSync, renameSync, rmSync, copyFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "cf529341392acb41e8cf83a35ea907e1ceac59e72978776a785840fd58dec609"
     },
     "test-hook-budget.js": {
       "isolation": "serial",
       "reason": "reviewed 2026-10-13: writes only under its mkdtemp sandbox and a temp git project, as before. It now also judges wall time per hook and per event, and overlapping suites inflate wall time past what the interleaved floor and the capped scale absorb, so it runs alone",
-      "sha256": "0988d89be4cc73700d547da5baa3e602c9b8e9493f20611ec04266edb9cfd38e"
+      "sha256": "f97a8067a00e3877e1a4ad0a5235244bbb55941e6e8713e565e79d497c477f3e"
     },
     "test-hook-execution-evidence.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: cpSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "b23e9a8b0f0c116e9103ed13d8361d7cab7ba3b5507d7e9f46a83963eb0e969b"
+      "reason": "audit 2026-12-08: repo-write: cpSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "b726225229001dd141b5d5b6e923cd3e228a25bfc3a95cc9a3a996f151508ba2"
     },
     "test-hooks-module.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git commit, add, worktree; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "6ac2284da0d321dac2d7d0d22c17ab945789883fdca2d42c26a71873ca592362"
+      "reason": "audit 2026-12-08: git-write: git commit, add, worktree; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "5cf00024381f8cb8ee3fa6e75151df75bdde2ce3236ed6ed74abc5318163426d"
     },
     "test-hooks-profile.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "ab5128644d8689f9bd94f794ee388e2d1c380078f7308fe35ace3ac64f606cc4"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "edc66ae432bb888886c1e3c03b473ad82f247c4acdc686824746ab9658197c14"
     },
     "test-idle-with-queue.js": {
       "isolation": "parallel",
@@ -409,8 +409,8 @@
     },
     "test-knowledge-injection.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: cpSync on a path built from the repo root; npm: spawns npm. Ambiguous or shared side effects run alone",
-      "sha256": "9ba78f700535839e1cc534c8df5b61ba8696b750ac2a393239d4a154812cf6cb"
+      "reason": "audit 2026-12-08: repo-write: cpSync on a path built from the repo root; npm: spawns npm. Ambiguous or shared side effects run alone",
+      "sha256": "dbe69a2ef24f0827caf5ca31f0e5a1b7a46240df05e19cb6da43ac490deaba78"
     },
     "test-knowledge.js": {
       "isolation": "parallel",
@@ -419,8 +419,8 @@
     },
     "test-marketing-radar.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "e1a81a92b5df975ccf1dfa8a8bbf03b734751d32c353f0380d51ebc0942efc03"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "2d8234e13d71745f4d3cf18ca8df81ab0862634aca47d162634511b5a53e340e"
     },
     "test-mem-dashboard.js": {
       "isolation": "parallel",
@@ -454,8 +454,8 @@
     },
     "test-memory-session-end.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: mkdirSync, writeFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "b47a8014f6951330f51f290f549a895544e3d11c4b40e7d7c92bdcb4b8ef3129"
+      "reason": "audit 2026-12-08: repo-write: mkdirSync, writeFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "bbe14805aebd83bc61671b081ee133be8e8546cca4b93602b2f2d354133b2c06"
     },
     "test-mine-fixes.js": {
       "isolation": "serial",
@@ -530,12 +530,12 @@
     "test-no-private-names.js": {
       "isolation": "serial",
       "reason": "serial seed: writes an untracked probe file at the repo root and runs the gate over the whole tree",
-      "sha256": "29ab8575ed44426f754aabc7c86a2564c352cf3cd54de583c42f27f95f65c725"
+      "sha256": "56a637e8bb12e12fa09a1d67bed46341b4d1c753d501f739b1809e8fa7a54ea2"
     },
     "test-observation-classifier.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git commit; profile: loads plugin code in-process without overriding the profile; npm: spawns npm. Ambiguous or shared side effects run alone",
-      "sha256": "86510fe1d6465e1596859ba3c3500f46e0b144680236283ac7724c89e9894372"
+      "reason": "audit 2026-12-08: git-write: git commit; profile: loads plugin code in-process without overriding the profile; npm: spawns npm. Ambiguous or shared side effects run alone",
+      "sha256": "558c76f954a5a18369830e2bc7abae75fbae5c1e4fcbd5f0573a3757019841e9"
     },
     "test-orphan-checks.js": {
       "isolation": "serial",
@@ -544,13 +544,13 @@
     },
     "test-panel-recommendation.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "81aa948db5d5b55263109c87b4a0730dbbc94dbe810eb955be961e39a7b4ae00"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "37cec531bc100f8f38bba0af3bcc6a0ff6f84bb0cff1750825613b27d9c715fd"
     },
     "test-parity-capture.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "3077927fe1a08d5b0f473f54acca2f97b3492041ac0556e3c7b0340bd1b3f861"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "d26c522141db0ec016488851d0faf5bfc8d76308e7651d7eb4b4072a07fc6a9b"
     },
     "test-path-filter-deadlock.js": {
       "isolation": "serial",
@@ -559,8 +559,8 @@
     },
     "test-peer-message-budget.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "1e6eaec79e73e3c7aaa552dece72e7491ae8bd16a4c9f6db5b28407bc476a032"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "dd1aa571533315091a71836e36ee8bb9120bb76778701f99fcd2f5ec2ae0d8cd"
     },
     "test-peer-queue-check.js": {
       "isolation": "parallel",
@@ -569,8 +569,8 @@
     },
     "test-peer-send-ledger.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "1ba71587cee63b56a7c16747648ef2a1dff5815a1199c4c529d8ce72e5c74e87"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "9478eea093c9d72273f003d0408cf4f29c1ec7ead37b5d3ba96304d5f44ab3f0"
     },
     "test-plugin-drift.js": {
       "isolation": "parallel",
@@ -602,8 +602,8 @@
     },
     "test-prd-mark-needs-setup.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "84ecd075c6356e9176797d8fffde315ad78f851501bc4348d92ca7e11a8ab778"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "064db824910503644838f95363d1a929c350a1cf7dfeb692436aacf242c591b9"
     },
     "test-prd-states.js": {
       "isolation": "serial",
@@ -622,8 +622,8 @@
     },
     "test-production-signals.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync, mkdirSync, rmSync on a path built from the repo root; git-write: git init, add (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "1a1c6e568bdbca226562f6913eea63addb871f75bf4482145c85e286a33d09bd"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync, mkdirSync, rmSync on a path built from the repo root; git-write: git init, add (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR; profile: a child is given process.env unchanged. Ambiguous or shared side effects run alone",
+      "sha256": "199fd909b5d36fdc376c8c8b19535031e153d237e12f54735bd42b0dfae4093e"
     },
     "test-push-authorisation.js": {
       "isolation": "serial",
@@ -632,8 +632,8 @@
     },
     "test-queue-drained.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git commit, add; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR; npm: spawns npm. Ambiguous or shared side effects run alone",
-      "sha256": "6b75b0cd1470a3898f9f7a23bb2c7717e12e99e07290ba6dfdb25afb685791fd"
+      "reason": "audit 2026-12-08: git-write: git commit, add; npm: spawns npm. Ambiguous or shared side effects run alone",
+      "sha256": "cec105a3ec51a030aced7dff9d3838f20daad935bb3e627b36b872ddb9b9695c"
     },
     "test-quota-burn.js": {
       "isolation": "parallel",
@@ -672,13 +672,13 @@
     },
     "test-rendered-layout-gate.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "3c763a4451f82e54b86633fa00798221515d07e31de5cac17d7c739e0e013f51"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "de3185a628cc4c46dc4ff72b83ca6f46dc0af42a4a797ebe9a40eedece684b07"
     },
     "test-runner-evidence.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: mkdirSync, copyFileSync, writeFileSync, appendFileSync, unlinkSync on a path built from the repo root; git-write: git commit; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR; nested-runner: drives test-all.js, coverage-receipt, find-untested-functions. Ambiguous or shared side effects run alone",
-      "sha256": "956a2ac17c8832336fb627bd4c52df2de47ba218698dd41ae873bde5082e5777"
+      "reason": "audit 2026-12-08: repo-write: mkdirSync, copyFileSync, writeFileSync, appendFileSync, unlinkSync on a path built from the repo root; git-write: git commit; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR; nested-runner: drives test-all.js, coverage-receipt, find-untested-functions. Ambiguous or shared side effects run alone",
+      "sha256": "0e114ccd52c73a456174e45e5d1cab24f35356601e99e26f7fe5bff9731f08a5"
     },
     "test-runner-guard.js": {
       "isolation": "serial",
@@ -692,13 +692,13 @@
     },
     "test-scheduled-verdicts.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "0c934c0956c824b7aedea0fb8623b543efc550fc243d435b7042687ecb45e546"
+      "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "21bf942c607a2aa845d61b00a914ab575722e3d000f5340ece931a8757caa9c1"
     },
     "test-security-gate.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git init (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "36dbaee822a9cdb446fbe9496bf4689be9c4827bba559735fc3b8841e642a0c5"
+      "reason": "audit 2026-12-08: git-write: git init (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "5ba3bb2ea341b9d953f897fe2548dcca306a061d499d1a55c44f997723ef30a4"
     },
     "test-semantic-search.js": {
       "isolation": "parallel",
@@ -707,8 +707,8 @@
     },
     "test-session-carrier.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "76b3d465364e54a2323057715f44ec6f0a53a4df6c6f1ef900d322759680cbe9"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "87a7f116cc95ffc346e9d572725b9f35a20bc3e3baa1c61b91423daf06a1623f"
     },
     "test-session-env-dedupe.js": {
       "isolation": "serial",
@@ -746,18 +746,18 @@
     },
     "test-session-sweep.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: mkdirSync, writeFileSync, utimesSync on a path built from the repo root; git-write: git init, clone, config, add, commit, push, worktree, update-ref (a fixture repo is initialised; every call must target it). Ambiguous or shared side effects run alone",
-      "sha256": "78fc342922c93cd649b15602642cca85b2ac8fc2fc20e55559ef5b196fc804da"
+      "reason": "audit 2026-12-08: repo-write: mkdirSync, writeFileSync, utimesSync, unlinkSync, symlinkSync, rmSync, rmdirSync, appendFileSync, linkSync on a path built from the repo root; git-write: git config, worktree, checkout, add, commit, push, clone, reset, init, update-ref (a fixture repo is initialised; every call must target it). Ambiguous or shared side effects run alone",
+      "sha256": "8fcf26cda32e508dee1a06562384da7dc37aa0db42823390489c67f6314430ed"
     },
     "test-skill-census.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync, rmSync, mkdirSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "01e1ebfdf33e92729af7cae76912610bae4fa01c2244b2fc0c9ed6d800903a64"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync, rmSync, mkdirSync on a path built from the repo root; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "b9194eac6e3120704a7099a7f98c64ec29a1afc5eb1ab430929e628a9205a1c4"
     },
     "test-skill-collisions.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: writeFileSync, rmSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "95ec819bfdf8999d8409248da3c5100385d1d5853b9096f1ba223e8b82c8893c"
+      "reason": "audit 2026-12-08: repo-write: writeFileSync, rmSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "8f29f80255278efea311d415eebd19c40f82d7e85a81736966853576f5d13c19"
     },
     "test-skill-invocations.js": {
       "isolation": "serial",
@@ -786,8 +786,8 @@
     },
     "test-spawn-budget.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: nested-runner: drives test-all.js, check-suites-can-fail. Ambiguous or shared side effects run alone",
-      "sha256": "330054f852c8bf3afa327568441437059b685e3f1790f91e7d235682001569a1"
+      "reason": "audit 2026-12-08: nested-runner: drives test-all.js, check-suites-can-fail. Ambiguous or shared side effects run alone",
+      "sha256": "44cff6fa94a6480ee50197c4b640d71c655fc790bc36423fd31c81e344b32114"
     },
     "test-standing-order-wake.js": {
       "isolation": "parallel",
@@ -814,8 +814,8 @@
     },
     "test-stop-brain-report.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git init, push, fetch (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "7f8f7bbb294fc71b0326fa0ec150d832802896625e8f650152bb1d0c14766bfc"
+      "reason": "audit 2026-12-08: repo-write: cpSync on a path built from the repo root; git-write: git init, push, fetch (a fixture repo is initialised; every call must target it); profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
+      "sha256": "6f487dc07b271df6eba13835ea1e1e1e62826d0045c61f28ef82fb9c64eb13f6"
     },
     "test-stop-failure-note.js": {
       "isolation": "serial",
@@ -847,18 +847,18 @@
     },
     "test-subject-evidence.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: nested-runner: drives check-suites-can-fail. Ambiguous or shared side effects run alone",
-      "sha256": "40238f3ea1bc801d5006d815d9e36f9ea3ab4dd852d7bc5d2e1555d79081d772"
+      "reason": "audit 2026-12-08: nested-runner: drives check-suites-can-fail. Ambiguous or shared side effects run alone",
+      "sha256": "c0f9d40bdd4626ccc393e90ee56df58331068deb4f00ff87df1163ba6db8a14d"
     },
     "test-suite-pool.js": {
       "isolation": "serial",
       "reason": "serial by choice: its end-to-end case runs a whole test-all.js with a pool of 4 inside it. The audit signals it carries come from code samples inside its strings, not its own behaviour",
-      "sha256": "0c536619a4d204451029730745caf2400e3512ee03c149c1d3fad14b5d3c5e26"
+      "sha256": "eef143605b551afc2a9fde9c55ac0d83f6dcc6740eca77ab568ee58d124f6fdb"
     },
     "test-suite-tmp.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: copyFileSync, rmSync on a path built from the repo root; nested-runner: drives test-all.js, coverage-receipt, check-suites-can-fail, find-untested-functions, find-vacuous-assertions. Ambiguous or shared side effects run alone",
-      "sha256": "a689b23039c980bd1136a1660eda4cef0dadcb09daa097d85d55d0a32ec23d35"
+      "reason": "audit 2026-12-08: repo-write: copyFileSync, rmSync on a path built from the repo root; nested-runner: drives test-all.js, coverage-receipt, check-suites-can-fail, find-untested-functions, find-vacuous-assertions. Ambiguous or shared side effects run alone",
+      "sha256": "2b46ddf842e06bce14febce4764bc2c657bd5ed9e4e60750fb36d6c6c5b53010"
     },
     "test-suite-verdict-summary.js": {
       "isolation": "serial",
@@ -872,8 +872,8 @@
     },
     "test-telemetry-hook.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: git-write: git push, commit; profile: loads plugin code in-process without overriding the profile. Ambiguous or shared side effects run alone",
-      "sha256": "94b817771f22714de83c0fcff38628a3b9ce75490c85abeb9775dd43fcabe661"
+      "reason": "audit 2026-12-08: git-write: git push, commit; profile: loads plugin code in-process without overriding the profile. Ambiguous or shared side effects run alone",
+      "sha256": "c523d4318723cfe561a85bcca960984539abd7f2a5e85563b9719b5d10364dd2"
     },
     "test-telemetry-report.js": {
       "isolation": "serial",
@@ -900,8 +900,8 @@
     },
     "test-unattended-worker-version.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: copyFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "ee9f05b053333ba569670854bd36c19c16a01a7d15d3849662c673bf203c9608"
+      "reason": "audit 2026-12-08: repo-write: copyFileSync on a path built from the repo root. Ambiguous or shared side effects run alone",
+      "sha256": "9463ba626e13b40b402aa25e09349c3a7aa456c814e96faeb3f613b08b07bb10"
     },
     "test-unattended-worker.js": {
       "isolation": "parallel",
@@ -943,8 +943,8 @@
     },
     "test-work-cost.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: repo-write: appendFileSync on a path built from the repo root; git-write: git commit, add. Ambiguous or shared side effects run alone",
-      "sha256": "47ed71900a01c090e55d96307f0aadd5844788dd409a82be28b67501d83aca0c"
+      "reason": "audit 2026-12-08: repo-write: appendFileSync on a path built from the repo root; git-write: git commit, add. Ambiguous or shared side effects run alone",
+      "sha256": "bc0ff7f8bbceafee54a1d08dc2b062f7a94cb61b7599e31fc09587a80d1a026e"
     },
     "test-workflow-isolation.js": {
       "isolation": "parallel",
@@ -958,8 +958,8 @@
     },
     "test-workflow-run-triage.js": {
       "isolation": "serial",
-      "reason": "audit 2026-10-02: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "9e90089c0a76f5a18c48f29c4cd9d16e12998a88912b387ceb2a35c6031e55bc"
+      "reason": "audit 2026-12-08: no signal any more. Runs alone until it is reviewed by hand",
+      "sha256": "215a8afac881bc7eff8bb1668211b6bde019bef8ec16977e86866f458a479ed4"
     },
     "test-worktree-placement.js": {
       "isolation": "serial",
