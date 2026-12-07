@@ -46,6 +46,9 @@
  *   ORPHAN   a started record with no headless run and no success to reject.
  *            Only a person placed it, so it is reported and left.
  *
+ * LOOSE RUNS. A headless run started by hand has no unattended record, so nothing
+ * above reads it. Each tick also settles those that ended, by the same evidence.
+ *
  * VERIFY. A closed record whose run succeeded, with no verdict yet, and whose
  * receipt gate refuses for a reason a fresh verify can answer (receipt-missing,
  * receipt-other-attempt, tree-changed, report-changed, authority-changed,
@@ -313,6 +316,22 @@ function apply(rec, d, { p }) {
     }
 }
 
+/** Settle every ended headless run that no unattended record launched. Live only. */
+function settleLoose(records, { p, boot, cache }) {
+    cache.delete(p.headlessLedger);
+    const runs = runsIn(cache, p.headlessLedger);
+    if (runs instanceof Error) return [];
+    const owned = new Set(records.map((r) => bj.headlessRunOf(r, runs)).filter(Boolean));
+    const out = [];
+    for (const h of runs.filter((r) => r.state !== 'settled' && !owned.has(r))) {
+        let s;
+        try { s = settleHeadless(p.headlessLedger, h, boot); } catch (e) { s = { settled: false, outcome: 'STUCK', why: `${e.publicCode || 'internal'}: ${e.message}` }; }
+        out.push({ code: h.code, startedAt: h.startedAt, outcome: s.settled ? 'LOOSE' : s.outcome, why: s.why });
+    }
+    cache.delete(p.headlessLedger);
+    return out;
+}
+
 /** Held records whose login works again go back to the queue. */
 function releaseHeld(records, ctx) {
     const { p, live, cache } = ctx;
@@ -385,6 +404,7 @@ function tick(opts) {
         for (const rec of readRecords(p).filter((r) => r.state === 'started' && r.channel === 'headless')) {
             outcomes.push({ taskId: rec.taskId, ...reconcileStarted(rec, ctx) });
         }
+        const loose = live ? settleLoose(readRecords(p).filter((r) => r.channel === 'headless' && r.state === 'started'), ctx) : [];
         ctx.cache.clear();
         const released = releaseHeld(readRecords(p), ctx);
         const pending = verifyCandidates(readRecords(p), p);
@@ -394,12 +414,13 @@ function tick(opts) {
         else if (opts.wait) verify = { pending: pending.length, ...verifyStep(opts) };
         else verify = { pending: pending.length, ...spawnVerify(opts, p) };
         const at = new Date().toISOString();
-        for (const o of [...outcomes, ...released]) if (live && o.outcome !== 'PENDING') appendJsonl(path.join(p.state, 'events.jsonl'), { at, ...o });
+        // A loose run that did not settle is looked at every tick, so only a settled one is an event.
+        for (const o of [...outcomes, ...released, ...loose.filter((l) => l.outcome === 'LOOSE')]) if (live && o.outcome !== 'PENDING') appendJsonl(path.join(p.state, 'events.jsonl'), { at, ...o });
         const count = (k) => outcomes.filter((o) => o.outcome === k).length;
         const line = `reconcile (${live ? 'live' : 'dry'}): ${outcomes.length} started, ${count('SETTLED')} settled, ${count('HELD')} held, ${count('DEFERRED')} deferred, `
             + `${count('UNKNOWN')} unknown, ${count('REJECT')} rejected, ${count('PENDING')} pending, ${count('ORPHAN')} orphan, ${count('STUCK')} stuck; `
-            + `${released.filter((r) => r.outcome === 'RELEASE').length} released; ${verify.pending} to verify`;
-        return { live, outcomes, released, verify, line };
+            + `${released.filter((r) => r.outcome === 'RELEASE').length} released; ${verify.pending} to verify; ${loose.filter((l) => l.outcome === 'LOOSE').length} of ${loose.length} loose settled`;
+        return { live, outcomes, released, loose, verify, line };
     } finally { lock.release(); }
 }
 
