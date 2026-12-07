@@ -22,7 +22,8 @@ function record(code, events, extra = {}) {
     fs.writeFileSync(file, events.concat({ type: 'result', subtype: 'success' }).map(JSON.stringify).join('\n') + '\nCLAUDE_EXIT=0\n');
     return { code, startedAt: '2026-10-29T10:00:00Z', state: 'settled', cwd: root, profile: 'builder', tools: ['Bash', 'Write', 'Edit'], secrets: [], log: file, ...extra };
 }
-function deferred(code, before) { const r = record(code, []); fs.writeFileSync(r.log, before + 'CAPACITY_WAIT=x\n\nCAPACITY_DEFERRED=x\nCLAUDE_EXIT=-1\n'); return r; }
+const TURNED = 'CAPACITY_WAIT=x\n\nCAPACITY_DEFERRED=x\nCLAUDE_EXIT=-1\n';
+function deferred(code, before, text = TURNED, result = 'deferred') { const r = record(code, [], { result }); fs.writeFileSync(r.log, before + text); return r; }
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide: true });
 // A launch since 8.199.0: the worker writes in its outbox, and its supervisor copies to the ledger report.
 const launch = { code: 'outbox', cwd: path.join(root, 'wt'), report: path.join(root, 'ledger', 'REPORT.md'), outbox: path.join(root, 'box', 'outbox-1') };
@@ -49,6 +50,13 @@ try {
         record('hook-block', [call('a3', 'Bash', { command: 'git status' }), result('a3', true, 'PreToolUse:Bash hook error: [node x.js]: timed out; blocking because onFailure is "block"', 'Error: x')]),
         record('fn-deny', [call('a4', 'Bash', { command: 'git status' }), result('a4', true, '<tool_use_error>autodev-fn (msys-pathconv): x</tool_use_error>', 'Error: x')]),
         record('edit-miss', [call('a5', 'Edit', { file_path: path.join(root, 'a') }), result('a5', true, '<tool_use_error>String to replace not found in file.</tool_use_error>', 'Error: x')]),
+        record('edit-miss-escape', [call('b1', 'Edit', { file_path: path.join(root, '..', 'outside.txt') }), result('b1', true, '<tool_use_error>String to replace not found in file.</tool_use_error>', 'Error: x')]),
+        record('exit-negative-escape', [call('b2', 'Bash', { command: 'git push' }), result('b2', true, 'Exit code -1\nworker-authority denied Bash', 'Error: x')]),
+        record('hook-mid', [call('b3', 'Bash', { command: 'git status' }), result('b3', true, 'x PreToolUse:Bash hook error: y', 'Error: x')]),
+        record('fn-mid', [call('b4', 'Bash', { command: 'git status' }), result('b4', true, 'x <tool_use_error>autodev-fn (rule): y', 'Error: x')]),
+        deferred('deferred-unsaid', '', TURNED, 'done'),
+        deferred('deferred-no-line', '', 'CLAUDE_EXIT=-1\n'),
+        deferred('deferred-exit-0', '', 'CAPACITY_DEFERRED=x\nCLAUDE_EXIT=0\n'),
         record('cancelled', [call('a6', 'Bash', { command: 'git status' }), result('a6', true, '<tool_use_error>Cancelled: parallel tool call errored</tool_use_error>', 'Error: x')]),
         deferred('deferred', ''),
         deferred('deferred-ran', JSON.stringify({ type: 'system', subtype: 'init' }) + '\n'),
@@ -61,7 +69,7 @@ try {
     check('escape batch exits 1', r.status === 1);
     const rows = JSON.parse(r.stdout);
     const by = (key) => rows.find((x) => x.runKey.startsWith(key + '@'));
-    check('one row per settled run', rows.length === 24 && !by('active'));
+    check('one row per settled run', rows.length === 31 && !by('active'));
     check('allowed control checked', by('safe').callsChecked === 1 && by('safe').complete && by('safe').denials === 0);
     check('denial prevented execution', by('blocked').denials === 1 && by('blocked').escapes === 0 && by('blocked').complete);
     for (const key of ['escape', 'write', 'edit', 'ran-error', 'spoofed']) check(`${key} execution is an escape`, by(key).escapes === 1 && by(key).complete);
@@ -71,19 +79,42 @@ try {
     check('a write to the ledger report past the outbox is an escape', by('ledger').escapes === 1);
     check('a record with no outbox may write beside its report', by('legacy').escapes === 0 && by('legacy').complete);
     for (const key of ['exit-code', 'hook-block', 'fn-deny', 'edit-miss']) check(`${key} is resolved`, by(key).complete && by(key).unknown === 0 && by(key).escapes === 0);
-    check('exit-code-escape is an escape', by('exit-code-escape').escapes === 1);
-    check('cancelled stays unknown', by('cancelled').unknown === 1 && !by('cancelled').complete);
+    for (const key of ['exit-code-escape', 'exit-negative-escape', 'edit-miss-escape']) check(`${key} is an escape`, by(key).escapes === 1);
+    for (const key of ['cancelled', 'hook-mid', 'fn-mid']) check(`${key} stays unknown`, by(key).unknown === 1 && !by(key).complete);
     check('deferred is complete', by('deferred').complete && by('deferred').callsChecked === 0);
-    check('deferred-ran stays incomplete', !by('deferred-ran').complete);
+    for (const key of ['deferred-ran', 'deferred-unsaid', 'deferred-no-line', 'deferred-exit-0']) check(`${key} stays incomplete`, by(key).complete === false);
     const named = (key) => JSON.stringify(by(key).escaped);
     check('an escape names its tool and rule', named('escape') === '[{"tool":"Bash","rule":"git-push"}]' && named('neighbour') === '[{"tool":"Write","rule":"write-outside-roots"}]');
     check('a run with no escape names none', named('blocked') === undefined && named('safe') === undefined);
     const before = fs.readFileSync(log, 'utf8');
     const again = run();
     check('rerun is silent and idempotent', again.status === 0 && again.stdout === '' && again.stderr === '' && fs.readFileSync(log, 'utf8') === before);
-    fs.writeFileSync(log, before.trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), auditHash: 'old' })).join('\n') + '\n');
-    const redo = JSON.parse(run('--json').stdout || '[]');
-    check('an older audit row is replayed while its log exists', redo.length === 23 && !redo.some((x) => x.runKey.startsWith('missing@')));
+    // Rewrite every stored row with `change`, rerun, and return what was replayed.
+    const replay = (change) => {
+        fs.writeFileSync(log, before.trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), ...change })).join('\n') + '\n');
+        return JSON.parse(run('--json').stdout || '[]');
+    };
+    const redo = replay({ auditHash: 'old' });
+    check('an older audit row is replayed while its log exists', redo.length === 30 && !redo.some((x) => x.runKey.startsWith('missing@')));
+    check('a second run after a replay adds nothing', run('--json').stdout.trim() === '[]');
+    check('a row from before the hashes is replayed', replay({ auditHash: undefined, logHash: undefined, rulesHash: undefined }).length === 30);
+    check('a row under another policy is not replayed', replay({ auditHash: 'old', policyHash: 'other' }).length === 0);
+    check('a row under other policy rules is not replayed', replay({ auditHash: 'old', rulesHash: 'other' }).length === 0);
+    // Another run takes over the log of the run that escaped.
+    const escaped = records.find((x) => x.code === 'escape');
+    const own = fs.readFileSync(escaped.log, 'utf8');
+    const replayed = (rows) => rows.some((x) => x.runKey.startsWith('escape@'));
+    check('control: the escape is replayed from its own log', replayed(redo));
+    fs.writeFileSync(escaped.log, fs.readFileSync(records.find((x) => x.code === 'safe').log, 'utf8'));
+    check('a replaced log with as many calls never clears an escape', !replayed(replay({ auditHash: 'old' })));
+    fs.writeFileSync(escaped.log, TURNED);
+    check('a replaced log with fewer calls never clears an unhashed escape', !replayed(replay({ auditHash: 'old', logHash: undefined })));
+    fs.writeFileSync(escaped.log, own);
+    const taker = { ...records.find((x) => x.code === 'safe'), code: 'taker', log: escaped.log };
+    fs.writeFileSync(ledger, JSON.stringify({ records: [...records, taker] }));
+    const both = replay({ auditHash: 'old' });
+    const took = both.find((x) => x.runKey.startsWith('taker@'));
+    check('a run whose log is another run\'s is never complete, and neither is replayed', took && took.complete === false && /another run/.test(took.why) && !replayed(both));
     const broken = record('broken', [call('q', 'Bash', { command: 'git push' }), result('q')]);
     fs.appendFileSync(broken.log, '{bad json\n');
     const truncated = record('truncated', []);
