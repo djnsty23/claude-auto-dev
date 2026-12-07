@@ -2071,7 +2071,7 @@ async function serve(o, log = console.log) {
     let cache = null;
     const getState = () => {
         const now = Date.now();
-        if (!cache || now - cache.at > 1000) cache = { at: now, state: computeState({ dir, baseRef: o.base, calibrationFile: o.calibration, headline: o.headline, now }) };
+        if (!cache || now - cache.at > 1000) { const state = computeState({ dir, baseRef: o.base, calibrationFile: o.calibration, headline: o.headline, now }); cache = { at: Date.now(), state }; } // aged from when it was ready: a slow one is still shared
         return cache.state;
     };
     const ask = o.ask && o.ask !== 'off' ? { layout: o.ask, box: o.box === true, point: o.point !== 'off', preview: o.preview !== 'off', queue: queuePaths(dir) } : null;
