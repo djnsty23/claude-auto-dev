@@ -37,7 +37,9 @@ function run(bin, args) {
 }
 
 /** { ok, message }. Never throws for a failed step: the message names it. */
-function activateRelease(version, { claudeDir = process.env.BRAIN_CLOCK_CLAUDE_DIR || path.join(os.homedir(), '.claude'), log = console.log } = {}) {
+function activateRelease(version) {
+    // runtime-release.js reads the same variable, so both always mean one folder.
+    const claudeDir = process.env.BRAIN_CLOCK_CLAUDE_DIR || path.join(os.homedir(), '.claude');
     const bin = claudeBin();
     const steps = [['plugin', 'marketplace', 'update', 'autodev'], ...PLUGINS.map((p) => ['plugin', 'update', `${p}@autodev`])];
     for (const args of steps) {
@@ -53,12 +55,12 @@ function activateRelease(version, { claudeDir = process.env.BRAIN_CLOCK_CLAUDE_D
     for (const args of [['release', '--from', scripts, '--version', version], ['activate', '--version', version], ['verify']]) {
         const r = run(runtime, args);
         if (!r.ok) return { ok: false, message: `runtime-release ${args[0]} failed: ${r.why}` };
-        log(`activate-release: ${args[0]} ok`);
+        console.log(`activate-release: ${args[0]} ok`);
     }
     const pointer = path.join(process.env.AUTODEV_RUNTIME_DIR || path.join(claudeDir, 'autodev', 'runtime'), 'current.json');
     let now = null;
     try { now = JSON.parse(fs.readFileSync(pointer, 'utf8')); } catch { /* reported below */ }
-    if (!now || now.version !== version || !fs.existsSync(String(now.root))) {
+    if (!now || now.version !== version || typeof now.root !== 'string' || !fs.existsSync(now.root)) {
         return { ok: false, message: `${pointer} names ${now ? `${now.version} at ${now.root}` : 'nothing readable'}, not an installed ${version}` };
     }
     return { ok: true, message: `v${version} is active, previous ${now.previous || 'none'}` };
