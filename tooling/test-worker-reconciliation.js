@@ -391,6 +391,36 @@ try {
         check('stale_success', 'control: a dry tick writes nothing', td.status === 0 && dry.rec(d.taskId).state === 'started' && dry.run(`s4-${NONCE}`).state === 'running', td.detail);
     }
 
+    // ============================================================ loose runs
+    {
+        // A run with no unattended record: exited silently, deferred by capacity, finished, or still going.
+        const w = world('loose');
+        const loose = (name, opts) => {
+            const code = `${name}-${NONCE}`;
+            attempt(w, code, opts);
+            const ul = readJson(w.ledger);
+            ul.records = ul.records.filter((r) => r.slug !== code);
+            write(w.ledger, JSON.stringify(ul));
+            return code;
+        };
+        const silent = loose('l1', { log: 'CLAUDE_EXIT=0\n' });
+        const turned = loose('l2', { log: 'CAPACITY_DEFERRED=capacity short for worker\nCLAUDE_EXIT=-1\n' });
+        const doneCode = `l3-${NONCE}`;
+        loose('l3', { log: 'CLAUDE_EXIT=0\n', report: `RESULT ${doneCode} done: ok.\n` });
+        const live = loose('l4', { h: { pid: process.pid } });
+        const dry = w.tick([]);
+        check(null, 'control: a dry tick settles no loose run', dry.status === 0 && [silent, turned, doneCode, live].every((c) => w.run(c).state === 'running'), dry.detail);
+        const t = w.tick(['--live', '--wait']);
+        check(null, 'a loose run that exited with no RESULT line settles unreported', w.run(silent).state === 'settled' && w.run(silent).result === 'unreported', JSON.stringify(w.run(silent)));
+        check(null, 'a loose run turned away by capacity settles deferred', w.run(turned).result === 'deferred', JSON.stringify(w.run(turned)));
+        check(null, 'a loose run with a RESULT line settles by it', w.run(doneCode).result === 'done', JSON.stringify(w.run(doneCode)));
+        check(null, 'a loose run still going is left alone', w.run(live).state === 'running', JSON.stringify(w.run(live)));
+        check(null, 'the tick line counts them', t.value && t.value.line.endsWith('3 of 4 loose settled'), t.detail);
+        const events = fs.readFileSync(path.join(w.state, 'events.jsonl'), 'utf8').trim().split('\n').length;
+        w.tick(['--live', '--wait']);
+        check(null, 'a second tick adds no event', fs.readFileSync(path.join(w.state, 'events.jsonl'), 'utf8').trim().split('\n').length === events && events === 3, events);
+    }
+
     // ============================================================ isolation
     const leaked = REAL_FILES.filter((f) => { try { return fs.readFileSync(f, 'utf8').includes(NONCE); } catch { return false; } });
     check(null, 'the real config dir gained no fixture record: acceptance index, unattended and headless ledgers', leaked.length === 0, leaked.join(', '));

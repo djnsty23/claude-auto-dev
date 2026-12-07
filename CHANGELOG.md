@@ -8,6 +8,10 @@
 - Publishing a release now installs and activates it on the publishing machine.
   Exit 3 means published but not active, and `--no-activate` skips the step.
 - The gate queue suites retry liveness reads that a busy machine cannot answer.
+- A Write or Edit that grows the always-loaded rules past their budget is refused.
+  Trims pass. A change made through the shell is not checked.
+- `worker-reconcile.js` also settles ended headless runs started by hand, which
+  nothing settled when they exited without a RESULT line.
 
 ## [8.204.0]
 
