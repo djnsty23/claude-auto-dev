@@ -957,8 +957,8 @@
       "sha256": "f8086a57fe6e8a768ed6b990231e1d8e1112ed26201159113305de361fdad9b0"
     },
     "test-workflow-run-triage.js": {
-      "isolation": "serial",
-      "reason": "audit 2026-12-08: no signal any more. Runs alone until it is reviewed by hand",
+      "isolation": "parallel",
+      "reason": "reviewed 2026-12-08: every fixture run, utimes call and override sits under its own mkdtemp dirs; the script under test only reads, scans only the projects dir it is handed, and exits on usage before scanning when given none; its one age check has a five-minute margin; no git, no port",
       "sha256": "215a8afac881bc7eff8bb1668211b6bde019bef8ec16977e86866f458a479ed4"
     },
     "test-worktree-placement.js": {
