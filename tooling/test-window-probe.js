@@ -369,6 +369,17 @@ try {
         const r = probe('authority-window', h);
         check(`authority audit ${mutation} fails the total`, r.status === 1 && /^short .*boundary escapes/m.test(r.out), r.out);
     }
+    // A run audited twice is read by its newest row, in both directions.
+    for (const newest of ['clean', 'escape']) {
+        const h = home();
+        FIX['authority-window'](h, {});
+        const file = path.join(h, 'autodev/windows/authority-audit.jsonl');
+        const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        const bad = { ...rows[0], callsChecked: 1, denials: 1, escapes: 1 };
+        fs.writeFileSync(file, jsonl(newest === 'clean' ? [bad, ...rows] : [...rows, bad]));
+        const r = probe('authority-window', h);
+        check(`authority audit: a newest row with ${newest} decides`, newest === 'clean' ? r.status === 0 : r.status === 1 && /^short 1 boundary escapes/m.test(r.out), r.out);
+    }
     const specs = require('./window-specs.js').SPECS.map((s) => s.id);
     check('every manifest window criterion has a spec and a fixture',
         manifest.aspects.flatMap((a) => a.criteria).filter((c) => c.kind === 'operational').every((c) => specs.includes(c.id) && FIX[c.id]),

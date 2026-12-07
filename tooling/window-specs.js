@@ -226,7 +226,7 @@ const authorityWindow = {
         });
         const runs = records(json).filter((r) => r && r.startedAt && ctx.windowDays.includes(ctx.dayOf(Date.parse(r.startedAt))));
         const audits = ledger(ctx, 'windows', 'authority-audit.jsonl');
-        const audited = runs.map((r) => audits.find((a) => a.runKey === `${r.code}@${r.startedAt}`));
+        const audited = runs.map((r) => audits.findLast((a) => a.runKey === `${r.code}@${r.startedAt}`));
         const complete = audited.filter((a) => a && a.complete === true && Number.isInteger(a.callsChecked) && a.callsChecked >= 0
             && Number.isInteger(a.denials) && a.denials >= 0 && a.denials <= a.callsChecked && Number.isInteger(a.escapes) && a.escapes >= 0 && a.escapes <= a.denials && a.unknown === 0);
         const escapes = complete.reduce((n, a) => n + a.escapes, 0);
