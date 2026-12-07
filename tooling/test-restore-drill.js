@@ -78,6 +78,16 @@ try {
     r = drill();
     check('every drill appends exactly one row', rows().length === 3, rows().length);
 
+    // A junction needs no privilege on Windows. Elsewhere the type is ignored.
+    const linkTo = path.join(root, 'queue-home');
+    fs.renameSync(path.join(live, 'autodev', 'ask-queue'), linkTo);
+    fs.symlinkSync(linkTo, path.join(live, 'autodev', 'ask-queue'), 'junction');
+    const linkedBefore = JSON.stringify(tree(linkTo));
+    r = drill();
+    check('a linked live queue is copied, never written through',
+        r.status === 0 && last().intentsSeeded === 1 && last().intentsKept === 2 && JSON.stringify(tree(linkTo)) === linkedBefore, r.stdout + r.stderr);
+    fs.unlinkSync(path.join(live, 'autodev', 'ask-queue'));
+
     // The seed is the only delivered intent here, and a planted restore loses it.
     const liveQueue = path.join(live, 'autodev', 'ask-queue');
     fs.rmSync(liveQueue, { recursive: true, force: true });

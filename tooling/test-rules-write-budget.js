@@ -60,7 +60,10 @@ try {
     if (fs.existsSync(path.join(profile, 'claude.md'))) {
         check('claude.md in another case is still the profile CLAUDE.md', 'Edit', edit(path.join(profile, 'claude.md'), 'x'.repeat(200)), 2, OVER);
         check('a rule named in another case is still that rule', 'Edit', edit(path.join(profile, 'rules', 'A.MD'), 'x'.repeat(200)), 2, OVER);
-    } else skipped = 2;
+        fs.renameSync(path.join(profile, 'CLAUDE.md'), path.join(profile, 'claude.md'));
+        check('a CLAUDE.md stored in another case is still the profile CLAUDE.md', 'Edit', edit(path.join(profile, 'CLAUDE.md'), 'x'.repeat(200)), 2, OVER);
+        fs.renameSync(path.join(profile, 'claude.md'), path.join(profile, 'CLAUDE.md'));
+    } else skipped = 3;
 
     // A CLAUDE.md that links to a file with another name is still CLAUDE.md. Windows needs a privilege to link a file.
     fs.renameSync(path.join(profile, 'CLAUDE.md'), path.join(root, 'shared.md'));
@@ -97,4 +100,4 @@ try {
 
 console.log(`\n${pass} passed, ${failed.length} failed`);
 for (const f of failed) console.log(`  ${f}`);
-process.exitCode = failed.length || pass + skipped !== 21 ? 1 : 0;
+process.exitCode = failed.length || pass + skipped !== 22 ? 1 : 0;
