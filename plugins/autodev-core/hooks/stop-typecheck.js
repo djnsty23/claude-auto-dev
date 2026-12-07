@@ -198,14 +198,18 @@ try {
     const hasEslint = ['.eslintrc.js', '.eslintrc.json', '.eslintrc.cjs', 'eslint.config.js', 'eslint.config.mjs']
         .some((f) => fs.existsSync(at(f)));
     let lintCmd = null;
-    let notInstalled = false;
+    let notInstalled = null;
+    // `--no`: npx never downloads a package at Stop. With no local install it
+    // would only print its own refusal, which is not a lint error to fix.
+    const installed = (name) => ups.some((d) => fs.existsSync(path.join(d, 'node_modules', name)));
     if (scripts.lint) lintCmd = `${pm} run lint`;
     else if (hasBiome) {
-        // `--no`: npx never downloads a package at Stop. With no local install it
-        // would only print its own refusal, which is not a lint error to fix.
-        if (ups.some((d) => fs.existsSync(path.join(d, 'node_modules', '@biomejs', 'biome')))) lintCmd = 'npx --no @biomejs/biome check .';
-        else notInstalled = true;
-    } else if (hasEslint) lintCmd = `${pm} run lint || npx eslint .`;
+        if (installed('@biomejs/biome')) lintCmd = 'npx --no @biomejs/biome check .';
+        else notInstalled = 'biome';
+    } else if (hasEslint) {
+        if (installed('eslint')) lintCmd = 'npx --no eslint .';
+        else notInstalled = 'eslint';
+    }
     if (lintCmd) {
         const r = runQuiet(lintCmd, root);
         if (r && r.timedOut) skipped.push('lint');
@@ -218,7 +222,7 @@ try {
             unchecked.push(`${skipped.join(' and ')} did not finish within ` +
                 `${RUN_TIMEOUT_MS / 1000}s and was not checked. Run it yourself before claiming green.`);
         }
-        if (notInstalled) unchecked.push('biome is configured but not installed here, so lint was not checked.');
+        if (notInstalled) unchecked.push(`${notInstalled} is configured but not installed here, so lint was not checked.`);
         if (unchecked.length) console.log(JSON.stringify({ systemMessage: '[Typecheck] ' + unchecked.join(' ') }));
         process.exit(0);
     }
