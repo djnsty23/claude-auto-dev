@@ -88,6 +88,17 @@ try {
         r.status === 0 && last().intentsSeeded === 1 && last().intentsKept === 2 && JSON.stringify(tree(linkTo)) === linkedBefore, r.stdout + r.stderr);
     fs.unlinkSync(path.join(live, 'autodev', 'ask-queue'));
 
+    // A link inside the queue: copied or refused, depending on Node, and never written through.
+    fs.renameSync(linkTo, path.join(live, 'autodev', 'ask-queue'));
+    const intents = path.join(live, 'autodev', 'ask-queue', 'intents');
+    fs.renameSync(intents, linkTo);
+    fs.symlinkSync(linkTo, intents, 'junction');
+    const nestedBefore = JSON.stringify(tree(linkTo));
+    r = drill();
+    check('a link inside the live queue is never written through',
+        JSON.stringify(tree(linkTo)) === nestedBefore && (r.status === 0 ? last().intentsKept === 2 : /still holds a link/.test(last().why)), r.stdout + r.stderr);
+    fs.unlinkSync(intents);
+
     // The seed is the only delivered intent here, and a planted restore loses it.
     const liveQueue = path.join(live, 'autodev', 'ask-queue');
     fs.rmSync(liveQueue, { recursive: true, force: true });

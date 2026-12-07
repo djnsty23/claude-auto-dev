@@ -84,6 +84,8 @@ function drill(opts = {}) {
         row.files = names.length;
         // A copied link would still point at the live queue, and the seed below writes.
         if (fs.existsSync(LIVE_QUEUE)) fs.cpSync(fs.realpathSync(LIVE_QUEUE), queue, { recursive: true, dereference: true });
+        // Some Node versions keep a nested link despite dereference.
+        if (fs.existsSync(queue) && fs.readdirSync(queue, { recursive: true, withFileTypes: true }).some((e) => e.isSymbolicLink())) throw new Error('the queue copy still holds a link, so seeding it could write live state');
         const env = { ...process.env, BRAIN_CLOCK_CLAUDE_DIR: claude, AUTODEV_RUNTIME_DIR: path.join(claude, 'autodev', 'runtime'), ASK_QUEUE_DIR: queue };
         delete env.BRAIN_CLOCK_OBSERVERS;
         const { intentId } = verb(ASK_QUEUE, ['accept', '--source', 'restore-drill', '--key', `seed-${row.at}`, '--body', 'restore drill seed'], env);

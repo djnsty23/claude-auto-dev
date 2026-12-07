@@ -65,6 +65,11 @@ try {
         fs.renameSync(path.join(profile, 'claude.md'), path.join(profile, 'CLAUDE.md'));
     } else skipped = 3;
 
+    fs.renameSync(rule, path.join(profile, 'rules', 'claude.md'));
+    check('a trim of a rule named claude.md is allowed', 'Edit', edit(path.join(profile, 'rules', 'claude.md'), ''), 0);
+    check('growing a rule named claude.md is refused', 'Edit', edit(path.join(profile, 'rules', 'claude.md'), 'x'.repeat(200)), 2, OVER);
+    fs.renameSync(path.join(profile, 'rules', 'claude.md'), rule);
+
     // A CLAUDE.md that links to a file with another name is still CLAUDE.md. Windows needs a privilege to link a file.
     fs.renameSync(path.join(profile, 'CLAUDE.md'), path.join(root, 'shared.md'));
     let canLink = true;
@@ -100,4 +105,4 @@ try {
 
 console.log(`\n${pass} passed, ${failed.length} failed`);
 for (const f of failed) console.log(`  ${f}`);
-process.exitCode = failed.length || pass + skipped !== 22 ? 1 : 0;
+process.exitCode = failed.length || pass + skipped !== 24 ? 1 : 0;
