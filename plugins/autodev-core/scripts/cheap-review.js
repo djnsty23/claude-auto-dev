@@ -268,8 +268,18 @@ function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
     const hit = (cls) => found.set(`${cls}\n${file}`, { class: cls, file });
     let scan = false;
     let header = true;
+    let target = null;
+    let deleted = false;
     for (const raw of text.split('\n')) {
-        if (raw.startsWith('diff --git ')) { file = null; scan = false; header = true; continue; }
+        if (raw.startsWith('diff --git ')) {
+            file = null; scan = false; header = true; deleted = false;
+            // "a/NAME b/NAME": the halves are equal unless it is a rename, which names its target below.
+            const pair = raw.slice(11);
+            target = unquotePath(pair.slice((pair.length + 1) / 2)).replace(/^b\//, '');
+            continue;
+        }
+        if (header && raw.startsWith('deleted file mode ')) { deleted = true; continue; }
+        if (header && /^(?:rename|copy) to /.test(raw)) target = unquotePath(raw.slice(raw.indexOf(' to ') + 4));
         if (header && raw.startsWith('@@')) { header = false; continue; }
         if (header && raw.startsWith('rename to ')) {
             const name = unquotePath(raw.slice(10));
@@ -279,8 +289,7 @@ function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
             continue;
         }
         if (header && raw.startsWith('Binary files ') && raw.endsWith(' differ')) {
-            const name = unquotePath(raw.slice(raw.lastIndexOf(' and ') + 5, -' differ'.length));
-            if (name !== '/dev/null' && !MEDIA_FILE.test(name)) { file = name.replace(/^b\//, '').slice(0, 200); hit('hidden-file'); }
+            if (!deleted && !MEDIA_FILE.test(target)) { file = target.slice(0, 200); hit('hidden-file'); }
             continue;
         }
         if (header && raw.startsWith('+++ ')) {
@@ -522,6 +531,7 @@ function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evide
         ' "acceptance":[{"criterion":"the criterion text","met":true|false,"evidence":"file and line, or the reason"}]}',
         '',
         'Rules: P0 is a defect that must not merge (data loss, security hole, broken build, wrong behaviour). P1 is a likely bug or a missing test. P2 is a nit. Use "approve" only with no P0 finding. Use "escalate" when the change touches money, auth, migrations or secrets and you are not certain, or when you cannot judge it.',
+        ...(endCode ? ['One more key is required: "end_code", a string. The last line of this message, after all the data, reads "End code: " and a value. Copy that value. If you cannot see that line, use "".'] : []),
         'Give one acceptance item per acceptance criterion below, in order. If there is no story, answer with an empty acceptance array.',
         'Judge only what the diff shows. Do not invent files, lines or test results. If a guard the checklist asks for could sit outside the diff, answer "escalate", not "request_changes".',
         '',
@@ -544,11 +554,7 @@ function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evide
     parts.push('PR description:\n' + fence('PRBODY', clip(prBody, 6000)));
     parts.push('');
     parts.push('Diff:\n' + fence('DIFF', diff));
-    if (endCode) {
-        const at = parts.indexOf('Give one acceptance item per acceptance criterion below, in order. If there is no story, answer with an empty acceptance array.');
-        parts.splice(at, 0, 'One more key is required: "end_code", a string. The last line of this message, after all the data, reads "End code: " and a value. Copy that value. If you cannot see that line, use "".');
-        parts.push('', `End code: ${endCode}`);
-    }
+    if (endCode) parts.push('', `End code: ${endCode}`);
     return parts.join('\n');
 }
 
