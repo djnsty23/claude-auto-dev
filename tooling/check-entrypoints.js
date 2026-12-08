@@ -322,7 +322,7 @@ function run(root, opts = {}) {
     try {
         for (const rel of pop) results.push(probe(copyRoot, rel, env, budgetMs));
         const slow = results.filter((r) => r.status === 'HUNG');
-        if (slow.length <= MAX_RETRIES) {
+        if (slow.length <= (opts.maxRetries || MAX_RETRIES)) {
             for (const r of slow) Object.assign(r, probe(copyRoot, r.rel, env, budgetMs * RETRY_FACTOR), { firstMs: r.ms });
         }
         changed = changedInCopy(copyRoot);
@@ -548,14 +548,17 @@ function selftest() {
         // is the other hang, so it goes with hang.js.
         const quiet = { write: () => {} };
         const origLog = console.log; console.log = () => {};
-        let code1, code0;
+        let code1, code0, capped;
         try {
             fs.rmSync(path.join(scripts, 'loud.js'));
-            code1 = report(run(root, { budgetMs: 1500 }), false);
+            capped = run(root, { budgetMs: 1500, maxRetries: 1 });
+            code1 = report(capped, false);
             fs.rmSync(path.join(scripts, 'hang.js'));
             fs.rmSync(path.join(tooling, 'git-first.js'));
             code0 = report(run(root, { budgetMs: 1500 }), false);
         } finally { console.log = origLog; void quiet; }
+        check('more timeouts than the cap are all HUNG, none retried',
+            capped.results.filter((r) => r.status === 'HUNG').length >= 3 && capped.results.every((r) => !r.firstMs), JSON.stringify(capped.results));
         check('verdict is exit 1 with a hang in the population', code1 === 1, String(code1));
         check('verdict is exit 0 once the hang is removed', code0 === 0, String(code0));
 

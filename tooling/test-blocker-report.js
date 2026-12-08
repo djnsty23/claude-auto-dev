@@ -152,7 +152,7 @@ try {
     check('A5. a none marker that takes itself back stays a blocker',
         ['none, apart from push and PR being coordinator steps', 'none. But the gate never ran', 'none (except the gate, which was refused)', 'nothing ran: the gate was refused', 'none. However, no test ran']
             .every((t) => br.statedBlocker(`BLOCKER: ${t}`).text === t));
-    check('A8. a refusal by the worker-authority hook is a guard denial', br.classify('the worker-authority hook refused a Bash heredoc') === 'permission guard denied');
+    check('A8. a refusal by the worker-authority hook is a guard denial', ['the worker-authority hook refused a Bash heredoc', 'a heredoc was refused by worker-authority'].every((t) => br.classify(t) === 'permission guard denied'));
     check('A8. other hooks are not', br.classify('the pre-push hook refused the push') === 'other');
     check('A8. a missing install is the install cause', br.classify('the review worktree has no node_modules, so no test ran') === 'install or dependency');
     check('A8. a red preflight is a failing test', br.classify('the first preflight went red on the ratchet') === 'flaky or failing test');

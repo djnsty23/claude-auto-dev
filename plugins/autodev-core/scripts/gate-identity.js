@@ -612,19 +612,21 @@ function windowsAncestry(pid) {
  * lane reserved in that pid read as a crashed gate 10 s after admission and
  * tripped the machine's breaker while the gate ran on. A fork carries the
  * shell's own name and command line, so climb while both match. pid is null
- * when a Git Bash parent cannot be read: the caller must be told to name one.
+ * when the shell, or the process it may be a fork of, cannot be read: the caller
+ * must be told to name one. SHLVL marks a bash started without MSYSTEM.
  */
 function callerPid({ ppid = process.ppid, win = WIN, env = process.env, ancestry = windowsAncestry } = {}) {
     if (!win) return { pid: ppid, why: null };
     const a = ancestry(ppid);
     let at = a.ok ? a.list[0] : null;
-    const unread = !at || at.pid !== ppid || (SHELL.test(at.name) && !at.cmd);
-    if (unread) return env.MSYSTEM ? { pid: null, why: a.why || 'the calling shell could not be read' } : { pid: ppid, why: null };
+    const unreadable = { pid: null, why: a.why || 'the calling shell could not be read' };
+    if (!at || at.pid !== ppid) return env.MSYSTEM || env.SHLVL ? unreadable : { pid: ppid, why: null };
     if (!SHELL.test(at.name)) return { pid: ppid, why: null };
+    if (!at.cmd || !at.startUtc) return unreadable;
     for (const up of a.list.slice(1)) {
-        const fork = up.pid === at.ppid && up.name === at.name && up.cmd === at.cmd
-            && up.startUtc && at.startUtc && up.startUtc <= at.startUtc;
-        if (!fork) break;
+        if (up.pid !== at.ppid || up.name !== at.name) break;
+        if (!up.cmd || !up.startUtc) return unreadable;
+        if (up.cmd !== at.cmd || up.startUtc > at.startUtc) break;
         at = up;
     }
     return { pid: at.pid, why: null };
