@@ -24,7 +24,10 @@
  *      name or PR body (none found: the prompt says so and the receipt has
  *      `story: null`), `.claude/project-rules.md` when present, and the
  *      before/after evidence links in the PR body. Everything from the PR is
- *      handed over as data between nonce-marked fences.
+ *      handed over as data between nonce-marked fences. The whole prompt is
+ *      scanned for credentials (outbound-secret-scan.js) before it is sent. A
+ *      hit, or a scan that cannot run, is an `escalate` receipt and nothing is
+ *      sent.
  *   4. The reviewer runs with cwd = a fresh empty temp dir (removed after) and
  *      an ALLOWLISTED env: PATH, HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
  *      SystemRoot, TEMP, TMP, TMPDIR, LANG, plus the names in
@@ -40,10 +43,11 @@
  *   6. The receipt is written to --out (temp file, then rename):
  *        { schema: 1, repo, pr, head, reviewer, model, verdict, reason,
  *          findings, acceptance, checked_clean, story, diff_lines,
- *          risk_classes, started_at, ms, est_cost }
+ *          risk_classes, secret_scan, started_at, ms, est_cost }
  *      `reviewer` is the reviewer's executable name (argv[0] without its
  *      directory or .exe/.cmd). `model` is AUTODEV_REVIEWER_MODEL or null.
- *      `story` is { id, title } or null. `est_cost` is
+ *      `story` is { id, title } or null. `secret_scan` is { ran, hits }, with
+ *      hits null when no scan ran: a count, never a value. `est_cost` is
  *      AUTODEV_REVIEWER_COST_PER_MTOK x (prompt + reply chars / 4) / 1e6, else null.
  *      A run that ends in exit 2 removes any older file at --out and writes none.
  *
@@ -99,6 +103,7 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const guard = require('./paid-key-guard');
 const { storiesOf } = require('./prd-states');
+const { scanText } = require('./outbound-secret-scan');
 
 const SCHEMA = 1;
 const DEFAULT_MAX_LINES = 1500;
@@ -682,7 +687,7 @@ async function review(o, env = process.env) {
 
     const receipt = {
         schema: SCHEMA, repo: o.repo, pr, head: o.head, reviewer: reviewerName(reviewer), model, verdict: 'escalate', reason: '',
-        findings: [], acceptance: [], checked_clean: [], story: null, diff_lines: 0, risk_classes: [], started_at: startedAt.toISOString(), ms: 0, est_cost: null,
+        findings: [], acceptance: [], checked_clean: [], story: null, diff_lines: 0, risk_classes: [], secret_scan: { ran: false, hits: null }, started_at: startedAt.toISOString(), ms: 0, est_cost: null,
     };
     let chars = 0;
     const seal = (verdict, reason) => {
@@ -715,6 +720,11 @@ async function review(o, env = process.env) {
 
     const prompt = buildPrompt({ repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
         evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines });
+
+    let scan;
+    try { scan = await scanText(prompt); } catch { return seal('escalate', 'secret-scan-failed: the credential patterns could not be loaded. Nothing was sent.'); }
+    receipt.secret_scan = { ran: true, hits: scan.hits };
+    if (scan.hits) return seal('escalate', `secret-found: ${scan.hits} credential-shaped value(s) in what would be sent (${Object.keys(scan.kinds).join(', ')}). Nothing was sent.`);
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cheap-review-'));
     let run;
@@ -752,7 +762,7 @@ const HELP = `usage: node cheap-review.js review --repo OWNER/NAME --pr N --head
 
 A cheap-model review of one PR head, written as a receipt merge-lock.js can require.
 Exit 0 approve, 1 request_changes, 3 escalate, 2 indeterminate (no receipt written).
-Fails closed to escalate: head mismatch, diff over --max-lines or empty, reviewer spawn failure,
+Fails closed to escalate: head mismatch, diff over --max-lines or empty, a credential in what would be sent, reviewer spawn failure,
 non-zero exit, timeout, invalid output, an unmet acceptance item, a P0 finding with approve,
 a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, over --risk-lines).
 
