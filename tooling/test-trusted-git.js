@@ -694,8 +694,13 @@ function processes() {
         if (all.length && !left.length) break;
     }
     check('no survivors: the process list was read, this process included', all.some((p) => p.pid === process.pid), `${all.length} processes`);
-    check('no survivors: no process naming the temp root outlives the suite', left.length === 0, left.map((p) => `${p.pid} ${p.cmd}`).join('; '));
-    const tree = (pid) => [pid, ...all.filter((q) => q.ppid === pid).flatMap((q) => tree(q.pid))];
+    check('no survivors: no process naming the temp root outlives the suite', all.length > 0 && left.length === 0, left.map((p) => `${p.pid} ${p.cmd}`).join('; ') || 'the process list was not read');
+    // The list is not read in one instant, so a reused pid can make a loop.
+    const tree = (top) => {
+        const pids = new Set([top]);
+        for (const pid of pids) for (const q of all) if (q.ppid === pid) pids.add(q.pid);
+        return pids;
+    };
     for (const p of left) {
         const up = all.find((q) => q.pid === p.ppid && /^\S*git(?:\.exe)?\s/i.test(q.cmd));
         const top = up ? up.pid : p.pid;
