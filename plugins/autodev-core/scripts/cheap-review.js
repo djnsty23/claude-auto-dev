@@ -74,7 +74,8 @@
  * tool is an `escalate`, whatever the review says. When the settings file is
  * missing, unparseable or short of a rule, nothing is sent and the receipt is
  * an `escalate`. So is a run whose reviewer is gemini: no deny rules are known
- * for it. AUTODEV_REVIEWER_CMD is the operator's own command and its own sandbox.
+ * for it. AUTODEV_REVIEWER_CMD is the operator's own command and its own sandbox,
+ * but agy or gemini named there directly is refused the same way.
  *
  * PAID KEYS. The child env is checked by paid-key-guard.js after the
  * allowlist. A provider key named in AUTODEV_REVIEWER_ENV (GEMINI_API_KEY and
@@ -109,9 +110,11 @@ const SCHEMA = 1;
 const DEFAULT_MAX_LINES = 1500;
 const DEFAULT_RISK_LINES = 1000;
 const DEFAULT_TIMEOUT_MS = 300000;
-// agy ignores a rule it does not know, so add one only after watching agy refuse the tool.
-const AGY_DENY = ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'mcp(*)'];
+// agy ignores a rule it does not know, so a rule here proves nothing until agy is seen to refuse the tool.
+// The two _url rules after read_url come from agy's docs: read_url does not cover its browser.
+const AGY_DENY = ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)'];
 const AGY_SETTINGS = 'reviewer-settings.json';
+const AGY_EVENTS = ['init', 'step_update', 'result'];
 const AGY_QUIET_STEPS = ['user_input', 'agent_response', 'system_message'];
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const VERDICTS = ['approve', 'request_changes', 'escalate'];
@@ -327,7 +330,7 @@ function whichOnPath(name, { env = process.env, platform = process.platform, exi
 
 /**
  * The reviewer to run: { ok: true, kind, argv, via } or { ok: false, reason }.
- * kind is custom, agy or gemini. `via` says how the prompt travels: stdin or arg.
+ * kind is custom, agy or gemini. The prompt always travels on stdin (`via`).
  * Probes are injected so a test stubs the machine.
  */
 function resolveReviewer({ env = process.env, platform = process.platform, exists = fs.existsSync, which = (n) => whichOnPath(n, { env, platform, exists }) } = {}) {
@@ -338,10 +341,10 @@ function resolveReviewer({ env = process.env, platform = process.platform, exist
         return { ok: true, kind: 'custom', argv, via: 'stdin' };
     }
     const agyPath = which('agy');
-    if (agyPath) return { ok: true, kind: 'agy', argv: [agyPath], via: 'arg' };
+    if (agyPath) return { ok: true, kind: 'agy', argv: [agyPath], via: 'stdin' };
     if (platform === 'win32' && env.LOCALAPPDATA) {
         const p = path.win32.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
-        if (exists(p)) return { ok: true, kind: 'agy', argv: [p], via: 'arg' };
+        if (exists(p)) return { ok: true, kind: 'agy', argv: [p], via: 'stdin' };
     }
     const gem = which('gemini');
     if (gem) return { ok: true, kind: 'gemini', argv: [gem, '-p', GEMINI_INSTRUCTION], via: 'stdin' };
@@ -363,8 +366,11 @@ function buildInvocation(reviewer, prompt, { model = null, timeoutMs = DEFAULT_T
 
 /** Why this reviewer may not be given the prompt, or null. Reads the settings file agy will read. */
 function sandboxProblem(reviewer, dir) {
-    if (reviewer.kind === 'custom') return null;
-    if (reviewer.kind !== 'agy') return `${reviewer.kind} has no known way to deny its tools; set AUTODEV_REVIEWER_CMD to run it as your own command`;
+    if (reviewer.kind === 'custom') {
+        const name = (reviewerName(reviewer) || '').toLowerCase();
+        return name === 'agy' || name === 'gemini' ? `AUTODEV_REVIEWER_CMD runs ${name} with its tools on; unset it, or name your own sandboxed wrapper` : null;
+    }
+    if (reviewer.kind !== 'agy') return `${reviewer.kind} has no known way to deny its tools; install agy, or set AUTODEV_REVIEWER_CMD to a wrapper you sandbox`;
     let doc;
     try { doc = JSON.parse(fs.readFileSync(path.join(dir, AGY_SETTINGS), 'utf8')); } catch { return 'the settings file that denies its tools is missing or unparseable'; }
     const deny = isObj(doc) && isObj(doc.permissions) && Array.isArray(doc.permissions.deny) ? doc.permissions.deny : [];
@@ -380,15 +386,18 @@ function sandboxProblem(reviewer, dir) {
 function agyReply(stdout) {
     const acted = new Map();
     let result = null;
+    let heard = false;
     for (const line of String(stdout).split(/\r?\n/)) {
         if (!line.trim()) continue;
         let ev;
         try { ev = JSON.parse(line); } catch { ev = null; }
         if (!isObj(ev)) return { ok: false, reason: 'invalid-output: a line of the reviewer event stream is not a JSON object' };
+        if (!AGY_EVENTS.includes(ev.event)) return { ok: false, reason: 'invalid-output: the reviewer event stream has an event this script does not know' };
         if (ev.event === 'result') result = ev.result;
         if (ev.event !== 'step_update') continue;
         const s = ev.step_update;
         if (!isObj(s)) return { ok: false, reason: 'invalid-output: a reviewer step has no content' };
+        if (s.step_type === 'user_input') heard = true;
         if (AGY_QUIET_STEPS.includes(s.step_type)) continue;
         const err = isObj(s.tool_info) && isObj(s.tool_info.error) ? s.tool_info.error.message : null;
         const refused = s.step_type === 'tool' && s.state === 'ERROR' && typeof err === 'string' && err.startsWith('permission check failed');
@@ -397,6 +406,7 @@ function agyReply(stdout) {
     }
     const loose = [...acted.values()].filter((v) => v !== 'refused').length;
     if (loose) return { ok: false, reason: `reviewer-used-tools: ${loose} tool call(s) were not refused, so this review is not trusted` };
+    if (!heard) return { ok: false, reason: 'invalid-output: the reviewer event stream lists no steps, so its tool use is unknown' };
     if (!isObj(result) || typeof result.response !== 'string') return { ok: false, reason: 'invalid-output: the reviewer event stream has no result' };
     if (result.status !== 'SUCCESS') return { ok: false, reason: `reviewer-failed: status ${String(result.status).slice(0, 40)}` };
     return { ok: true, text: result.response };
@@ -635,7 +645,8 @@ function readPrd(o) {
 
 function readRules(dir) {
     const f = path.join(dir, '.claude', 'project-rules.md');
-    try { return fs.readFileSync(f, 'utf8'); } catch { return null; }
+    // A link would send a file from outside the repo.
+    try { return fs.realpathSync(f) === path.join(fs.realpathSync(dir), '.claude', 'project-rules.md') ? fs.readFileSync(f, 'utf8') : null; } catch { return null; }
 }
 
 function gitDiff(dir, base, head) {
@@ -715,16 +726,18 @@ async function review(o, env = process.env) {
 
     const prd = readPrd(o);
     const story = prd ? findStory(prd, view.headRefName, view.body) : null;
-    if (story) receipt.story = { id: story.id, title: story.story && typeof story.story.title === 'string' ? story.story.title.slice(0, 200) : null };
+    const storyLine = story && { id: story.id, title: story.story && typeof story.story.title === 'string' ? story.story.title.slice(0, 200) : null };
     const criteria = criteriaOf(story && story.story).length;
 
     const prompt = buildPrompt({ repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
         evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines });
 
     let scan;
-    try { scan = await scanText(prompt); } catch { return seal('escalate', 'secret-scan-failed: the credential patterns could not be loaded. Nothing was sent.'); }
+    try { scan = await scanText(prompt); } catch { return seal('escalate', 'secret-scan-failed: the credential scan could not run or finish. Nothing was sent.'); }
     receipt.secret_scan = { ran: true, hits: scan.hits };
     if (scan.hits) return seal('escalate', `secret-found: ${scan.hits} credential-shaped value(s) in what would be sent (${Object.keys(scan.kinds).join(', ')}). Nothing was sent.`);
+
+    receipt.story = storyLine; // only now: an unscanned title could hold a credential
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cheap-review-'));
     let run;
@@ -739,7 +752,7 @@ async function review(o, env = process.env) {
     } finally {
         try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
     }
-    chars += prompt.length + run.stdout.length;
+    chars += prompt.length;
 
     if (run.error) return seal('escalate', `reviewer-spawn-failed: ${run.error}`);
     if (run.timedOut) return seal('escalate', `reviewer-timeout: no answer within ${timeoutMs} ms`);
@@ -747,6 +760,7 @@ async function review(o, env = process.env) {
     if (run.status !== 0) return seal('escalate', `reviewer-exit-${run.status}: ${run.stderr.split(/\r?\n/).filter(Boolean).pop() || '(no stderr)'}`.slice(0, 300));
     const reply = reviewer.kind === 'agy' ? agyReply(run.stdout) : { ok: true, text: run.stdout };
     if (!reply.ok) return seal('escalate', reply.reason);
+    chars += reply.text.length;
     const j = extractJson(reply.text);
     if (!j.ok) return seal('escalate', `invalid-output: ${j.error}`);
     const v = validateReview(j.value);

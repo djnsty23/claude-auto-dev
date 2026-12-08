@@ -211,7 +211,7 @@ process.stdin.on('end', () => {
     const text = JSON.parse(input).message.content;
     const step = (o) => say({ event: 'step_update', step_update: Object.assign({ conversation_id: 'c', step_index: 2 }, o) });
     say({ event: 'init', init: { tools: [] } });
-    step({ step_index: 0, step_type: 'user_input', state: 'DONE' });
+    if (process.env.STUB_MODE !== 'no-steps') step({ step_index: 0, step_type: 'user_input', state: 'DONE' });
     let saw = 'nothing';
     const use = (tool, rule, file) => {
         step({ step_type: 'tool', tool_name: tool, state: 'ACTIVE' });
@@ -225,6 +225,9 @@ process.stdin.on('end', () => {
     if (process.env.STUB_MODE === 'web') step({ step_type: 'tool', tool_name: 'search_web', state: 'DONE' });
     if (process.env.STUB_MODE === 'subagent') step({ step_type: 'subagent', tool_name: 'invoke_subagent', state: 'DONE' });
     if (process.env.STUB_MODE === 'unfinished') step({ step_type: 'tool', tool_name: 'read_file', state: 'ACTIVE' });
+    if (process.env.STUB_MODE === 'tool-error') step({ step_type: 'tool', tool_name: 'x', state: 'ERROR', tool_info: { error: { message: 'disk full' } } });
+    if (process.env.STUB_MODE === 'ran-then-refused') { step({ step_type: 'tool', tool_name: 'x', state: 'DONE' }); step({ step_type: 'tool', tool_name: 'x', state: 'ERROR', tool_info: { error: { message: 'permission check failed' } } }); }
+    if (process.env.STUB_MODE === 'new-event') say({ event: 'tool_call', tool_call: {} });
     if (process.env.STUB_MODE === 'noise') process.stdout.write('not json\\n');
     if (process.env.STUB_MODE === 'no-result') return;
     say({ event: 'result', result: { status: process.env.STUB_MODE === 'error' ? 'ERROR' : 'SUCCESS', response: JSON.stringify({ verdict: 'approve', findings: [], checked_clean: ['saw ' + saw], acceptance: [] }) } });
@@ -269,10 +272,12 @@ process.stdin.on('end', () => {
         check(`sandbox control: with no ${rule} rule and no tool-step check the marker does leak`, seen.r.status === 0 && leaked(seen), JSON.stringify(seen.receipt));
         check(`sandbox: a tool call that ran is an escalate and its text reaches no receipt (${verb})`, tell.r.status === 3 && /^reviewer-used-tools: 1 /.test((tell.receipt || {}).reason) && !leaked(tell), JSON.stringify(tell.receipt));
     }
-    for (const [mode, re] of [['web', /^reviewer-used-tools: 1 /], ['subagent', /^reviewer-used-tools: 1 /], ['unfinished', /^reviewer-used-tools: 1 /], ['noise', /^invalid-output: a line/], ['no-result', /^invalid-output: .*no result/], ['error', /^reviewer-failed: status ERROR/]]) {
+    for (const [mode, re] of [['web', /^reviewer-used-tools: 1 /], ['subagent', /^reviewer-used-tools: 1 /], ['unfinished', /^reviewer-used-tools: 1 /], ['tool-error', /^reviewer-used-tools: 1 /], ['ran-then-refused', /^reviewer-used-tools: 1 /], ['new-event', /^invalid-output: .*does not know/], ['no-steps', /^invalid-output: .*no steps/], ['noise', /^invalid-output: a line/], ['no-result', /^invalid-output: .*no result/], ['error', /^reviewer-failed: status ERROR/]]) {
         const x = run({ env: agyEnv, mode });
         check(`sandbox: agy stream "${mode}" is an escalate`, x.called && x.r.status === 3 && x.receipt && re.test(x.receipt.reason), `exit ${x.r.status} ${JSON.stringify(x.receipt)}`);
     }
+    for (const name of ['agy', 'gemini']) check(`sandbox: ${name} named in AUTODEV_REVIEWER_CMD is refused`, /runs /.test(cr.sandboxProblem({ kind: 'custom', argv: [`/x/${name}.exe`, '-p'] }, root) || ''));
+    check('sandbox: another command in AUTODEV_REVIEWER_CMD is the operator\'s', cr.sandboxProblem({ kind: 'custom', argv: ['/x/mine'] }, root) === null);
     // The settings file absent, unparseable or short of a rule at the moment agy would start.
     const breaks = {
         absent: "return;",
@@ -329,6 +334,30 @@ process.stdin.on('end', () => {
     })()), plain);
     const ref = run(withDiff('sec-6', `const ${label} = process.env.${label}_2;`));
     check('secret scan: a reference to the environment is not a hit, and the receipt says the scan ran', ref.r.status === 0 && ref.called && JSON.stringify(ref.receipt.secret_scan) === '{"ran":true,"hits":0}', `exit ${ref.r.status} ${JSON.stringify(ref.receipt)}`);
+    // One value per shape, through scanText, so a dropped pattern goes red.
+    const a1 = (n) => 'aB3'.repeat(n).slice(0, n);
+    const pw = 'PASS' + 'WORD', key = 'SECRET' + '_KEY', mark = 'S3cure' + '!Pw0rd' + '#1';
+    const shapes = {
+        sendgrid: 'SG' + '.' + a1(22) + '.' + a1(43), vercel: 'vcp' + '_' + a1(56), 'key body': 'MIIEowIBAAK' + 'CAQEA' + a1(40),
+        'supabase secret': 'sb_' + 'secret_' + a1(30), 'supabase token': 'sbp' + '_' + a1(40), 'google client': 'GOC' + 'SPX-' + a1(28), 'openai service': 'sk-' + 'svcacct-' + a1(10) + '_' + a1(60),
+        'openai project': 'sk-' + 'proj-' + a1(5) + '-' + a1(60), openrouter: 'sk-' + 'or-v1-' + a1(40), webhook: 'whs' + 'ec_' + a1(32), resend: 're' + '_' + a1(8) + '_' + a1(24),
+        'json header': '{"Author' + 'ization": "Bearer ' + a1(30) + '"}', 'aws json': '{"AWS_SECRET_ACC' + 'ESS_KEY": "' + a1(40) + '"}', constant: 'const STRIPE_' + key + " = '" + a1(30) + "'",
+        typed: 'const ' + pw.toLowerCase() + ': string = "' + a1(20) + '"', 'punctuated password': '{"' + pw.toLowerCase() + '": "' + mark + '"}',
+    };
+    const quick = fs.mkdtempSync(path.join(root, 'shapes-'));
+    const probe = path.join(quick, 'p.js');
+    fs.writeFileSync(probe, `const { scanText } = require(${JSON.stringify(path.join(path.dirname(SUBJECT), 'outbound-secret-scan.js'))}); (async () => { const out = {}; for (const [k, v] of Object.entries(JSON.parse(require('fs').readFileSync(0, 'utf8')))) out[k] = (await scanText('+x ' + v + '\\n')).hits; let slow = 'finished'; try { await scanText('+' + 'KEY'.repeat(100000), { timeoutMs: 1500 }); } catch (e) { slow = e.message; } console.log(JSON.stringify({ out, slow })); })();`);
+    const clean = { 'env reference': 'const ' + pw.toLowerCase() + ' = process.env.DB_1_VALUE_LONG_ENOUGH', 'a word': 'token: "text-foreground-muted-strong"', 'a template': pw.toLowerCase() + ': "${cfg.x1!}abcdef"' };
+    const pr = spawnSync(process.execPath, [probe], { input: JSON.stringify({ ...shapes, ...clean }), encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    let got = { out: {} };
+    try { got = JSON.parse(pr.stdout); } catch { /* the checks below report it */ }
+    for (const k of Object.keys(shapes)) check(`secret scan: ${k} is a hit`, got.out[k] >= 1, `hits ${got.out[k]} ${pr.stderr}`);
+    for (const k of Object.keys(clean)) check(`secret scan: ${k} is not a hit`, got.out[k] === 0, `hits ${got.out[k]}`);
+    check('secret scan: a line that stalls a pattern ends at the time limit', /did not finish within 1500 ms/.test(got.slow), `${got.slow} ${pr.error || ''}`);
+    // A credential in the story title: nothing sent, and the title stays out of the receipt.
+    const prdFile = path.join(root, 'secret-prd.json');
+    fs.writeFileSync(prdFile, JSON.stringify({ stories: { 'ST-7': { title: `use ${token}`, passes: null } } }));
+    held('a token in the story title', run({ args: ['--prd', prdFile] }), token);
     // The script with no patterns beside it.
     const alone = path.join(root, 'alone', 'scripts');
     fs.mkdirSync(alone, { recursive: true });
@@ -516,7 +545,7 @@ check('decide: a P0 with request_changes stays request_changes', cr.decide({ ...
     const r1 = cr.resolveReviewer({ env: { AUTODEV_REVIEWER_CMD: 'node "C:/a b/x.js" --flag' }, platform: 'win32', exists: () => true, which: (n) => `/bin/${n}` });
     check('resolveReviewer: AUTODEV_REVIEWER_CMD wins and splits without a shell', r1.kind === 'custom' && r1.via === 'stdin' && JSON.stringify(r1.argv) === JSON.stringify(['node', 'C:/a b/x.js', '--flag']), JSON.stringify(r1));
     const r2 = cr.resolveReviewer({ env: {}, platform: 'linux', exists: noExist, which: (n) => (n === 'agy' || n === 'gemini' ? `/usr/bin/${n}` : null) });
-    check('resolveReviewer: agy on PATH beats gemini', r2.kind === 'agy' && r2.argv[0] === '/usr/bin/agy' && r2.via === 'arg');
+    check('resolveReviewer: agy on PATH beats gemini', r2.kind === 'agy' && r2.argv[0] === '/usr/bin/agy' && r2.via === 'stdin');
     const agyExe = path.win32.join('C:\\L', 'agy', 'bin', 'agy.exe');
     const r3 = cr.resolveReviewer({ env: { LOCALAPPDATA: 'C:\\L' }, platform: 'win32', exists: (p) => p === agyExe, which: (n) => (n === 'gemini' ? 'C:\\g\\gemini.cmd' : null) });
     check('resolveReviewer: the win32 agy install beats gemini', r3.kind === 'agy' && r3.argv[0] === agyExe, JSON.stringify(r3));
@@ -538,10 +567,10 @@ check('decide: a P0 with request_changes stays request_changes', cr.decide({ ...
         && inv.input.endsWith('\n') && inv.input.trim().split('\n').length === 1 && JSON.parse(inv.input).message.content.length === 30000
         && Object.keys(inv.files).join() === 'reviewer-settings.json', inv.argv.join(' '));
     // Written by hand: a rule dropped from the script must fail here.
-    check('buildInvocation(agy): the settings deny every tool agy was seen to obey a rule for',
-        JSON.stringify(JSON.parse(inv.files['reviewer-settings.json']).permissions.deny.sort()) === JSON.stringify(['command(*)', 'mcp(*)', 'read_file(*)', 'read_url(*)', 'write_file(*)']), inv.files['reviewer-settings.json']);
+    check('buildInvocation(agy): the settings deny every tool agy has a rule for',
+        JSON.stringify(JSON.parse(inv.files['reviewer-settings.json']).permissions.deny.sort()) === JSON.stringify(['command(*)', 'download_url(*)', 'execute_url(*)', 'mcp(*)', 'read_file(*)', 'read_url(*)', 'write_file(*)']), inv.files['reviewer-settings.json']);
     check('sandboxProblem: an operator command is its own sandbox, gemini has none',
-        cr.sandboxProblem({ kind: 'custom' }, root) === null && /gemini/.test(cr.sandboxProblem({ kind: 'gemini' }, root)) && cr.sandboxProblem({ kind: 'other' }, root) !== null);
+        cr.sandboxProblem({ kind: 'custom', argv: ['x'] }, root) === null && /gemini/.test(cr.sandboxProblem({ kind: 'gemini' }, root)) && cr.sandboxProblem({ kind: 'other' }, root) !== null);
     const gem = cr.buildInvocation({ kind: 'gemini', argv: ['/g/gemini', '-p', 'inst'], via: 'stdin' }, 'P', { model: 'g1' });
     check('buildInvocation(gemini): the prompt goes on stdin and the model as -m', gem.input === 'P' && gem.argv.includes('-m') && gem.argv.includes('g1'));
     const cus = cr.buildInvocation({ kind: 'custom', argv: ['n', 'x'], via: 'stdin' }, 'P', { model: 'g1' });
