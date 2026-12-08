@@ -955,6 +955,40 @@ async function main() {
     const m10 = mutant('M10', 'if (front.classed || front === oldest) return false;', 'return false;');
     if (m10) expectRed('M10', 'no hand-over to a classless front', scenarioOlderVersion(m10));
 
+    // The default pid. Under Git Bash node's parent is a stub that dies with the call.
+    {
+        const callerPid = require(path.join(path.dirname(SUBJECT), 'gate-identity.js')).callerPid || (() => ({}));
+        const row = (pid, ppid, name, cmd, startUtc = `2026-12-08T00:00:0${pid / 10}Z`) => ({ pid, ppid, name, cmd, startUtc });
+        const ask = (list, env = {}, ok = true) => callerPid({ ppid: 50, win: true, env, ancestry: () => ({ ok, why: 'planted', list }) });
+        const stub = [row(50, 40, 'bash.exe', 'bash gate.sh'), row(40, 30, 'bash.exe', 'bash gate.sh')];
+        check('default pid: a Git Bash stub resolves to the shell that started it',
+            ask([...stub, row(30, 20, 'bash.exe', 'bash -c outer')]).pid === 40, JSON.stringify(ask(stub)));
+        check('default pid: nested stubs resolve to the outermost copy', ask([...stub, row(30, 20, 'bash.exe', 'bash gate.sh')]).pid === 30);
+        check('default pid: a shell with another command line is not climbed', ask([stub[0], row(40, 30, 'bash.exe', 'bash other.sh')]).pid === 50);
+        check('default pid: a younger process on a reused parent pid is not climbed',
+            ask([stub[0], row(40, 30, 'bash.exe', 'bash gate.sh', '2026-12-08T00:00:09Z')]).pid === 50);
+        check('default pid: PowerShell keeps the parent', ask([row(50, 40, 'pwsh.exe', 'x'), row(40, 30, 'pwsh.exe', 'x')]).pid === 50);
+        check('default pid: off Windows it is the parent', callerPid({ ppid: 50, win: false }).pid === 50);
+        check('default pid: an unreadable parent under Git Bash is refused', ask([], { MSYSTEM: 'MINGW64' }, false).pid === null);
+        check('default pid: an unreadable parent elsewhere keeps the parent', ask([], {}, false).pid === 50);
+
+        const bash = process.platform === 'win32' ? gitUsrBin('bash.exe') : null;
+        if (!bash) console.log('SKIP  a Git Bash script with no --pid: no Git bash.exe on this host');
+        else {
+            for (const [form, cmd] of [['plain', '"$NODE" "$S" take --what t'], ['piped', '"$NODE" "$S" take --what t | cat'], ['captured', 'out=$("$NODE" "$S" take --what t)']]) {
+                const fx = fixture();
+                const script = path.join(fx.dir, 'gate.sh');
+                fs.writeFileSync(script, `cat /proc/$$/winpid > shell.txt\n${cmd}\nhead -n 1 "$LOCK" > held.txt\n"$NODE" "$S" release\n`);
+                const r = spawnSync(bash, ['gate.sh'], { cwd: fx.dir, encoding: 'utf8', windowsHide: true, timeout: 180000,
+                    env: envFor(fx, { NODE: process.execPath, S: SUBJECT, LOCK: fx.lock, PATH: `${path.dirname(bash)};${process.env.PATH}` }) });
+                const shell = pidIn(path.join(fx.dir, 'shell.txt'));
+                check(`Git Bash, no --pid, ${form}: the lock names the script's own shell`,
+                    shell > 0 && pidIn(path.join(fx.dir, 'held.txt')) === shell, `shell ${shell}, held ${pidIn(path.join(fx.dir, 'held.txt'))}: ${r.stdout}${r.stderr}`);
+                check(`  and release with no --pid frees it (${form})`, r.status === 0 && !fs.existsSync(fx.lock), `${r.status}: ${r.stdout}${r.stderr}`);
+            }
+        }
+    }
+
     const msys = await msysPid();
     if (msys.pid) {
         report('MSYS waiter', scenarioMsysWaiter(SUBJECT, msys.pid));

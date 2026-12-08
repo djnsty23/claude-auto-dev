@@ -584,8 +584,54 @@ function pathKey(canonical) {
     return crypto.createHash('sha256').update(String(canonical)).digest('hex').slice(0, 16);
 }
 
+const SHELL = /^(?:ba|da|z)?sh(?:\.exe)?$/i;
+
+/** `pid` and its ancestors while they are POSIX shells, nearest first. { ok, list, why }. */
+function windowsAncestry(pid) {
+    const r = runPowerShell([
+        `$n = ${Number(pid)}; $o = @()`,
+        'for ($k = 0; $k -lt 12 -and $n; $k++) {',
+        '  $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$n" -ErrorAction Stop',
+        '  if (-not $p) { break }',
+        "  $o += [pscustomobject]@{ i = $p.ProcessId; p = $p.ParentProcessId; n = $p.Name; c = $p.CommandLine; s = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { $null } }",
+        "  if ($p.Name -notmatch '^(ba|da|z)?sh\\.exe$') { break }",
+        '  $n = $p.ParentProcessId',
+        '}',
+        'ConvertTo-Json -Compress -Depth 3 -InputObject @($o)',
+    ].join('\n'));
+    if (!r.ok) return { ok: false, list: [], why: r.why };
+    try {
+        return { ok: true, why: null, list: JSON.parse(r.stdout).map((p) => ({ pid: Number(p.i), ppid: Number(p.p), name: p.n, cmd: p.c, startUtc: normaliseTime(p.s) })) };
+    } catch { return { ok: false, list: [], why: 'the parent process list was not JSON' }; }
+}
+
+/**
+ * The process that called this script and outlives it: { pid, why }. Usually
+ * the parent. Under Git Bash the parent is a fork of the shell that dies with
+ * this call, so it is a different pid on every call. `[measured 2026-12-08]` A
+ * lane reserved in that pid read as a crashed gate 10 s after admission and
+ * tripped the machine's breaker while the gate ran on. A fork carries the
+ * shell's own name and command line, so climb while both match. pid is null
+ * when a Git Bash parent cannot be read: the caller must be told to name one.
+ */
+function callerPid({ ppid = process.ppid, win = WIN, env = process.env, ancestry = windowsAncestry } = {}) {
+    if (!win) return { pid: ppid, why: null };
+    const a = ancestry(ppid);
+    let at = a.ok ? a.list[0] : null;
+    const unread = !at || at.pid !== ppid || (SHELL.test(at.name) && !at.cmd);
+    if (unread) return env.MSYSTEM ? { pid: null, why: a.why || 'the calling shell could not be read' } : { pid: ppid, why: null };
+    if (!SHELL.test(at.name)) return { pid: ppid, why: null };
+    for (const up of a.list.slice(1)) {
+        const fork = up.pid === at.ppid && up.name === at.name && up.cmd === at.cmd
+            && up.startUtc && at.startUtc && up.startUtc <= at.startUtc;
+        if (!fork) break;
+        at = up;
+    }
+    return { pid: at.pid, why: null };
+}
+
 module.exports = {
-    runPowerShell, snapshot, forgetSnapshot, bootIdentity, parsePsW, msysTable, forgetMsys, identityOf,
+    callerPid, runPowerShell, snapshot, forgetSnapshot, bootIdentity, parsePsW, msysTable, forgetMsys, identityOf,
     liveDescendants, recordLive, recordUnreadable, judgeExecution, canonicalPath, repoIdentity, normaliseOrigin, pathKey,
     normaliseTime, iso7, posixBoot, posixSnapshot, lineagePath, readLineage, rememberLineage, refreshLineage,
 };
