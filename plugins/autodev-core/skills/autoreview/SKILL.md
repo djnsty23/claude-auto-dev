@@ -76,7 +76,8 @@ receipt lists them in `risk_classes`. Escalation is the safe direction.
 as cwd. agy also runs with its file, shell, web-page and MCP tools denied, and a
 run in which any tool call got through is an `escalate`. `gemini` has no known
 deny rules, so it is sent nothing and the verdict is `escalate`. A command in
-`AUTODEV_REVIEWER_CMD` is yours to sandbox.
+`AUTODEV_REVIEWER_CMD` is yours to sandbox, and naming agy or gemini there is
+refused.
 
 Everything sent is first scanned for credentials. A hit sends nothing and is an
 `escalate`. The receipt's `secret_scan` has the count, never the value.

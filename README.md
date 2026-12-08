@@ -250,7 +250,9 @@ template below is a file to copy, not one that is active here.
    1. `AUTODEV_REVIEWER_CMD`
    2. `agy` on PATH
    3. on Windows, `%LOCALAPPDATA%\agy\bin\agy.exe`
-   4. `gemini -p` on PATH
+   4. `gemini` on PATH, which is sent nothing: its tools cannot be denied, so the verdict is `escalate`
+
+   The diff is untrusted text. Sandbox whatever `AUTODEV_REVIEWER_CMD` runs, so it cannot read files.
 
    With none of them it refuses rather than approving unseen.
 4. **Keep paid keys out.** `paid-key-guard.js` refuses to start a reviewer or worker whose
