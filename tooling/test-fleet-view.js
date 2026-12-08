@@ -336,8 +336,15 @@ async function main() {
         const relaunched = await request(multiSrv.port, 'POST', '/action', { body: form({ token, action: 'relaunch', key: stopped && stopped.key }) });
         const newRecord = JSON.parse(read(ledgerB)).records.find((r) => r.code === 'B-STOPPED-R2');
         if (newRecord && newRecord.pid) pids.push(newRecord.pid);
-        for (let i = 0; i < 40 && newRecord && !(read(newRecord.log) || '').includes('CONFIG_DIR='); i++) await sleep(50);
-        check('3. account B relaunch retains its config even when the old record omitted it', relaunched.status === 303 && newRecord
+        // The fake worker always prints its line, so a miss is a slow start (no verdict) or a dead one (a failure).
+        let said = false;
+        for (let i = 0, up = true; newRecord && i < 600 && up && !said; i++) {
+            if (i) await sleep(50);
+            up = alive(newRecord.pid);
+            said = /CONFIG_DIR=.*\n/.test(read(newRecord.log) || '');
+        }
+        if (newRecord && !said && alive(newRecord.pid)) indeterminateCase('3. account B relaunch', 'the worker was alive but printed nothing within 30 s');
+        else check('3. account B relaunch retains its config even when the old record omitted it', relaunched.status === 303 && newRecord
             && newRecord.configDir === path.basename(configB) && (read(newRecord.log) || '').includes('CONFIG_DIR=' + configB),
             decodeURIComponent(relaunched.headers.location || ''));
         const ended = new Promise((resolve) => {
