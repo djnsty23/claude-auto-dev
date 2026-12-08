@@ -291,8 +291,8 @@
     },
     "test-fleet-view.js": {
       "isolation": "parallel",
-      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the second account, the bad config dirs and the baseline home all sit under its mkdtemp ROOT; AUTODEV_CAPACITY=off keeps the machine-wide capacity ledger out; servers listen on port 0; a relaunch outbox is named by a hash of its own report path",
-      "sha256": "fe0ff0ccf6728880889079102c35da2d7133d9bc2eff77eabaefca1ca78ecd5c"
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the second account, the bad config dirs and the baseline home all sit under its mkdtemp ROOT; AUTODEV_CAPACITY=off keeps the machine-wide capacity ledger out; servers listen on port 0; a relaunch outbox is named by a hash of its own report path. The later edit only lengthens one wait",
+      "sha256": "242c2db08744cadb5d9a7af10997421ea1191a4c12ca59a6872eb0f7dedc0de6"
     },
     "test-flow-evidence.js": {
       "isolation": "serial",
@@ -892,7 +892,7 @@
     },
     "test-unattended-queue.js": {
       "isolation": "parallel",
-      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: every new write, the outbox and the git commits and push target its mkdtemp scratch repo and its scratch origin; AUTODEV_CAPACITY=off keeps the machine-wide capacity ledger out. The repo-write signal is the scratch repo, whose variable is named repo",
+      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: every new write, the outbox and the git commits and push target its mkdtemp scratch repo and its scratch origin; AUTODEV_CAPACITY=off keeps the machine-wide capacity ledger out. The repo-write signal is briefCopy, a brief under the config folder of its scratch home",
       "accepted": [
         "repo-write: writeFileSync on a path built from the repo root"
       ],
