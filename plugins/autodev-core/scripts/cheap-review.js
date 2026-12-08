@@ -52,7 +52,8 @@
  *      A run that ends in exit 2 removes any older file at --out and writes none.
  *
  * FAILS CLOSED TO `escalate` (with a `reason`) when: the PR head from gh is not
- * --head; the diff is over --max-lines or empty; the reviewer cannot be
+ * --head; the diff is over --max-lines or empty; the prompt is over
+ * MAX_PROMPT_BYTES; the reviewer cannot be
  * spawned, exits non-zero, times out (--timeout-ms, default 300000, the child
  * tree is killed), or prints nothing, too much, or output that fails the
  * validator; any acceptance item has met:false; a P0 finding comes with verdict
@@ -116,6 +117,8 @@ const AGY_DENY = ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 
 const AGY_SETTINGS = 'reviewer-settings.json';
 const AGY_EVENTS = ['init', 'step_update', 'result'];
 const AGY_QUIET_STEPS = ['user_input', 'agent_response', 'system_message'];
+// agy drops the end of a longer prompt and answers anyway: 181 KB arrived whole, 207 KB did not (1.5.25).
+const MAX_PROMPT_BYTES = 150000;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const VERDICTS = ['approve', 'request_changes', 'escalate'];
 const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -731,6 +734,9 @@ async function review(o, env = process.env) {
 
     const prompt = buildPrompt({ repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
         evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines });
+
+    const bytes = Buffer.byteLength(prompt);
+    if (bytes > MAX_PROMPT_BYTES) return seal('escalate', `prompt-too-large: ${bytes} bytes, over ${MAX_PROMPT_BYTES}, so the reviewer could lose the end of it. Nothing was sent.`);
 
     let scan;
     try { scan = await scanText(prompt); } catch { return seal('escalate', 'secret-scan-failed: the credential scan could not run or finish. Nothing was sent.'); }

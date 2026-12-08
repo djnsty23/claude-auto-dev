@@ -358,6 +358,11 @@ process.stdin.on('end', () => {
     const prdFile = path.join(root, 'secret-prd.json');
     fs.writeFileSync(prdFile, JSON.stringify({ stories: { 'ST-7': { title: `use ${token}`, passes: null } } }));
     held('a token in the story title', run({ args: ['--prd', prdFile] }), token);
+    // Two bytes a letter, so a count of characters would let it through.
+    const long = run(withDiff('long-1', 'é'.repeat(76000)));
+    check('size: a prompt over 150000 bytes on few lines: nothing sent, escalate', long.r.status === 3 && !long.called && /^prompt-too-large: \d+ bytes, over 150000/.test((long.receipt || {}).reason), `exit ${long.r.status} called ${long.called} ${JSON.stringify(long.receipt)}`);
+    const fits = run(withDiff('long-2', 'é '.repeat(40000)));
+    check('size: a prompt of about 120000 bytes is sent', fits.r.status === 0 && fits.called, `exit ${fits.r.status} called ${fits.called} ${JSON.stringify(fits.receipt)}`);
     // The script with no patterns beside it.
     const alone = path.join(root, 'alone', 'scripts');
     fs.mkdirSync(alone, { recursive: true });

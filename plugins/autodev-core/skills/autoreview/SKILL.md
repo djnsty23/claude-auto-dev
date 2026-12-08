@@ -46,7 +46,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/cheap-review.js" review \
   --out "$DIR/.claude/reports/review-$PR.json" --prd prd.json
 ```
 
-Add `--max-lines N` to change the 1500-line cap and `--comment` to post a short
+A prompt over 150,000 bytes is never sent, because agy drops the end of a long
+one without saying so. Add `--max-lines N` to change the 1500-line cap and `--comment` to post a short
 summary on the PR. The script builds the prompt from the diff, the story whose
 id appears in the branch name or PR body, `.claude/project-rules.md` and the
 before/after evidence links in the PR body. It writes the receipt for every
