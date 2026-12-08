@@ -39,7 +39,8 @@
  *          findings: [{ severity: "P0"|"P1"|"P2", file, line: integer|null, why }],
  *          checked_clean: [string],
  *          acceptance: [{ criterion, met: boolean, evidence }] }
- *      No extra keys, no wrong types, no unknown enum values.
+ *      No extra keys, no wrong types, no unknown enum values. An agy reply also
+ *      repeats, as end_code, the random code on the prompt's last line.
  *   6. The receipt is written to --out (temp file, then rename):
  *        { schema: 1, repo, pr, head, reviewer, model, verdict, reason,
  *          findings, acceptance, checked_clean, story, diff_lines,
@@ -61,7 +62,7 @@
  * approve; the story has acceptance criteria and the reply covers fewer of
  * them; the reviewer itself says escalate; or the reviewer approves a diff in
  * a risk class (riskClasses: a paid call, a cron, queue or job, a link token or
- * signature, a diff over --risk-lines).
+ * signature, a file git shows as binary, a diff over --risk-lines).
  *
  * REVIEWER. In order: AUTODEV_REVIEWER_CMD (a command line split into argv
  * without a shell, quotes group words; the prompt goes on stdin); `agy` on
@@ -185,7 +186,10 @@ function extractJson(text) {
         if (blocks.length !== 1) return { ok: false, error: blocks.length ? 'the reply holds more than one fenced block' : 'the reply is neither raw JSON nor one fenced json block' };
         body = blocks[0][1].trim();
     }
-    try { return { ok: true, value: JSON.parse(body) }; } catch (e) { return { ok: false, error: `the reply is not valid JSON (${e.message.slice(0, 80)})` }; }
+    try { return { ok: true, value: JSON.parse(body) }; } catch { /* try once more below */ }
+    // Models quote a regex without doubling its backslashes. JSON allows a backslash only inside a string, so doubling a stray one changes text and nothing else.
+    const fixed = body.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])?/g, (m, x) => (x ? m : '\\\\'));
+    try { return { ok: true, value: JSON.parse(fixed) }; } catch (e) { return { ok: false, error: `the reply is not valid JSON (${e.message.slice(0, 80)})` }; }
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +222,8 @@ function decide(review, { criteria = 0 } = {}) {
 
 // A docs or test folder is non-code only at the repo root: src/app/docs/ is a public route.
 const RISK_NOT_CODE = /^(tests?|e2e|docs?|fixtures?)\/|(^|\/)__tests__\/|\.(test|spec)\.[a-z0-9]+$|\.(md|mdx|txt)$|(^|\/)tooling\/test-/i;
+// A picture, font or recording has no text to review. Any other file git shows as binary hides its change.
+const MEDIA_FILE = /\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|webm|mov)$/i;
 const COMMENT_LINE = /^\s*(\/\/|\*|--\s|<!--)/;
 const HASH_COMMENT_FILE = /\.(py|rb|sh|bash|zsh|ya?ml|toml|tf|ini|conf)$|(^|\/)(Dockerfile|Makefile)$/i;
 const PROVIDERS = 'SERP_?API|DATAFORSEO|OPENAI|ANTHROPIC|GEMINI|GOOGLE_GENERATIVE_AI|PERPLEXITY|FIRECRAWL|BRIGHT_?DATA|ELEVENLABS|REPLICATE|FAL|TAVILY|EXA|APIFY|SCRAPINGBEE';
@@ -253,7 +259,7 @@ function unquotePath(raw) {
  * call, a comment, a test or a doc never counts towards a class, though
  * large-diff counts every line of the diff. A rename is read by its new path.
  * A header this parser cannot read is the class unparsed-path, never a silent
- * skip. Pure.
+ * skip. A changed file git shows as binary is hidden-file, unless it is media. Pure.
  */
 function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
     const text = String(diff || '');
@@ -270,6 +276,11 @@ function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
             if (RISK_NOT_CODE.test(name)) continue;
             file = name;
             for (const rule of RISK_RULES) if (rule.path && rule.path.test(file)) hit(rule.class);
+            continue;
+        }
+        if (header && raw.startsWith('Binary files ') && raw.endsWith(' differ')) {
+            const name = unquotePath(raw.slice(raw.lastIndexOf(' and ') + 5, -' differ'.length));
+            if (name !== '/dev/null' && !MEDIA_FILE.test(name)) { file = name.replace(/^b\//, '').slice(0, 200); hit('hidden-file'); }
             continue;
         }
         if (header && raw.startsWith('+++ ')) {
@@ -418,7 +429,7 @@ function agyReply(stdout) {
         if (AGY_QUIET_STEPS.includes(s.step_type)) continue;
         const err = isObj(s.tool_info) && isObj(s.tool_info.error) ? s.tool_info.error.message : null;
         const refused = s.step_type === 'tool' && s.state === 'ERROR' && typeof err === 'string' && err.startsWith('permission check failed');
-        const key = `${s.conversation_id}/${s.step_index}`;
+        const key = `${s.conversation_id}/${s.step_index}/${s.tool_name}`;
         if (acted.get(key) !== 'ran') acted.set(key, refused ? 'refused' : s.state === 'ACTIVE' ? 'open' : 'ran');
     }
     const loose = [...acted.values()].filter((v) => v !== 'refused').length;
@@ -496,7 +507,7 @@ function findStory(prd, branch, body) {
 }
 
 /** The full review prompt. Pure; `nonce` makes the fences deterministic for a test. */
-function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evidence = [], diff, diffLines, nonce = crypto.randomBytes(6).toString('hex') }) {
+function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evidence = [], diff, diffLines, nonce = crypto.randomBytes(6).toString('hex'), endCode = null }) {
     const fence = (name, text) => `<<<${name}-${nonce}\n${text}\n${name}-${nonce}>>>`;
     const crit = criteriaOf(story && story.story);
     const parts = [
@@ -533,6 +544,11 @@ function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evide
     parts.push('PR description:\n' + fence('PRBODY', clip(prBody, 6000)));
     parts.push('');
     parts.push('Diff:\n' + fence('DIFF', diff));
+    if (endCode) {
+        const at = parts.indexOf('Give one acceptance item per acceptance criterion below, in order. If there is no story, answer with an empty acceptance array.');
+        parts.splice(at, 0, 'One more key is required: "end_code", a string. The last line of this message, after all the data, reads "End code: " and a value. Copy that value. If you cannot see that line, use "".');
+        parts.push('', `End code: ${endCode}`);
+    }
     return parts.join('\n');
 }
 
@@ -667,7 +683,7 @@ function readRules(dir) {
 }
 
 function gitDiff(dir, base, head) {
-    const r = spawnSync('git', ['-C', dir, '-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', `origin/${base}...${head}`, '--'], {
+    const r = spawnSync('git', ['-C', dir, '-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', `origin/${base}...${head}`, '--'], {
         encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 64 * 1024 * 1024,
     });
     if (r.error && r.error.code === 'ENOBUFS') return { tooBig: true };
@@ -737,7 +753,9 @@ async function review(o, env = process.env) {
     if (d.error) throw fault('git-failed', `git diff failed: ${d.error}`);
     if (d.tooBig) return seal('escalate', 'diff-too-large: the diff overflowed the read buffer');
     receipt.diff_lines = countLines(d.diff);
-    receipt.risk_classes = riskClasses(d.diff, { maxLines: riskLines });
+    const risks = riskClasses(d.diff, { maxLines: riskLines });
+    // Until the scan is clean the receipt names no file: a file name could hold a credential.
+    receipt.risk_classes = [...new Set(risks.map((r) => r.class))].map((c) => ({ class: c, file: null }));
     if (receipt.diff_lines > maxLines) return seal('escalate', `diff-too-large: ${receipt.diff_lines} lines, over --max-lines ${maxLines}`);
     if (receipt.diff_lines === 0) return seal('escalate', `empty-diff: origin/${view.baseRefName}...${o.head.slice(0, 12)} has no changes`);
 
@@ -746,7 +764,9 @@ async function review(o, env = process.env) {
     const storyLine = story && { id: story.id, title: story.story && typeof story.story.title === 'string' ? story.story.title.slice(0, 200) : null };
     const criteria = criteriaOf(story && story.story).length;
 
-    const prompt = buildPrompt({ repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
+    // agy can drop the end of a prompt and answer anyway, so its last line holds a code the reply must repeat.
+    const endCode = reviewer.kind === 'agy' ? crypto.randomBytes(6).toString('hex') : null;
+    const prompt = buildPrompt({ endCode, repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
         evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines });
 
     const bytes = Buffer.byteLength(prompt);
@@ -757,6 +777,7 @@ async function review(o, env = process.env) {
     receipt.secret_scan = { ran: true, hits: scan.hits };
     if (scan.hits) return seal('escalate', `secret-found: ${scan.hits} credential-shaped value(s) in what would be sent (${Object.keys(scan.kinds).join(', ')}). Nothing was sent.`);
 
+    receipt.risk_classes = risks;
     receipt.story = storyLine; // only now: an unscanned title could hold a credential
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cheap-review-'));
@@ -783,6 +804,10 @@ async function review(o, env = process.env) {
     chars += reply.text.length;
     const j = extractJson(reply.text);
     if (!j.ok) return seal('escalate', `invalid-output: ${j.error}`);
+    if (endCode && isObj(j.value)) {
+        if (j.value.end_code !== endCode) return seal('escalate', 'prompt-cut: the reply does not repeat the code on the last line of the prompt, so the reviewer may not have seen all of it');
+        delete j.value.end_code;
+    }
     const v = validateReview(j.value);
     if (!v.ok) return seal('escalate', `invalid-output: ${v.errors.slice(0, 3).join('; ')}`.slice(0, 400));
 
@@ -796,9 +821,9 @@ const HELP = `usage: node cheap-review.js review --repo OWNER/NAME --pr N --head
 
 A cheap-model review of one PR head, written as a receipt merge-lock.js can require.
 Exit 0 approve, 1 request_changes, 3 escalate, 2 indeterminate (no receipt written).
-Fails closed to escalate: head mismatch, diff over --max-lines or empty, a credential in what would be sent, reviewer spawn failure,
+Fails closed to escalate: head mismatch, diff over --max-lines or empty, a prompt over ${MAX_PROMPT_BYTES} bytes, a credential in what would be sent, reviewer spawn failure,
 non-zero exit, timeout, invalid output, an unmet acceptance item, a P0 finding with approve,
-a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, over --risk-lines).
+a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, a file git shows as binary, over --risk-lines).
 
 Reviewer, in order: AUTODEV_REVIEWER_CMD, agy on PATH, %LOCALAPPDATA%\\agy\\bin\\agy.exe (win32), gemini on PATH.
 Environment:

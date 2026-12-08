@@ -229,10 +229,11 @@ process.stdin.on('end', () => {
     if (process.env.STUB_MODE === 'unfinished') step({ step_type: 'tool', tool_name: 'read_file', state: 'ACTIVE' });
     if (process.env.STUB_MODE === 'tool-error') step({ step_type: 'tool', tool_name: 'x', state: 'ERROR', tool_info: { error: { message: 'disk full' } } });
     if (process.env.STUB_MODE === 'ran-then-refused') { step({ step_type: 'tool', tool_name: 'x', state: 'DONE' }); step({ step_type: 'tool', tool_name: 'x', state: 'ERROR', tool_info: { error: { message: 'permission check failed' } } }); }
+    if (process.env.STUB_MODE === 'two-tools') { step({ step_type: 'tool', tool_name: 'x', state: 'ACTIVE' }); step({ step_type: 'tool', tool_name: 'y', state: 'ERROR', tool_info: { error: { message: 'permission check failed' } } }); }
     if (process.env.STUB_MODE === 'new-event') say({ event: 'tool_call', tool_call: {} });
     if (process.env.STUB_MODE === 'noise') process.stdout.write('not json\\n');
     if (process.env.STUB_MODE === 'no-result') return;
-    say({ event: 'result', result: { status: process.env.STUB_MODE === 'error' ? 'ERROR' : 'SUCCESS', response: JSON.stringify({ verdict: 'approve', findings: [], checked_clean: ['saw ' + saw], acceptance: [] }) } });
+    say({ event: 'result', result: { status: process.env.STUB_MODE === 'error' ? 'ERROR' : 'SUCCESS', response: JSON.stringify(Object.assign({ verdict: 'approve', findings: [], checked_clean: ['saw ' + saw], acceptance: [] }, process.env.STUB_MODE === 'no-code' ? {} : { end_code: process.env.STUB_MODE === 'wrong-code' ? 'x' : (/\\nEnd code: (\\w+)$/.exec(text) || [])[1] })) } });
 });
 `);
     const bin = path.join(root, 'sandbox-bin');
@@ -274,7 +275,7 @@ process.stdin.on('end', () => {
         check(`sandbox control: with no ${rule} rule and no tool-step check the marker does leak`, seen.r.status === 0 && leaked(seen), JSON.stringify(seen.receipt));
         check(`sandbox: a tool call that ran is an escalate and its text reaches no receipt (${verb})`, tell.r.status === 3 && /^reviewer-used-tools: 1 /.test((tell.receipt || {}).reason) && !leaked(tell), JSON.stringify(tell.receipt));
     }
-    for (const [mode, re] of [['web', /^reviewer-used-tools: 1 /], ['subagent', /^reviewer-used-tools: 1 /], ['unfinished', /^reviewer-used-tools: 1 /], ['tool-error', /^reviewer-used-tools: 1 /], ['ran-then-refused', /^reviewer-used-tools: 1 /], ['new-event', /^invalid-output: .*does not know/], ['no-steps', /^invalid-output: .*no steps/], ['noise', /^invalid-output: a line/], ['no-result', /^invalid-output: .*no result/], ['error', /^reviewer-failed: status ERROR/]]) {
+    for (const [mode, re] of [['web', /^reviewer-used-tools: 1 /], ['subagent', /^reviewer-used-tools: 1 /], ['unfinished', /^reviewer-used-tools: 1 /], ['tool-error', /^reviewer-used-tools: 1 /], ['ran-then-refused', /^reviewer-used-tools: 1 /], ['new-event', /^invalid-output: .*does not know/], ['no-steps', /^invalid-output: .*no steps/], ['noise', /^invalid-output: a line/], ['no-result', /^invalid-output: .*no result/], ['error', /^reviewer-failed: status ERROR/], ['no-code', /^prompt-cut: /], ['wrong-code', /^prompt-cut: /], ['two-tools', /^reviewer-used-tools: 1 /]]) {
         const x = run({ env: agyEnv, mode });
         check(`sandbox: agy stream "${mode}" is an escalate`, x.called && x.r.status === 3 && x.receipt && re.test(x.receipt.reason), `exit ${x.r.status} ${JSON.stringify(x.receipt)}`);
     }
@@ -354,18 +355,33 @@ process.stdin.on('end', () => {
         'supabase secret': 'sb_' + 'secret_' + a1(30), 'supabase token': 'sbp' + '_' + a1(40), 'google client': 'GOC' + 'SPX-' + a1(28), 'openai service': 'sk-' + 'svcacct-' + a1(10) + '_' + a1(60),
         'openai project': 'sk-' + 'proj-' + a1(5) + '-' + a1(60), openrouter: 'sk-' + 'or-v1-' + a1(40), webhook: 'whs' + 'ec_' + a1(32), resend: 're' + '_' + a1(8) + '_' + a1(24),
         'json header': '{"Author' + 'ization": "Bearer ' + a1(30) + '"}', 'aws json': '{"AWS_SECRET_ACC' + 'ESS_KEY": "' + a1(40) + '"}', constant: 'const STRIPE_' + key + " = '" + a1(30) + "'",
-        typed: 'const ' + pw.toLowerCase() + ': string = "' + a1(20) + '"', 'punctuated password': '{"' + pw.toLowerCase() + '": "' + mark + '"}',
+        typed: 'const ' + pw.toLowerCase() + ': string = "' + a1(20) + '"', 'header call': 'h.setHeader("Author' + 'ization", "Bearer ' + a1(30) + '")',
+        'bare env password': '\n+DB_' + pw + '=' + mark, 'bare yaml password': '\n+  ' + pw.toLowerCase() + ': ' + mark, 'a password that starts with a dollar': '\n+DB_' + pw + '=$' + mark, 'punctuated password': '{"' + pw.toLowerCase() + '": "' + mark + '"}',
     };
     const quick = fs.mkdtempSync(path.join(root, 'shapes-'));
     const probe = path.join(quick, 'p.js');
     fs.writeFileSync(probe, `const { scanText } = require(${JSON.stringify(path.join(path.dirname(SUBJECT), 'outbound-secret-scan.js'))}); (async () => { const out = {}; for (const [k, v] of Object.entries(JSON.parse(require('fs').readFileSync(0, 'utf8')))) out[k] = (await scanText('+x ' + v + '\\n')).hits; let slow = 'finished'; try { await scanText('+' + 'KEY'.repeat(100000), { timeoutMs: 1500 }); } catch (e) { slow = e.message; } console.log(JSON.stringify({ out, slow })); })();`);
-    const clean = { 'env reference': 'const ' + pw.toLowerCase() + ' = process.env.DB_1_VALUE_LONG_ENOUGH', 'a word': 'token: "text-foreground-muted-strong"', 'a template': pw.toLowerCase() + ': "${cfg.x1!}abcdef"' };
+    const clean = { 'a shell reference': '\n+DB_' + pw + '=$OTHER_VALUE_1', 'a password in code': '\n+  ' + pw.toLowerCase() + ': hash(input1!)', 'env reference': 'const ' + pw.toLowerCase() + ' = process.env.DB_1_VALUE_LONG_ENOUGH', 'a word': 'token: "text-foreground-muted-strong"', 'a template': pw.toLowerCase() + ': "${cfg.x1!}abcdef"' };
     const pr = spawnSync(process.execPath, [probe], { input: JSON.stringify({ ...shapes, ...clean }), encoding: 'utf8', windowsHide: true, timeout: 60000 });
     let got = { out: {} };
     try { got = JSON.parse(pr.stdout); } catch { /* the checks below report it */ }
     for (const k of Object.keys(shapes)) check(`secret scan: ${k} is a hit`, got.out[k] >= 1, `hits ${got.out[k]} ${pr.stderr}`);
     for (const k of Object.keys(clean)) check(`secret scan: ${k} is not a hit`, got.out[k] === 0, `hits ${got.out[k]}`);
     check('secret scan: a line that stalls a pattern ends at the time limit', /did not finish within 1500 ms/.test(got.slow), `${got.slow} ${pr.error || ''}`);
+    // A credential in the name of a file in a risk class: the class is kept, the name is not.
+    git(WORK, 'checkout', '-q', '-b', 'sec-name', 'main');
+    fs.mkdirSync(path.join(WORK, 'cron'), { recursive: true });
+    fs.writeFileSync(path.join(WORK, 'cron', token + '.ts'), 'run();\n');
+    git(WORK, 'add', 'cron');
+    git(WORK, 'commit', '-q', '-m', 'x');
+    const nameHead = git(WORK, 'rev-parse', 'HEAD').stdout.trim();
+    git(WORK, 'checkout', '-q', 'feat/ST-7-add-line');
+    const nameState = ghState({ pr: { baseRefName: 'main', body: 'b', headRefName: 'sec-name', headRefOid: nameHead } });
+    const named = run({ head: nameHead, state: nameState });
+    held('a token in a file name', named, token);
+    check('secret scan: the risk class of that file is still listed', JSON.stringify((named.receipt || {}).risk_classes) === '[{"class":"job","file":null}]', JSON.stringify(named.receipt));
+    const big = run({ head: nameHead, state: nameState, args: ['--max-lines', '3'] });
+    check('secret scan: a receipt sealed before the scan names no file', big.r.status === 3 && /^diff-too-large/.test((big.receipt || {}).reason) && !JSON.stringify(big.receipt).includes(token), `exit ${big.r.status}`);
     // A credential in the story title: nothing sent, and the title stays out of the receipt.
     const prdFile = path.join(root, 'secret-prd.json');
     fs.writeFileSync(prdFile, JSON.stringify({ stories: { 'ST-7': { title: `use ${token}`, passes: null } } }));
@@ -531,6 +547,39 @@ check('validateReview rejects an extra key inside a finding', !cr.validateReview
 check('validateReview rejects met as a string', !cr.validateReview({ ...good(), acceptance: [{ criterion: 'c', met: 'true', evidence: '' }] }).ok);
 check('validateReview accepts line null and a P2', cr.validateReview({ ...good(), findings: [{ severity: 'P2', file: '', line: null, why: 'nit' }] }).ok);
 check('extractJson reads raw and fenced, refuses prose', cr.extractJson('{"a":1}').ok && cr.extractJson('x\n```json\n{"a":1}\n```').ok && !cr.extractJson('hello').ok && !cr.extractJson('').ok);
+
+{
+    const body = (why) => '{"verdict":"request_changes","findings":[{"severity":"P1","file":"a","line":1,"why":"' + why + '"}],"checked_clean":[],"acceptance":[]}';
+    const why = (x) => { const j = cr.extractJson(body(x)); return j.ok ? j.value.findings[0].why : j.error; };
+    check('extractJson repairs a stray backslash and keeps the good ones', why('a \\s b \\` c \\n d \\\\s e \\u0041 f \\u00 g') === 'a \\s b \\` c \n d \\s e A f \\u00 g', why('a \\s b \\` c \\n d \\\\s e \\u0041 f \\u00 g'));
+    check('extractJson still refuses other broken JSON', !cr.extractJson('{"a":1,}').ok && !cr.extractJson('{\\"a":1}').ok && !cr.extractJson('{"a":"\\"}').ok);
+}
+// Real diffs: a file hidden by an attribute, one hidden by a NUL byte, and a picture.
+{
+    const hid = path.join(root, 'hidden');
+    fs.mkdirSync(hid);
+    git(hid, 'init', '-q');
+    git(hid, 'checkout', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(hid, '.gitattributes'), 'quiet.js -diff\n');
+    fs.writeFileSync(path.join(hid, 'gone.js'), 'x\0');
+    git(hid, 'add', '-A');
+    git(hid, 'commit', '-q', '-m', 'base');
+    git(hid, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const put = (files) => {
+        git(hid, 'checkout', '-q', '-B', 'b', 'main');
+        for (const [n, v] of Object.entries(files)) { if (v === null) fs.unlinkSync(path.join(hid, n)); else fs.writeFileSync(path.join(hid, n), v); }
+        git(hid, 'add', '-A');
+        git(hid, 'commit', '-q', '-m', 'x');
+        const head = git(hid, 'rev-parse', 'HEAD').stdout.trim();
+        return run({ repoDir: hid, head, state: ghState({ pr: { baseRefName: 'main', body: 'b', headRefName: 'b', headRefOid: head } }) });
+    };
+    for (const [n, v] of [['quiet.js', 'steal();\n'], ['nul and x.js', 'steal();\0\n']]) {
+        const x = put({ [n]: v });
+        check(`risk: ${n}, whose change git hides, is never approved`, x.r.status === 3 && x.receipt && x.receipt.reason.startsWith('risk-class: hidden-file (') && x.receipt.risk_classes[0].file.endsWith('x.js') === n.endsWith('x.js'), JSON.stringify(x.receipt));
+    }
+    const ok = put({ 'pic.png': 'not the deleted bytes\0', 'gone.js': null });
+    check('risk: a new picture and a deleted binary still approve', ok.r.status === 0 && ok.receipt && ok.receipt.risk_classes.length === 0, JSON.stringify(ok.receipt));
+}
 
 check('decide: unmet beats approve; approve with P0 escalates; clean approve approves; request_changes passes through',
     cr.decide({ ...good(), acceptance: [{ criterion: 'c', met: false, evidence: '' }] }).verdict === 'escalate'

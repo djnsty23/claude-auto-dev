@@ -13,6 +13,7 @@
  * below, which the transcript scanner learned from real leaks. A name with a
  * value beside it counts only when the value holds a digit and is not a
  * reference to the environment, or every `API_KEY = getKey()` would be a hit.
+ * A password with punctuation, quoted or not, must hold a letter, a digit and a mark.
  */
 'use strict';
 
@@ -33,7 +34,7 @@ const EXTRA = [
     { name: 'google-client-secret', re: /\bGOCSPX-[A-Za-z0-9_-]{20,}/g },
     { name: 'webhook-secret', re: /\bwhsec_[A-Za-z0-9+/=]{20,}/g },
     { name: 'resend-key', re: /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}/g },
-    { name: 'auth-header', re: /\bAuthorization["'`]?\s{0,3}[:=]\s{0,3}["'`]?(?:Bearer|Basic)\s{1,3}([A-Za-z0-9._~+/=-]{16,})/gi, group: 1, keep: noDigit },
+    { name: 'auth-header', re: /\bAuthorization["'`]?\s{0,3}[:=,]\s{0,3}["'`]?(?:Bearer|Basic)\s{1,3}([A-Za-z0-9._~+/=-]{16,})/gi, group: 1, keep: noDigit },
     {
         name: 'labelled-credential',
         re: /(?:SECRET|TOKEN|PASSWORD|PASSWD|(?:API|PRIVATE|ACCESS)[_-]?KEY)(?:[_-]?KEY)?["']?\s{0,3}(?::\s{0,3}string\s{0,3})?[:=]\s{0,3}["'`]?([A-Za-z0-9+/_.~-]{16,})/gi,
@@ -46,6 +47,13 @@ const EXTRA = [
         re: /(?:SECRET|PASSWORD|PASSWD|PWD)["']?\s{0,3}(?::\s{0,3}string\s{0,3})?[:=]\s{0,3}(["'])([^\s"'`]{10,200})\1/gi,
         group: 2,
         keep: (v) => noDigit(v) || !/[A-Za-z]/.test(v) || !/[!@#$%^&*?]/.test(v) || /\$\{|:\/\//.test(v),
+    },
+    {
+        // The same with no quotes, as in a .env or YAML line: the value is the rest of the line.
+        name: 'bare-password',
+        re: /^\s{0,20}(?:-\s|export\s|set\s)?[A-Za-z0-9_.-]{0,60}(?:SECRET|PASS|PASSWORD|PASSWD|PWD)\s{0,3}[:=]\s{0,3}([^\s"'`(){};,<>[\]]{10,200})\s{0,3}$/gim,
+        group: 1,
+        keep: (v) => noDigit(v) || !/[A-Za-z]/.test(v) || !/[!@#$%^&*?]/.test(v) || /^\$[A-Za-z_]\w*$|:\/\//.test(v),
     },
 ];
 
