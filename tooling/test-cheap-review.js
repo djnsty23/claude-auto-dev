@@ -205,6 +205,8 @@ let input = '';
 process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
     fs.writeFileSync(path.join(process.env.STUB_DIR, 'called'), input);
+    fs.writeFileSync(path.join(process.env.STUB_DIR, 'argv.json'), JSON.stringify(a));
+    if (process.env.STUB_MODE === 'bad-model') { process.stderr.write('error: invalid model selection\\nAvailable models:\\n  Some Other Model\\n'); process.exitCode = 1; return; }
     let deny = [];
     const at = a.indexOf('--settings');
     if (at >= 0) { try { deny = JSON.parse(fs.readFileSync(a[at + 1], 'utf8')).permissions.deny; } catch { process.stderr.write('Error: reading --settings file\\n'); process.exitCode = 1; return; } }
@@ -276,6 +278,16 @@ process.stdin.on('end', () => {
         const x = run({ env: agyEnv, mode });
         check(`sandbox: agy stream "${mode}" is an escalate`, x.called && x.r.status === 3 && x.receipt && re.test(x.receipt.reason), `exit ${x.r.status} ${JSON.stringify(x.receipt)}`);
     }
+    // The model an agy run asks for is pinned, and the receipt names it.
+    const asked = (x) => { try { const a = JSON.parse(read(path.join(x.dir, 'argv.json'))); return JSON.stringify(a.filter((_, i) => a[i - 1] === '--model')); } catch { return null; } };
+    const pinned = run({ env: agyEnv });
+    check('agy with no model set runs the pinned one, and the receipt names it', pinned.r.status === 0 && pinned.receipt && pinned.receipt.reviewer === 'agy'
+        && pinned.receipt.model === 'gemini-4-neon-high' && asked(pinned) === '["gemini-4-neon-high"]', JSON.stringify([pinned.r.stderr, pinned.receipt && pinned.receipt.reason, asked(pinned)]));
+    const own = run({ env: { ...agyEnv, AUTODEV_REVIEWER_MODEL: 'tiny-1' } });
+    check('AUTODEV_REVIEWER_MODEL beats the pin', own.receipt && own.receipt.model === 'tiny-1' && asked(own) === '["tiny-1"]', asked(own));
+    const gone = run({ env: agyEnv, mode: 'bad-model' });
+    check('a model agy refuses escalates, names the model and gives the error line', gone.r.status === 3 && gone.receipt && gone.receipt.model === 'gemini-4-neon-high'
+        && /^reviewer-exit-1: error: invalid model selection/.test(gone.receipt.reason), JSON.stringify(gone.receipt && gone.receipt.reason));
     for (const name of ['agy', 'gemini']) check(`sandbox: ${name} named in AUTODEV_REVIEWER_CMD is refused`, /runs /.test(cr.sandboxProblem({ kind: 'custom', argv: [`/x/${name}.exe`, '-p'] }, root) || ''));
     check('sandbox: another command in AUTODEV_REVIEWER_CMD is the operator\'s', cr.sandboxProblem({ kind: 'custom', argv: ['/x/mine'] }, root) === null);
     // The settings file absent, unparseable or short of a rule at the moment agy would start.

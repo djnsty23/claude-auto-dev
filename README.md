@@ -265,7 +265,7 @@ Reviewer settings, all optional:
 | Variable | Meaning |
 |---|---|
 | `AUTODEV_REVIEWER_CMD` | The reviewer command line, split into arguments with no shell. Quotes group words. |
-| `AUTODEV_REVIEWER_MODEL` | A model id. Recorded in the review receipt, and passed on as `--model` (agy) or `-m` (gemini). |
+| `AUTODEV_REVIEWER_MODEL` | A model id. Recorded in the review receipt, and passed on as `--model` (agy) or `-m` (gemini). Unset, agy runs `gemini-4-neon-high`. |
 | `AUTODEV_REVIEWER_ENV` | Comma-separated names of extra environment variables the reviewer may see. The rest of the environment is dropped before it starts. |
 | `AUTODEV_REVIEWER_COST_PER_MTOK` | Price per million tokens. With it the receipt carries an estimated cost, without it the cost is reported as unknown, never zero. |
 

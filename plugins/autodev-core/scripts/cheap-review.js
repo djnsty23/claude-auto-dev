@@ -45,7 +45,8 @@
  *          findings, acceptance, checked_clean, story, diff_lines,
  *          risk_classes, secret_scan, started_at, ms, est_cost }
  *      `reviewer` is the reviewer's executable name (argv[0] without its
- *      directory or .exe/.cmd). `model` is AUTODEV_REVIEWER_MODEL or null.
+ *      directory or .exe/.cmd). `model` is the model asked for: AUTODEV_REVIEWER_MODEL,
+ *      else gemini-4-neon-high for agy, else null (gemini or a custom command).
  *      `story` is { id, title } or null. `secret_scan` is { ran, hits }, with
  *      hits null when no scan ran: a count, never a value. `est_cost` is
  *      AUTODEV_REVIEWER_COST_PER_MTOK x (prompt + reply chars / 4) / 1e6, else null.
@@ -90,7 +91,7 @@
  *
  * ENVIRONMENT.
  *   AUTODEV_REVIEWER_CMD=CMDLINE        the reviewer command; prompt on stdin
- *   AUTODEV_REVIEWER_MODEL=ID           recorded in the receipt; passed as --model (agy) or -m (gemini)
+ *   AUTODEV_REVIEWER_MODEL=ID           recorded in the receipt; passed as --model (agy, default gemini-4-neon-high) or -m (gemini)
  *   AUTODEV_REVIEWER_ENV=A,B            extra env names the reviewer may see (a provider key goes here)
  *   AUTODEV_REVIEWER_COST_PER_MTOK=N    price per million tokens, for est_cost
  *   AUTODEV_ALLOW_PAID_KEY=1            allow a paid key in the reviewer env
@@ -119,6 +120,8 @@ const AGY_EVENTS = ['init', 'step_update', 'result'];
 const AGY_QUIET_STEPS = ['user_input', 'agent_response', 'system_message'];
 // agy drops the end of a longer prompt and answers anyway: 181 KB arrived whole, 207 KB did not (1.5.25).
 const MAX_PROMPT_BYTES = 150000;
+// agy's own default is set on the account and moves without notice, so the model is pinned. agy refuses an unknown id.
+const AGY_MODEL = 'gemini-4-neon-high';
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const VERDICTS = ['approve', 'request_changes', 'escalate'];
 const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -352,6 +355,17 @@ function resolveReviewer({ env = process.env, platform = process.platform, exist
     const gem = which('gemini');
     if (gem) return { ok: true, kind: 'gemini', argv: [gem, '-p', GEMINI_INSTRUCTION], via: 'stdin' };
     return { ok: false, reason: 'no reviewer: set AUTODEV_REVIEWER_CMD, or install agy or gemini' };
+}
+
+/** The model one run asks for, or null when the reviewer picks its own. */
+function reviewerModel(reviewer, env = process.env) {
+    return String(env.AUTODEV_REVIEWER_MODEL || '').trim() || (reviewer.kind === 'agy' ? AGY_MODEL : null);
+}
+
+/** The stderr line that says why a reviewer failed: its error: line, else its last one. */
+function failureLine(stderr) {
+    const lines = String(stderr || '').split(/\r?\n/).filter(Boolean);
+    return lines.find((l) => /^error:/i.test(l)) || lines.pop() || '(no stderr)';
 }
 
 /** The argv, stdin text and extra files (written to the temp dir `dir`) for one reviewer run. */
@@ -689,7 +703,7 @@ async function review(o, env = process.env) {
     const reviewer = resolveReviewer({ env });
     if (!reviewer.ok) throw fault('no-reviewer', reviewer.reason);
     const cenv = childEnv(env);
-    const model = env.AUTODEV_REVIEWER_MODEL || null;
+    const model = reviewerModel(reviewer, env);
     const perMtok = Number(env.AUTODEV_REVIEWER_COST_PER_MTOK);
     const priced = env.AUTODEV_REVIEWER_COST_PER_MTOK !== undefined && Number.isFinite(perMtok) && perMtok >= 0;
 
@@ -763,7 +777,7 @@ async function review(o, env = process.env) {
     if (run.error) return seal('escalate', `reviewer-spawn-failed: ${run.error}`);
     if (run.timedOut) return seal('escalate', `reviewer-timeout: no answer within ${timeoutMs} ms`);
     if (run.overflow) return seal('escalate', 'reviewer-output-too-large');
-    if (run.status !== 0) return seal('escalate', `reviewer-exit-${run.status}: ${run.stderr.split(/\r?\n/).filter(Boolean).pop() || '(no stderr)'}`.slice(0, 300));
+    if (run.status !== 0) return seal('escalate', `reviewer-exit-${run.status}: ${failureLine(run.stderr)}`.slice(0, 300));
     const reply = reviewer.kind === 'agy' ? agyReply(run.stdout) : { ok: true, text: run.stdout };
     if (!reply.ok) return seal('escalate', reply.reason);
     chars += reply.text.length;
@@ -789,7 +803,7 @@ a reviewer that is not sandboxed or used a tool, or an approve on a risk-class d
 Reviewer, in order: AUTODEV_REVIEWER_CMD, agy on PATH, %LOCALAPPDATA%\\agy\\bin\\agy.exe (win32), gemini on PATH.
 Environment:
   AUTODEV_REVIEWER_CMD=CMDLINE        reviewer command line (no shell; the prompt goes on stdin)
-  AUTODEV_REVIEWER_MODEL=ID           recorded in the receipt; passed to agy as --model, to gemini as -m
+  AUTODEV_REVIEWER_MODEL=ID           recorded in the receipt; passed to agy as --model (default gemini-4-neon-high), to gemini as -m
   AUTODEV_REVIEWER_ENV=A,B            extra env names the reviewer may see; the rest of the env is dropped
   AUTODEV_REVIEWER_COST_PER_MTOK=N    price per million tokens, for the receipt's est_cost
   AUTODEV_ALLOW_PAID_KEY=1            allow a paid API key (for example GEMINI_API_KEY) in AUTODEV_REVIEWER_ENV
