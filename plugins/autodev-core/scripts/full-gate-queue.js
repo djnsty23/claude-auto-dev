@@ -60,7 +60,8 @@
  *
  * THE PID. `--pid` is the process that will RUN the gate and must outlive it,
  * because the lock names it and a dead holder's lock is taken over. It defaults
- * to this script's parent: the shell that invoked it. A shell that exits after
+ * to the shell that invoked this script (gate-identity.js callerPid, which looks
+ * past the short-lived fork Git Bash puts in between). A shell that exits after
  * `wait` returns leaves a lock that names a dead pid, so run wait, the gate and
  * release inside one script.
  *
@@ -1044,7 +1045,7 @@ holder is never preempted.
   lanes    print the machine's lane count; "lanes N" sets it (1 to ${MAX_LANES}).
 
   --pid N         the process that runs the gate and outlives it (default: the
-                  parent shell). The lock and the ticket name this pid.
+                  calling shell). The lock and the ticket name this pid.
   --what TEXT     line 2 of the lock (default: branch, head and worktree).
   --class C       take and wait: product (default) or harness. It can only
                   demote: the class comes from the checkout (--repo), and a
@@ -1191,9 +1192,19 @@ async function main() {
         return;
     }
 
+    if (args.pid === null) {
+        const caller = ident.callerPid();
+        if (caller.pid === null) {
+            console.error(`${TAG} cannot tell which shell called (${caller.why}), and a lock in the wrong pid reads as a crashed gate. Name it: --pid "$(cat /proc/$$/winpid)"`);
+            process.exitCode = 1;
+            return;
+        }
+        args.pid = caller.pid;
+    }
+
     if (args.cmd === 'leave') {
         // Before the liveness check: a dead waiter's ticket is one leave exists to remove.
-        const leaving = args.pid === null ? process.ppid : args.pid;
+        const leaving = args.pid;
         const count = () => lockPaths.map((lp) => readTickets(queueDirFor(lp)).tickets.filter((t) => t.pid === leaving).length);
         const before = count();
         leaveQueues(lockPaths, leaving);
@@ -1215,7 +1226,7 @@ async function main() {
         return;
     }
 
-    const pid = args.pid === null ? process.ppid : args.pid;
+    const pid = args.pid;
     if (isAlive(pid) === false) {
         console.error(`${TAG} pid ${pid} is not running, so it cannot hold or wait for the lock`);
         process.exitCode = 1;
