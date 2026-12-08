@@ -234,6 +234,12 @@ const infra = (r, what, expect2 = false) => {
     return r;
 };
 
+// `[measured 2026-12-08]` The whole checker took 232 s alone on 32 cores, so 240 s had no
+// room: two gates in a row timed out, and the retry got the same 240 s because
+// contentionFactor() reads 1.00 there. 450 s leaves the rest of this suite 150 s
+// inside the 600 s its runners allow. A longer wait changes no verdict.
+const CHECKER_BUDGET_MS = 450000;
+
 // The checker exits 2 when ANY of its 27 candidate suites fails inside the
 // sandbox, and it names them in `failedSuites`. Until 2026-09-08 this suite
 // discarded that: a gate run reported only `the checker (status 2)`, so the
@@ -255,7 +261,7 @@ const runChecker = (expect2 = false, env = {}) => {
         // the cap keeps the pair ordered (the checker's own per-suite budget
         // caps at 600s) and bounds how long `npm test` waits before being told
         // the run was indeterminate.
-        timeout: 240000,
+        timeout: CHECKER_BUDGET_MS,
         maxTimeout: 900000,
     }), 'the checker', expect2);
     let json = null;
@@ -424,9 +430,9 @@ const rawCoverageEvidence = (coverageDir, file) => {
 // exercises the pooled path whatever the caller's environment says.
 const baselineStart = Date.now();
 const baseline = runChecker(false, { AUTODEV_HOOKCHECK_POOL: '' });
-// The checker's own elapsed time against the 240 s budget, so a slow drift
+// The checker's own elapsed time against its budget, so a slow drift
 // shows in the log before it becomes a timeout.
-console.log(`baseline checker: ${Math.round((Date.now() - baselineStart) / 1000)} s of a 240 s budget, `
+console.log(`baseline checker: ${Math.round((Date.now() - baselineStart) / 1000)} s of a ${CHECKER_BUDGET_MS / 1000} s budget, `
     + `pool width ${baseline.json?.pool?.size}, ${baseline.json?.pool?.parallel?.length} pooled`);
 check(unresolved('control: the committed hook checker has a parseable green baseline',
     baseline.result, baseline.json?.failedSuites),

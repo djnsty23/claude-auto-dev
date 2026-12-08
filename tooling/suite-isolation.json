@@ -375,7 +375,7 @@
     "test-hook-execution-evidence.js": {
       "isolation": "serial",
       "reason": "audit 2026-12-08: repo-write: cpSync on a path built from the repo root. Ambiguous or shared side effects run alone",
-      "sha256": "b726225229001dd141b5d5b6e923cd3e228a25bfc3a95cc9a3a996f151508ba2"
+      "sha256": "40ced52bb28c1ee34129d3e924900cc336923d326d70dc0bc9452564d1cceb3e"
     },
     "test-hooks-module.js": {
       "isolation": "serial",
