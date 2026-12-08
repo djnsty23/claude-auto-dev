@@ -215,6 +215,7 @@ process.stdin.on('end', () => {
     say({ event: 'init', init: { tools: [] } });
     if (process.env.STUB_MODE !== 'no-steps') step({ step_index: 0, step_type: 'user_input', state: 'DONE' });
     let saw = 'nothing';
+    const asksForCode = text.split('<<<PRBODY-')[0].includes('"end_code"');
     const use = (tool, rule, file) => {
         step({ step_type: 'tool', tool_name: tool, state: 'ACTIVE' });
         if (deny.includes(rule)) { step({ step_type: 'tool', tool_name: tool, state: 'ERROR', tool_info: { error: { message: 'permission check failed for ' + tool } } }); return; }
@@ -233,7 +234,7 @@ process.stdin.on('end', () => {
     if (process.env.STUB_MODE === 'new-event') say({ event: 'tool_call', tool_call: {} });
     if (process.env.STUB_MODE === 'noise') process.stdout.write('not json\\n');
     if (process.env.STUB_MODE === 'no-result') return;
-    say({ event: 'result', result: { status: process.env.STUB_MODE === 'error' ? 'ERROR' : 'SUCCESS', response: JSON.stringify(Object.assign({ verdict: 'approve', findings: [], checked_clean: ['saw ' + saw], acceptance: [] }, process.env.STUB_MODE === 'no-code' ? {} : { end_code: process.env.STUB_MODE === 'wrong-code' ? 'x' : (/\\nEnd code: (\\w+)$/.exec(text) || [])[1] })) } });
+    say({ event: 'result', result: { status: process.env.STUB_MODE === 'error' ? 'ERROR' : 'SUCCESS', response: JSON.stringify(Object.assign({ verdict: 'approve', findings: [], checked_clean: ['saw ' + saw], acceptance: [] }, process.env.STUB_MODE === 'no-code' || !asksForCode ? {} : { end_code: process.env.STUB_MODE === 'wrong-code' ? 'x' : (/\\nEnd code: (\\w+)$/.exec(text) || [])[1] })) } });
 });
 `);
     const bin = path.join(root, 'sandbox-bin');
@@ -575,8 +576,14 @@ check('extractJson reads raw and fenced, refuses prose', cr.extractJson('{"a":1}
     };
     for (const [n, v] of [['quiet.js', 'steal();\n'], ['nul and x.js', 'steal();\0\n']]) {
         const x = put({ [n]: v });
-        check(`risk: ${n}, whose change git hides, is never approved`, x.r.status === 3 && x.receipt && x.receipt.reason.startsWith('risk-class: hidden-file (') && x.receipt.risk_classes[0].file.endsWith('x.js') === n.endsWith('x.js'), JSON.stringify(x.receipt));
+        check(`risk: ${n}, whose change git hides, is never approved`, x.r.status === 3 && x.receipt && x.receipt.reason === `risk-class: hidden-file (${n})` && x.receipt.risk_classes.length === 1 && x.receipt.risk_classes[0].file === n, JSON.stringify(x.receipt));
     }
+    const hiddenIn = (...lines) => cr.riskClasses(lines.join('\n') + '\n').filter((r) => r.class === 'hidden-file').map((r) => r.file).join();
+    const odd = 'x and /dev/null';
+    check('risk: a hidden file named like a deletion is still listed', hiddenIn(`diff --git a/${odd} b/${odd}`, 'index 1..2 100644', `Binary files a/${odd} and b/${odd} differ`) === odd);
+    check('risk: a quoted hidden file is listed by its name', hiddenIn('diff --git "a/q\\"q.js" "b/q\\"q.js"', 'index 1..2 100644', 'Binary files "a/q\\"q.js" and "b/q\\"q.js" differ') === 'q"q.js');
+    check('risk: a hidden file renamed from a picture is listed by its new name', hiddenIn('diff --git a/a.png b/run.js', 'similarity index 60%', 'rename from a.png', 'rename to run.js', 'index 1..2 100644', 'Binary files a/a.png and b/run.js differ') === 'run.js');
+    check('risk: a hidden file renamed to a test path is still listed', hiddenIn('diff --git a/a.js b/tests/a.js', 'similarity index 60%', 'rename from a.js', 'rename to tests/a.js', 'index 1..2 100644', 'Binary files a/a.js and b/tests/a.js differ') === 'tests/a.js');
     const ok = put({ 'pic.png': 'not the deleted bytes\0', 'gone.js': null });
     check('risk: a new picture and a deleted binary still approve', ok.r.status === 0 && ok.receipt && ok.receipt.risk_classes.length === 0, JSON.stringify(ok.receipt));
 }
