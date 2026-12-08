@@ -79,7 +79,7 @@ secrets.
 | Variable | Meaning |
 |----------|---------|
 | `AUTODEV_REVIEWER_CMD` | The reviewer command line. The prompt goes on stdin |
-| `AUTODEV_REVIEWER_MODEL` | The model name to record in the receipt |
+| `AUTODEV_REVIEWER_MODEL` | The model to run and record in the receipt. Unset, agy runs `gemini-4-neon-high` |
 | `AUTODEV_REVIEWER_ENV` | Comma-separated names of extra env vars to pass through, such as a provider key |
 | `AUTODEV_REVIEWER_COST_PER_MTOK` | Price per million tokens, to estimate `est_cost` |
 

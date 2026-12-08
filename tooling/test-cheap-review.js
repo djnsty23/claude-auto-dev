@@ -88,6 +88,7 @@ process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
     fs.appendFileSync(path.join(dir, 'called'), 'x');
     fs.writeFileSync(path.join(dir, 'stdin.txt'), input);
+    fs.writeFileSync(path.join(dir, 'argv.json'), JSON.stringify(process.argv.slice(2)));
     fs.writeFileSync(path.join(dir, 'env.json'), JSON.stringify(Object.keys(process.env).sort()));
     fs.writeFileSync(path.join(dir, 'cwd.json'), JSON.stringify({ cwd: process.cwd(), entries: fs.readdirSync(process.cwd()) }));
     const rev = (o) => process.stdout.write(JSON.stringify(Object.assign({ verdict: 'approve', findings: [], checked_clean: ['logic'], acceptance: [] }, o)));
@@ -106,6 +107,7 @@ process.stdin.on('end', () => {
     else if (mode === 'unmet') rev({ acceptance: [acc(true), { criterion: 'handles empty input', met: false, evidence: 'not covered' }] });
     else if (mode === 'p0-approve') rev({ findings: [P0] });
     else if (mode === 'one-criterion') rev({ acceptance: [acc(true)] });
+    else if (mode === 'bad-model') { process.stderr.write('error: invalid model selection\\nAvailable models:\\n  Some Other Model\\n'); process.exitCode = 1; }
     else if (mode === 'exit3') { process.stderr.write('model quota exceeded\\n'); process.exitCode = 3; }
     else if (mode === 'sleep') {
         const g = spawn(process.execPath, ['-e', 'setTimeout(function(){}, 60000)'], { stdio: 'ignore' });
@@ -183,6 +185,34 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 {
     const x = run({ mode: 'approve', env: { AUTODEV_REVIEWER_COST_PER_MTOK: '2', AUTODEV_REVIEWER_MODEL: 'tiny-1' } });
     check('est_cost and model come from the env', x.receipt && typeof x.receipt.est_cost === 'number' && x.receipt.est_cost > 0 && x.receipt.model === 'tiny-1', JSON.stringify(x.receipt && [x.receipt.est_cost, x.receipt.model]));
+}
+
+// ---------------------------------------------------------------------------
+// The model an agy run asks for is pinned, and the receipt names it.
+// ---------------------------------------------------------------------------
+{
+    const bin = path.join(root, 'agybin');
+    fs.mkdirSync(bin);
+    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'agy.cmd'), `@"${process.execPath}" "${REV}" %*\r\n`);
+    else fs.writeFileSync(path.join(bin, 'agy'), `#!/bin/sh\nexec "${process.execPath}" "${REV}" "$@"\n`, { mode: 0o755 });
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+    // USERPROFILE is a scratch folder so the run never touches the real agy's update stamp.
+    const agyEnv = { AUTODEV_REVIEWER_CMD: '', AUTODEV_REVIEWER_MODEL: '', USERPROFILE: root, [pathKey]: bin + path.delimiter + process.env[pathKey] };
+    // A prompt over 24000 characters travels as a file, so every argument is safe for a .cmd shim.
+    const rules = path.join(WORK, '.claude', 'project-rules.md');
+    fs.mkdirSync(path.dirname(rules));
+    fs.writeFileSync(rules, 'r'.repeat(30000));
+    const state = ghState({ pr: { baseRefName: 'main', body: 'b'.repeat(6000), headRefName: 'feat/x', headRefOid: HEAD } });
+    const asked = (x) => { try { const a = JSON.parse(read(path.join(x.dir, 'argv.json'))); return JSON.stringify(a.filter((_, i) => a[i - 1] === '--model')); } catch { return null; } };
+    const pinned = run({ env: agyEnv, state });
+    check('agy with no model set runs the pinned one, and the receipt names it', pinned.r.status === 0 && pinned.receipt && pinned.receipt.reviewer === 'agy'
+        && pinned.receipt.model === 'gemini-4-neon-high' && asked(pinned) === '["gemini-4-neon-high"]', JSON.stringify([pinned.r.stderr, pinned.receipt && pinned.receipt.reason, asked(pinned)]));
+    const own = run({ env: { ...agyEnv, AUTODEV_REVIEWER_MODEL: 'tiny-1' }, state });
+    check('AUTODEV_REVIEWER_MODEL beats the pin', own.receipt && own.receipt.model === 'tiny-1' && asked(own) === '["tiny-1"]', asked(own));
+    const gone = run({ env: agyEnv, state, mode: 'bad-model' });
+    check('a model agy refuses escalates, names the model and gives the error line', gone.r.status === 3 && gone.receipt && gone.receipt.model === 'gemini-4-neon-high'
+        && /^reviewer-exit-1: error: invalid model selection/.test(gone.receipt.reason), JSON.stringify(gone.receipt && gone.receipt.reason));
+    fs.rmSync(path.dirname(rules), { recursive: true });
 }
 
 // ---------------------------------------------------------------------------
