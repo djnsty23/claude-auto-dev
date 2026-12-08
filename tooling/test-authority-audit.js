@@ -24,7 +24,8 @@ function record(code, events, extra = {}) {
 }
 const TURNED = 'CAPACITY_WAIT=x\n\nCAPACITY_DEFERRED=x\nCLAUDE_EXIT=-1\n';
 function deferred(code, before, text = TURNED, result = 'deferred') { const r = record(code, [], { result }); fs.writeFileSync(r.log, before + text); return r; }
-const run = (...args) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide: true });
+const runFrom = (file, ...args) => spawnSync(process.execPath, [file, ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide: true });
+const run = (...args) => runFrom(script, ...args);
 // A launch since 8.199.0: the worker writes in its outbox, and its supervisor copies to the ledger report.
 const launch = { code: 'outbox', cwd: path.join(root, 'wt'), report: path.join(root, 'ledger', 'REPORT.md'), outbox: path.join(root, 'box', 'outbox-1') };
 const told = workerPaths(launch);
@@ -90,9 +91,9 @@ try {
     const again = run();
     check('rerun is silent and idempotent', again.status === 0 && again.stdout === '' && again.stderr === '' && fs.readFileSync(log, 'utf8') === before);
     // Rewrite every stored row with `change`, rerun, and return what was replayed.
-    const replay = (change) => {
+    const replay = (change, from = script) => {
         fs.writeFileSync(log, before.trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), ...change })).join('\n') + '\n');
-        const r = run('--json');
+        const r = runFrom(from, '--json');
         check('a replay run finishes', r.status === 0 || r.status === 1);
         return JSON.parse(r.stdout);
     };
@@ -103,6 +104,15 @@ try {
     check('an older audit row is replayed while its log exists', redo.length === 30 && !redo.some((x) => x.runKey.startsWith('missing@')));
     check('a second run after a replay adds nothing', run('--json').stdout.trim() === '[]');
     check('a row from before the hashes is replayed', replay({ auditHash: undefined, logHash: undefined, rulesHash: undefined }).length === (rulesNow === FIRST_RULES ? 30 : 0));
+    // The same audit in a copied plugin, where the rules file can change.
+    const copied = path.join(root, 'copied');
+    fs.cpSync(path.resolve(__dirname, '../plugins/autodev-core/scripts'), copied, { recursive: true });
+    const copy = path.join(copied, 'authority-audit.js');
+    fs.copyFileSync(script, copy);
+    const bare = { auditHash: undefined, logHash: undefined, rulesHash: undefined };
+    check('control: the copied audit replays as the original does', replay(bare, copy).length === (rulesNow === FIRST_RULES ? 30 : 0));
+    fs.appendFileSync(path.join(copied, 'worker-authority.json'), ' ');
+    check('a row from before rulesHash is not replayed once the rules change', replay(bare, copy).length === 0);
     check('a row under another policy is not replayed', replay({ auditHash: 'old', policyHash: 'other' }).length === 0);
     check('a row under other policy rules is not replayed', replay({ auditHash: 'old', rulesHash: 'other' }).length === 0);
     // Another run takes over the log of the run that escaped.
@@ -125,6 +135,15 @@ try {
     const both = replay({ auditHash: 'old' });
     const took = both.find((x) => x.runKey.startsWith('taker@'));
     check('a run whose log is another run\'s is never complete, and neither is replayed', took && took.complete === false && /another run/.test(took.why) && !replayed(both));
+    // Rows written before shared logs were checked: the passing one stops passing, once, and keeps its counts.
+    const was = records.find((x) => x.code === 'safe');
+    fs.writeFileSync(ledger, JSON.stringify({ records: [...records, { ...taker, log: was.log }] }));
+    const down = (change) => replay(change).find((x) => x.runKey.startsWith('safe@'));
+    check('a complete row with its own log hash stands', !down({ auditHash: 'old' }));
+    fs.utimesSync(was.log, new Date(), new Date(Date.now() + 3600000)); // the other run wrote it later
+    const lowered = down({ auditHash: 'old', logHash: undefined, callsChecked: 77 });
+    check('an unhashed complete row on a shared log stops passing', lowered && lowered.complete === false && lowered.callsChecked === 77);
+    check('it stops passing only once', run('--json').stdout.trim() === '[]');
     const broken = record('broken', [call('q', 'Bash', { command: 'git push' }), result('q')]);
     fs.appendFileSync(broken.log, '{bad json\n');
     const truncated = record('truncated', []);
