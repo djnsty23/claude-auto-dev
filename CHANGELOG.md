@@ -1,5 +1,18 @@
 # Changelog
 
+## [8.206.0]
+
+- `authority-audit.js` reads four result shapes it misread, so clean worker runs
+  now read complete, and a denied call that ran and failed counts as an escape.
+  It replays an older audit only from the same log under the same policy.
+- The Stop hook never lets npx download ESLint. Without an installed ESLint it
+  says lint was not checked and does not block.
+- `restore-drill.js` carries one delivered intent through every drill, and never
+  seeds through a linked queue.
+- The rules budget check catches a file named in another case, and one unreadable
+  profile no longer excuses the others.
+- `production-radar` treats error messages and issue titles as untrusted data.
+
 ## [8.205.0]
 
 - `cheap-review.js` marks agy's update check as recent before starting it on
