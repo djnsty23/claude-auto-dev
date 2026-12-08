@@ -107,17 +107,19 @@ function main(argv) {
         const shared = (r) => users.get(logKey(r)) > 1;
         const due = (r) => {
             const old = seen.get(runKey(r));
-            return !old || (old.auditHash !== auditHash && old.policyHash === policyHash && (old.rulesHash || FIRST_RULES) === rulesHash && !shared(r) && fs.existsSync(r.log || ''));
+            if (old && shared(r)) return old.complete && !old.logHash;
+            return !old || (old.auditHash !== auditHash && old.policyHash === policyHash && (old.rulesHash || FIRST_RULES) === rulesHash && fs.existsSync(r.log || ''));
         };
         // A row from before logHash needs a log last written before that audit, with no fewer calls.
         const sameLog = (r, row) => {
             const old = seen.get(row.runKey);
-            if (!old) return true;
+            if (!old || shared(r)) return true;
             if (old.logHash) return old.logHash === row.logHash;
             return row.callsChecked >= old.callsChecked && fs.statSync(r.log).mtimeMs <= Date.parse(old.auditedAt);
         };
         const audit = (r) => {
-            const row = { ...auditRun(r), policyHash, rulesHash, auditHash };
+            // A complete row on a shared log, with no hash to say whose log it read, keeps its counts and stops passing.
+            const row = (shared(r) && seen.get(runKey(r))) || { ...auditRun(r), policyHash, rulesHash, auditHash };
             return shared(r) ? { ...row, complete: false, why: 'its log is also another run\'s' } : row;
         };
         const rows = ledger.records.filter((r) => r.state === 'settled' && due(r)).map((r) => [r, audit(r)]).filter(([r, row]) => sameLog(r, row)).map(([, row]) => row);
