@@ -72,9 +72,11 @@ receipt lists them in `risk_classes`. Escalation is the safe direction.
 
 `cheap-review.js` finds the reviewer in this order: `AUTODEV_REVIEWER_CMD`, then
 `agy` on PATH, then on Windows `%LOCALAPPDATA%\agy\bin\agy.exe`, then
-`gemini -p`. It runs it with an allowlisted environment and an empty temp
-directory as cwd, so a reviewer cannot read the checkout or your shell's
-secrets.
+`gemini`. It runs it with an allowlisted environment and an empty temp directory
+as cwd. agy also runs with its file, shell, web-page and MCP tools denied, and a
+run in which any tool call got through is an `escalate`. `gemini` has no known
+deny rules, so it is sent nothing and the verdict is `escalate`. A command in
+`AUTODEV_REVIEWER_CMD` is yours to sandbox.
 
 | Variable | Meaning |
 |----------|---------|

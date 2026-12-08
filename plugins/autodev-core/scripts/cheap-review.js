@@ -29,6 +29,8 @@
  *      an ALLOWLISTED env: PATH, HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
  *      SystemRoot, TEMP, TMP, TMPDIR, LANG, plus the names in
  *      AUTODEV_REVIEWER_ENV. The rest of process.env never reaches it.
+ *      agy also runs with its file, shell, web-page and MCP tools denied, and a
+ *      reply from a run in which any tool got through is refused (SANDBOX).
  *   5. The reply must be one JSON object (raw, or one fenced json block):
  *        { verdict: "approve"|"request_changes"|"escalate",
  *          findings: [{ severity: "P0"|"P1"|"P2", file, line: integer|null, why }],
@@ -58,10 +60,17 @@
  * REVIEWER. In order: AUTODEV_REVIEWER_CMD (a command line split into argv
  * without a shell, quotes group words; the prompt goes on stdin); `agy` on
  * PATH; on win32 %LOCALAPPDATA%\agy\bin\agy.exe; `gemini` on PATH (run as
- * `gemini -p`, prompt on stdin). agy takes the prompt as the -p argument, so a
- * prompt over 24000 characters is written to prompt.md in the temp dir and
- * agy is told to read it (--add-dir). A win32 .cmd shim (gemini) runs through
- * cmd.exe; every other command is spawned directly.
+ * `gemini -p`, which is not sandboxed and so gets nothing: see SANDBOX). A
+ * win32 .cmd shim runs through cmd.exe; every other command is spawned directly.
+ *
+ * SANDBOX. The diff is text from other people, and agy can read any file on the
+ * machine, so text in a diff could ask it to. An agy run therefore gets a
+ * --settings file that denies its tools (AGY_DENY), the prompt on stdin, and a
+ * stream-json reply that lists every tool step. A step other than a refused
+ * tool is an `escalate`, whatever the review says. When the settings file is
+ * missing, unparseable or short of a rule, nothing is sent and the receipt is
+ * an `escalate`. So is a run whose reviewer is gemini: no deny rules are known
+ * for it. AUTODEV_REVIEWER_CMD is the operator's own command and its own sandbox.
  *
  * PAID KEYS. The child env is checked by paid-key-guard.js after the
  * allowlist. A provider key named in AUTODEV_REVIEWER_ENV (GEMINI_API_KEY and
@@ -95,7 +104,10 @@ const SCHEMA = 1;
 const DEFAULT_MAX_LINES = 1500;
 const DEFAULT_RISK_LINES = 1000;
 const DEFAULT_TIMEOUT_MS = 300000;
-const AGY_ARG_LIMIT = 24000;
+// agy ignores a rule it does not know, so add one only after watching agy refuse the tool.
+const AGY_DENY = ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'mcp(*)'];
+const AGY_SETTINGS = 'reviewer-settings.json';
+const AGY_QUIET_STEPS = ['user_input', 'agent_response', 'system_message'];
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const VERDICTS = ['approve', 'request_changes', 'escalate'];
 const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -331,26 +343,58 @@ function resolveReviewer({ env = process.env, platform = process.platform, exist
     return { ok: false, reason: 'no reviewer: set AUTODEV_REVIEWER_CMD, or install agy or gemini' };
 }
 
-/**
- * The argv, stdin text and extra files for one reviewer run. For agy a long
- * prompt is written to prompt.md in the temp dir and -p says to read it.
- */
-function buildInvocation(reviewer, prompt, { model = null, timeoutMs = DEFAULT_TIMEOUT_MS, dir = null } = {}) {
+/** The argv, stdin text and extra files (written to the temp dir `dir`) for one reviewer run. */
+function buildInvocation(reviewer, prompt, { model = null, timeoutMs = DEFAULT_TIMEOUT_MS, dir = '.' } = {}) {
     if (reviewer.kind === 'agy') {
         const secs = Math.max(10, Math.floor(timeoutMs / 1000));
-        const files = {};
-        const extra = [];
-        let arg = prompt;
-        if (prompt.length > AGY_ARG_LIMIT) {
-            files['prompt.md'] = prompt;
-            arg = 'Read prompt.md in the current directory and follow it exactly. Answer with the JSON object only, no other text.';
-            if (dir) extra.push('--add-dir', dir);
-        }
-        const argv = [...reviewer.argv, '-p', arg, '--output-format', 'text', '--print-timeout', `${secs}s`, ...(model ? ['--model', model] : []), ...extra];
-        return { argv, input: null, files };
+        // --print= is empty and attached, or it would take the next flag as the prompt.
+        const argv = [...reviewer.argv, '--print=', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', `${secs}s`,
+            '--settings', path.join(dir, AGY_SETTINGS), ...(model ? ['--model', model] : [])];
+        return { argv, input: JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n', files: { [AGY_SETTINGS]: JSON.stringify({ permissions: { deny: AGY_DENY } }) } };
     }
     if (reviewer.kind === 'gemini') return { argv: [...reviewer.argv, ...(model ? ['-m', model] : [])], input: prompt, files: {} };
     return { argv: reviewer.argv.slice(), input: prompt, files: {} };
+}
+
+/** Why this reviewer may not be given the prompt, or null. Reads the settings file agy will read. */
+function sandboxProblem(reviewer, dir) {
+    if (reviewer.kind === 'custom') return null;
+    if (reviewer.kind !== 'agy') return `${reviewer.kind} has no known way to deny its tools; set AUTODEV_REVIEWER_CMD to run it as your own command`;
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(path.join(dir, AGY_SETTINGS), 'utf8')); } catch { return 'the settings file that denies its tools is missing or unparseable'; }
+    const deny = isObj(doc) && isObj(doc.permissions) && Array.isArray(doc.permissions.deny) ? doc.permissions.deny : [];
+    const missing = AGY_DENY.filter((r) => !deny.includes(r));
+    return missing.length ? `the settings file does not deny ${missing.join(', ')}` : null;
+}
+
+/**
+ * The reply text in agy's stream-json output: { ok: true, text }, or { ok: false, reason }.
+ * A step that is not plain talk must be a tool call agy refused. A call that ran, or never
+ * finished, or failed for any other reason, means the sandbox did not hold.
+ */
+function agyReply(stdout) {
+    const acted = new Map();
+    let result = null;
+    for (const line of String(stdout).split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch { ev = null; }
+        if (!isObj(ev)) return { ok: false, reason: 'invalid-output: a line of the reviewer event stream is not a JSON object' };
+        if (ev.event === 'result') result = ev.result;
+        if (ev.event !== 'step_update') continue;
+        const s = ev.step_update;
+        if (!isObj(s)) return { ok: false, reason: 'invalid-output: a reviewer step has no content' };
+        if (AGY_QUIET_STEPS.includes(s.step_type)) continue;
+        const err = isObj(s.tool_info) && isObj(s.tool_info.error) ? s.tool_info.error.message : null;
+        const refused = s.step_type === 'tool' && s.state === 'ERROR' && typeof err === 'string' && err.startsWith('permission check failed');
+        const key = `${s.conversation_id}/${s.step_index}`;
+        if (acted.get(key) !== 'ran') acted.set(key, refused ? 'refused' : s.state === 'ACTIVE' ? 'open' : 'ran');
+    }
+    const loose = [...acted.values()].filter((v) => v !== 'refused').length;
+    if (loose) return { ok: false, reason: `reviewer-used-tools: ${loose} tool call(s) were not refused, so this review is not trusted` };
+    if (!isObj(result) || typeof result.response !== 'string') return { ok: false, reason: 'invalid-output: the reviewer event stream has no result' };
+    if (result.status !== 'SUCCESS') return { ok: false, reason: `reviewer-failed: status ${String(result.status).slice(0, 40)}` };
+    return { ok: true, text: result.response };
 }
 
 /**
@@ -671,26 +715,29 @@ async function review(o, env = process.env) {
 
     const prompt = buildPrompt({ repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
         evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines });
-    chars += prompt.length;
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cheap-review-'));
     let run;
     try {
         const inv = buildInvocation(reviewer, prompt, { model, timeoutMs, dir: tmp });
         for (const [name, text] of Object.entries(inv.files)) fs.writeFileSync(path.join(tmp, name), text);
+        const open = sandboxProblem(reviewer, tmp);
+        if (open) return seal('escalate', `reviewer-not-sandboxed: ${open}. Nothing was sent.`);
         const plan = spawnPlan(inv.argv, { env: cenv });
         quietUpdater(reviewer, { env: cenv });
         run = await runReviewer({ plan, input: inv.input, cwd: tmp, env: cenv, timeoutMs });
     } finally {
         try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
     }
-    chars += run.stdout.length;
+    chars += prompt.length + run.stdout.length;
 
     if (run.error) return seal('escalate', `reviewer-spawn-failed: ${run.error}`);
     if (run.timedOut) return seal('escalate', `reviewer-timeout: no answer within ${timeoutMs} ms`);
     if (run.overflow) return seal('escalate', 'reviewer-output-too-large');
     if (run.status !== 0) return seal('escalate', `reviewer-exit-${run.status}: ${run.stderr.split(/\r?\n/).filter(Boolean).pop() || '(no stderr)'}`.slice(0, 300));
-    const j = extractJson(run.stdout);
+    const reply = reviewer.kind === 'agy' ? agyReply(run.stdout) : { ok: true, text: run.stdout };
+    if (!reply.ok) return seal('escalate', reply.reason);
+    const j = extractJson(reply.text);
     if (!j.ok) return seal('escalate', `invalid-output: ${j.error}`);
     const v = validateReview(j.value);
     if (!v.ok) return seal('escalate', `invalid-output: ${v.errors.slice(0, 3).join('; ')}`.slice(0, 400));
@@ -707,7 +754,7 @@ A cheap-model review of one PR head, written as a receipt merge-lock.js can requ
 Exit 0 approve, 1 request_changes, 3 escalate, 2 indeterminate (no receipt written).
 Fails closed to escalate: head mismatch, diff over --max-lines or empty, reviewer spawn failure,
 non-zero exit, timeout, invalid output, an unmet acceptance item, a P0 finding with approve,
-or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, over --risk-lines).
+a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, over --risk-lines).
 
 Reviewer, in order: AUTODEV_REVIEWER_CMD, agy on PATH, %LOCALAPPDATA%\\agy\\bin\\agy.exe (win32), gemini on PATH.
 Environment:
@@ -736,7 +783,7 @@ async function main(argv) {
 }
 
 module.exports = {
-    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA,
+    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA,
 };
 
 if (require.main === module) main(process.argv.slice(2));
