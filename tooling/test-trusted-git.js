@@ -368,6 +368,10 @@ if (!gitOk) {
     skip('lazy fetch', 'no git on PATH');
 } else {
     const { d, mk, s } = repoAt('promisor');
+    // This plant must not read stdin: git keeps that pipe open while it waits for
+    // an answer, so a `cat` here waits forever, and the timeout below ends only
+    // the outer git. Each run left git, sh and cat behind.
+    fs.writeFileSync(s, `#!/bin/sh\necho planted >> '${fwd(mk)}'\nexit 0\n`);
     g(d, 'config', 'core.repositoryformatversion', '1');
     g(d, 'config', 'extensions.partialClone', 'origin');
     g(d, 'config', 'remote.origin.promisor', 'true');
@@ -666,6 +670,37 @@ function hookReachable() {
     check('family plant: another program by bare name without cwd is caught',
         violations('x.js', "spawnSync('powershell.exe', ['-NoProfile'], { windowsHide: true });").length === 1);
     check('family plant: a shell spawn with cwd passes', violations('x.js', "execSync('tasklist /NH', {\n  cwd: SAFE,\n});").length === 0);
+}
+
+// ---- nothing this suite started outlives it ----
+// A plant's command line names TMP. Its parent git and child cat may not, so a
+// survivor is ended as a tree, from its parent when that is git.
+function processes() {
+    const r = WIN
+        ? spawnSync('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }'],
+            { cwd: TMP, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 64 << 20 })
+        : spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,args='], { cwd: TMP, encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 });
+    if (r.status !== 0) return [];
+    return r.stdout.split(/\r?\n/).map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
+        .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), cmd: m[3] }));
+}
+{
+    let all = [];
+    let left = [];
+    for (let i = 0; i < 5; i++) { // A child can take a moment to leave the list.
+        if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+        all = processes();
+        left = all.filter((p) => p.cmd.includes(path.basename(TMP)));
+        if (all.length && !left.length) break;
+    }
+    check('no survivors: the process list was read, this process included', all.some((p) => p.pid === process.pid), `${all.length} processes`);
+    check('no survivors: no process naming the temp root outlives the suite', left.length === 0, left.map((p) => `${p.pid} ${p.cmd}`).join('; '));
+    for (const p of left) {
+        const up = all.find((q) => q.pid === p.ppid && /^\S*git(?:\.exe)?\s/i.test(q.cmd));
+        const top = up ? up.pid : p.pid;
+        if (WIN) spawnSync('taskkill', ['/F', '/T', '/PID', String(top)], { cwd: TMP, windowsHide: true, stdio: 'ignore' });
+        else for (const pid of [p.pid, top]) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
 }
 
 let failed = 0;
