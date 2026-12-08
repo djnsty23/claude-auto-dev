@@ -259,7 +259,8 @@ function unquotePath(raw) {
  * call, a comment, a test or a doc never counts towards a class, though
  * large-diff counts every line of the diff. A rename is read by its new path.
  * A header this parser cannot read is the class unparsed-path, never a silent
- * skip. A changed file git shows as binary is hidden-file, unless it is media. Pure.
+ * skip. A changed file git shows as binary is hidden-file, unless it is
+ * media, and so is media renamed to anything else. Pure.
  */
 function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
     const text = String(diff || '');
@@ -269,17 +270,23 @@ function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
     let scan = false;
     let header = true;
     let target = null;
+    let source = null;
     let deleted = false;
     for (const raw of text.split('\n')) {
         if (raw.startsWith('diff --git ')) {
-            file = null; scan = false; header = true; deleted = false;
+            file = null; scan = false; header = true; deleted = false; source = null;
             // "a/NAME b/NAME": the halves are equal unless it is a rename, which names its target below.
             const pair = raw.slice(11);
             target = unquotePath(pair.slice((pair.length + 1) / 2)).replace(/^b\//, '');
             continue;
         }
         if (header && raw.startsWith('deleted file mode ')) { deleted = true; continue; }
-        if (header && /^(?:rename|copy) to /.test(raw)) target = unquotePath(raw.slice(raw.indexOf(' to ') + 4));
+        if (header && /^(?:rename|copy) from /.test(raw)) source = unquotePath(raw.slice(raw.indexOf(' from ') + 6));
+        if (header && /^(?:rename|copy) to /.test(raw)) {
+            target = unquotePath(raw.slice(raw.indexOf(' to ') + 4));
+            // Bytes exempt as media and never reviewed become a file that is not. An exact rename prints no Binary line.
+            if (source && MEDIA_FILE.test(source) && !MEDIA_FILE.test(target)) { file = target.slice(0, 200); hit('hidden-file'); }
+        }
         if (header && raw.startsWith('@@')) { header = false; continue; }
         if (header && raw.startsWith('rename to ')) {
             const name = unquotePath(raw.slice(10));
@@ -289,6 +296,7 @@ function riskClasses(diff, { maxLines = DEFAULT_RISK_LINES } = {}) {
             continue;
         }
         if (header && raw.startsWith('Binary files ') && raw.endsWith(' differ')) {
+            if (target === null) { file = null; hit('unparsed-path'); continue; }
             if (!deleted && !MEDIA_FILE.test(target)) { file = target.slice(0, 200); hit('hidden-file'); }
             continue;
         }
