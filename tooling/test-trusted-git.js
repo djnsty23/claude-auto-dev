@@ -695,11 +695,12 @@ function processes() {
     }
     check('no survivors: the process list was read, this process included', all.some((p) => p.pid === process.pid), `${all.length} processes`);
     check('no survivors: no process naming the temp root outlives the suite', left.length === 0, left.map((p) => `${p.pid} ${p.cmd}`).join('; '));
+    const tree = (pid) => [pid, ...all.filter((q) => q.ppid === pid).flatMap((q) => tree(q.pid))];
     for (const p of left) {
         const up = all.find((q) => q.pid === p.ppid && /^\S*git(?:\.exe)?\s/i.test(q.cmd));
         const top = up ? up.pid : p.pid;
         if (WIN) spawnSync('taskkill', ['/F', '/T', '/PID', String(top)], { cwd: TMP, windowsHide: true, stdio: 'ignore' });
-        else for (const pid of [p.pid, top]) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+        else for (const pid of tree(top)) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
 }
 
