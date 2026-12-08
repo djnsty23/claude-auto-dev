@@ -97,6 +97,13 @@
  * to either of the other two. `timedOut()` is imported from spawn-budget.js so
  * there is ONE definition of "our timeout fired" in this repo.
  *
+ * A TIMEOUT IS RETRIED ONCE, alone, after the sweep, with `RETRY_FACTOR` times the
+ * budget. On a full CPU one try cannot tell slow from hung: [measured
+ * 2026-12-08] 274 of 275 scripts returned and session-start.js was killed at
+ * 10,166 ms, then passed on the next head. A real hang times out twice and
+ * still fails. Both times print. More than MAX_RETRIES timeouts are not retried:
+ * that many are a finding, and retrying them would take minutes.
+ *
  * Exit: 0 clean, 1 at least one script hung, 2 the probe could not measure
  * something (an empty population, a scratch copy git could not commit, or any
  * UNMEASURED row). 2 wins over 1 when both are present — the same precedence
@@ -117,6 +124,8 @@ const val = (f, d) => { const i = argv.indexOf(f); return i >= 0 && argv[i + 1] 
 
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 const BUDGET_MS = Math.max(500, Number(val('--budget-ms', 10000)) || 10000);
+const RETRY_FACTOR = 3;
+const MAX_RETRIES = 5;
 
 /**
  * A Workflow tool script, which node cannot run. The Workflow runtime executes
@@ -312,6 +321,10 @@ function run(root, opts = {}) {
     let changed = null;
     try {
         for (const rel of pop) results.push(probe(copyRoot, rel, env, budgetMs));
+        const slow = results.filter((r) => r.status === 'HUNG');
+        if (slow.length <= MAX_RETRIES) {
+            for (const r of slow) Object.assign(r, probe(copyRoot, r.rel, env, budgetMs * RETRY_FACTOR), { firstMs: r.ms });
+        }
         changed = changedInCopy(copyRoot);
     } finally {
         if (!opts.keepScratch) fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -334,6 +347,7 @@ function report(out, json) {
             population: out.results.length, returned,
             hung: hung.map((h) => h.rel),
             unmeasured: unmeasured.map((u) => ({ script: u.rel, reason: u.reason })),
+            retried: out.results.filter((r) => r.firstMs).map((r) => ({ script: r.rel, status: r.status, firstMs: r.firstMs, ms: r.ms })),
             changedInCopy: out.changed,
             budgetMs: out.budgetMs,
         }, null, 2));
@@ -341,7 +355,10 @@ function report(out, json) {
     }
     console.log(`[entrypoints] ${out.results.length} script(s) probed with --help under a ${out.budgetMs}ms budget, `
         + `${returned} returned, ${hung.length} hung, ${unmeasured.length} unmeasured`);
-    for (const h of hung) console.log(`  HUNG      ${h.rel}  (${h.ms}ms, killed at the budget)${h.tail ? '  last: ' + h.tail : ''}`);
+    for (const h of hung) console.log(`  HUNG      ${h.rel}  (${h.firstMs ? `${h.firstMs}ms, then ${h.ms}ms on the retry` : `${h.ms}ms`}, killed at the budget)${h.tail ? '  last: ' + h.tail : ''}`);
+    for (const r of out.results) {
+        if (r.firstMs && r.status === 'RETURNED') console.log(`  retry     ${r.rel}  (${r.firstMs}ms, then returned in ${r.ms}ms)`);
+    }
     if (unmeasured.length) {
         // Never phrased as a finding about the script. The measured cost of the
         // opposite wording was a reader sent to hunt a hang that did not exist.
@@ -437,8 +454,11 @@ function selftest() {
         const strandedInRealTmp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith(STRANDED));
         const strandedBefore = strandedInRealTmp().length;
 
+        // Slower than the 1500 ms budget, inside the retry's: slow is not hung.
+        fs.writeFileSync(path.join(scripts, 'slow.js'), "setTimeout(() => console.log('usage'), 1600);\n");
+
         const pop = population(root);
-        check('population excludes tooling/test-*.js', !pop.some((p) => /test-excluded/.test(p)) && pop.length === 8, pop.join(','));
+        check('population excludes tooling/test-*.js', !pop.some((p) => /test-excluded/.test(p)) && pop.length === 9, pop.join(','));
 
         // Decoys: a git hook runs with GIT_DIR and GIT_INDEX_FILE set, and git
         // obeys them from any cwd. If they reached the git calls that build the
@@ -466,6 +486,10 @@ function selftest() {
             out.dest && fs.readdirSync(path.join(out.dest, 'tmp')).some((d) => d.startsWith(STRANDED)), out.dest);
         check('  and never in the real tmpdir', strandedInRealTmp().length === strandedBefore, os.tmpdir());
         check('planted setInterval is classified HUNG', by['hang.js'] && by['hang.js'].status === 'HUNG', JSON.stringify(by['hang.js']));
+        check('  and it hung twice: the retry reports both times',
+            by['hang.js'] && by['hang.js'].firstMs >= 1500 && by['hang.js'].ms >= 4500, JSON.stringify(by['hang.js']));
+        check('a slow script that returns on its retry is RETURNED',
+            by['slow.js'] && by['slow.js'].status === 'RETURNED' && by['slow.js'].code === 0 && by['slow.js'].firstMs >= 1500, JSON.stringify(by['slow.js']));
         check('control script is classified RETURNED', by['ok.js'] && by['ok.js'].status === 'RETURNED' && by['ok.js'].code === 0, JSON.stringify(by['ok.js']));
         check('stdin-reading hook returns with stdin closed', by['stdin-hook.js'] && by['stdin-hook.js'].status === 'RETURNED', JSON.stringify(by['stdin-hook.js']));
         check('exit 2 on --help is RETURNED, not HUNG', by['usage-exit2.js'] && by['usage-exit2.js'].status === 'RETURNED' && by['usage-exit2.js'].code === 2, JSON.stringify(by['usage-exit2.js']));
@@ -510,6 +534,8 @@ function selftest() {
             const origLog = console.log;
             console.log = (...a) => lines.push(a.join(' '));
             try { report(out, false); } finally { console.log = origLog; }
+            check('the report names the retried script and both times',
+                /retry +plugins.demo.scripts.slow\.js {2}\(\d+ms, then returned in \d+ms\)/.test(lines.join('\n')), lines.join('\n'));
             check('  and the report names it, saying later probes saw a dirty tree',
                 /changed path\(s\) in the scratch copy/.test(lines.join('\n')) && /MARKER\.txt/.test(lines.join('\n')), lines.join('\n'));
         }
