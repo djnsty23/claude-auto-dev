@@ -146,6 +146,26 @@ try {
     // A5: only a whole none marker is none.
     const poisoned = br.statedBlocker('BLOCKER: none of the tests ran because the gate queue waited 40 minutes\nRESULT W5 done: x');
     check('A5. a sentence starting with "none" is a stated blocker, not none', poisoned.stated && poisoned.text === 'none of the tests ran because the gate queue waited 40 minutes', JSON.stringify(poisoned));
+    check('A5. a none marker with a note after it reads as none',
+        ['none. The one refusal cost a single retry.', 'none (the longest wait was one slow suite)', '**none.** The gate ran once.']
+            .every((t) => { const b = br.statedBlocker(`BLOCKER: ${t}`); return b.stated && b.text === null && b.note; }));
+    check('A5. a none marker that takes itself back stays a blocker',
+        ['none, apart from push and PR being coordinator steps', 'none. But the gate never ran', 'none (except the gate, which was refused)', 'nothing ran: the gate was refused', 'none. However, no test ran']
+            .every((t) => br.statedBlocker(`BLOCKER: ${t}`).text === t));
+    check('A8. a refusal by the worker-authority hook is a guard denial', br.classify('the worker-authority hook refused a Bash heredoc') === 'permission guard denied');
+    check('A8. other hooks are not', br.classify('the pre-push hook refused the push') === 'other');
+    check('A8. a missing install is the install cause', br.classify('the review worktree has no node_modules, so no test ran') === 'install or dependency');
+    check('A8. a red preflight is a failing test', br.classify('the first preflight went red on the ratchet') === 'flaky or failing test');
+    // A9: a lost run is settled when somebody notices, which can be weeks later.
+    const a9 = path.join(root, 'a9');
+    const lost = (code, startedAt, result = 'lost') => ({ code, startedAt, state: 'settled', settledAt: at, result, reason: 'the log has no exit line', report: path.join(root, 'none.md') });
+    json(path.join(a9, 'unattended-workers.json'), { version: 1, records: [] });
+    json(path.join(a9, 'headless-workers.json'), { version: 1, records: [lost('old', '2026-10-01T09:00:00Z'), lost('new', '2026-11-07T09:00:00Z'), lost('undated', 'x'), lost('old-failed', '2026-10-01T09:00:00Z', 'failed')] });
+    r = spawnSync(process.execPath, [subject, '--base', a9, '--now', NOW, '--print'], { encoding: 'utf8' });
+    const a9l = JSON.parse(fs.readFileSync(path.join(a9, 'blockers/latest.json'), 'utf8'));
+    check('A9. a lost run counts by its start, an undated one by its settling', cause(a9l, 'settled lost')?.runs === 2, JSON.stringify(a9l.ranked));
+    check('A9. a run that failed this week counts whenever it started', cause(a9l, 'settled failed')?.runs === 1, JSON.stringify(a9l.ranked));
+    check('A9. an old lost run is counted apart and printed, never dropped', a9l.population.oldLost === 1 && /1 lost run\(s\) started before this window/.test(r.stdout), r.stdout);
     check('A5. whole none markers still read as none', ['none', 'None.', 'nothing', 'N/A', 'no blocker', '**none**'].every((t) => br.statedBlocker(`BLOCKER: ${t}`).text === null));
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
 console.log(`blocker-report: ${total} checks, ${failed} failed`);
