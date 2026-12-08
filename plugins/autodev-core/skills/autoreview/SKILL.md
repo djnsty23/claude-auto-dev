@@ -78,6 +78,9 @@ run in which any tool call got through is an `escalate`. `gemini` has no known
 deny rules, so it is sent nothing and the verdict is `escalate`. A command in
 `AUTODEV_REVIEWER_CMD` is yours to sandbox.
 
+Everything sent is first scanned for credentials. A hit sends nothing and is an
+`escalate`. The receipt's `secret_scan` has the count, never the value.
+
 | Variable | Meaning |
 |----------|---------|
 | `AUTODEV_REVIEWER_CMD` | The reviewer command line. The prompt goes on stdin |

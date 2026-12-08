@@ -259,7 +259,8 @@ process.stdin.on('end', () => {
         const planted = (name, text) => {
             const dir = path.join(root, `${name}-${verb}`, 'scripts');
             fs.mkdirSync(dir, { recursive: true });
-            for (const n of ['paid-key-guard.js', 'prd-states.js']) fs.copyFileSync(path.join(path.dirname(SUBJECT), n), path.join(dir, n));
+            fs.mkdirSync(path.join(dir, '..', 'hooks', 'fn'), { recursive: true });
+            for (const n of ['scripts/paid-key-guard.js', 'scripts/prd-states.js', 'scripts/outbound-secret-scan.js', 'hooks/fn/redact.mjs']) fs.copyFileSync(path.join(path.dirname(SUBJECT), '..', n), path.join(dir, '..', n));
             fs.writeFileSync(path.join(dir, 'cheap-review.js'), text);
             return run({ env: agyEnv, ...ask, subject: path.join(dir, 'cheap-review.js') });
         };
@@ -285,6 +286,55 @@ process.stdin.on('end', () => {
         const x = run({ env: { ...agyEnv, NODE_OPTIONS: `--require "${hook.replace(/\\/g, '/')}"` } });
         check(`sandbox: settings ${name}: nothing is sent and the verdict is escalate`, x.r.status === 3 && !x.called && x.receipt && x.receipt.verdict === 'escalate' && /^reviewer-not-sandboxed: /.test(x.receipt.reason), `exit ${x.r.status} called ${x.called} ${JSON.stringify(x.receipt)}`);
     }
+}
+
+// ---------------------------------------------------------------------------
+// CREDENTIALS NEVER LEAVE. Every value is built here at run time, so this file
+// holds nothing a scanner would report.
+// ---------------------------------------------------------------------------
+{
+    const token = 'ghp' + '_' + 'Q7w'.repeat(12);
+    const withDiff = (name, line) => {
+        git(WORK, 'checkout', '-q', '-b', name, 'main');
+        fs.writeFileSync(path.join(WORK, 'a.txt'), `one\ntwo\n${line}\n`);
+        git(WORK, 'add', 'a.txt');
+        git(WORK, 'commit', '-q', '-m', 'x');
+        const head = git(WORK, 'rev-parse', 'HEAD').stdout.trim();
+        git(WORK, 'checkout', '-q', 'feat/ST-7-add-line');
+        return { head, state: ghState({ pr: { baseRefName: 'main', body: 'b', headRefName: name, headRefOid: head } }) };
+    };
+    const held = (label, x, value) => check(`secret scan: ${label}: nothing sent, escalate, and only a count in the receipt`,
+        x.r.status === 3 && !x.called && x.receipt && x.receipt.verdict === 'escalate' && /^secret-found: 1 /.test(x.receipt.reason)
+        && JSON.stringify(x.receipt.secret_scan) === '{"ran":true,"hits":1}' && !(x.r.stdout + x.r.stderr + JSON.stringify(x.receipt)).includes(value), `exit ${x.r.status} called ${x.called} reason ${(x.receipt || {}).reason}`);
+    held('a token in the diff', run(withDiff('sec-1', `const t = "${token}";`)), token);
+    const bodyState = ghState({ pr: { baseRefName: 'main', body: `use ${token}`, headRefName: 'feat/ST-7-add-line', headRefOid: HEAD } });
+    held('a token in the PR description', run({ state: bodyState }), token);
+    const plain = 'hunter' + '2'.repeat(14);
+    const label = 'DB_' + 'PASSWORD';
+    held('an env line at the start of an added line', run(withDiff('sec-2', `${'DB_' + 'PASS'}=${plain}`)), plain);
+    held('a quoted JSON name', run(withDiff('sec-3', `{"${label}": "${plain}"}`)), plain);
+    held('a constant', run(withDiff('sec-4', `const ${label} = '${plain}';`)), plain);
+    held('a removed key is still sent, so it counts', run((() => {
+        git(WORK, 'checkout', '-q', '-b', 'sec-base', 'main');
+        fs.writeFileSync(path.join(WORK, 'a.txt'), `one\ntwo\n${label}=${plain}\n`);
+        git(WORK, 'add', 'a.txt');
+        git(WORK, 'commit', '-q', '-m', 'x');
+        git(WORK, 'update-ref', 'refs/remotes/origin/sec-base', 'HEAD');
+        fs.writeFileSync(path.join(WORK, 'a.txt'), 'one\ntwo\n');
+        git(WORK, 'add', 'a.txt');
+        git(WORK, 'commit', '-q', '-m', 'y');
+        const head = git(WORK, 'rev-parse', 'HEAD').stdout.trim();
+        git(WORK, 'checkout', '-q', 'feat/ST-7-add-line');
+        return { head, state: ghState({ pr: { baseRefName: 'sec-base', body: 'b', headRefName: 'sec-5', headRefOid: head } }) };
+    })()), plain);
+    const ref = run(withDiff('sec-6', `const ${label} = process.env.${label}_2;`));
+    check('secret scan: a reference to the environment is not a hit, and the receipt says the scan ran', ref.r.status === 0 && ref.called && JSON.stringify(ref.receipt.secret_scan) === '{"ran":true,"hits":0}', `exit ${ref.r.status} ${JSON.stringify(ref.receipt)}`);
+    // The script with no patterns beside it.
+    const alone = path.join(root, 'alone', 'scripts');
+    fs.mkdirSync(alone, { recursive: true });
+    for (const n of ['cheap-review.js', 'paid-key-guard.js', 'prd-states.js', 'outbound-secret-scan.js']) fs.copyFileSync(path.join(path.dirname(SUBJECT), n), path.join(alone, n));
+    const blind = run({ subject: path.join(alone, 'cheap-review.js') });
+    check('secret scan: patterns that cannot be loaded: nothing sent, escalate', blind.r.status === 3 && !blind.called && /^secret-scan-failed: /.test((blind.receipt || {}).reason) && JSON.stringify(blind.receipt.secret_scan) === '{"ran":false,"hits":null}', `exit ${blind.r.status} ${blind.r.stderr} ${JSON.stringify(blind.receipt)}`);
 }
 
 // ---------------------------------------------------------------------------
