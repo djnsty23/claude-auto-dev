@@ -970,6 +970,9 @@ async function main() {
         check('default pid: PowerShell keeps the parent', ask([row(50, 40, 'pwsh.exe', 'x'), row(40, 30, 'pwsh.exe', 'x')]).pid === 50);
         check('default pid: off Windows it is the parent', callerPid({ ppid: 50, win: false }).pid === 50);
         check('default pid: an unreadable parent under Git Bash is refused', ask([], { MSYSTEM: 'MINGW64' }, false).pid === null);
+        check('default pid: an unreadable parent under a bash with no MSYSTEM is refused', ask([], { SHLVL: '1' }, false).pid === null);
+        check('default pid: a shell whose command line cannot be read is refused', ask([row(50, 40, 'bash.exe', null)]).pid === null);
+        check('default pid: a fork whose shell cannot be read is refused', ask([stub[0], row(40, 30, 'bash.exe', null)]).pid === null);
         check('default pid: an unreadable parent elsewhere keeps the parent', ask([], {}, false).pid === 50);
 
         const bash = process.platform === 'win32' ? gitUsrBin('bash.exe') : null;

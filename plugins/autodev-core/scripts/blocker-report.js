@@ -37,7 +37,7 @@ const LONG_WAIT_MIN = 10;
 const CLASSES = [
     ['usage limit', /\bhit your\b[^.]{0,40}\blimit\b|\baccount usage limit\b/i],
     ['login refused', /\b(auth[- ]refused|invalid api key|oauth token|login (?:was )?refused|subscription access)\b/i],
-    ['permission guard denied', /\b(guard|classifier|permission|worker-authority)\b[^.]{0,80}\b(denied|refused|blocked)\b|\b(denied|refused)\b[^.]{0,40}\b(guard|classifier|permission)\b/i],
+    ['permission guard denied', /\b(guard|classifier|permission|worker-authority)\b[^.]{0,80}\b(denied|refused|blocked)\b|\b(denied|refused)\b[^.]{0,40}\b(guard|classifier|permission|worker-authority)\b/i],
     ['credential or env file', /\b(\.env|env file|credential|secret|doppler)\b[^.]{0,80}\b(missing|denied|refused|absent|not found|without)\b/i],
     ['report write refused', /\b(report)\b[^.]{0,60}\b(write|written|wrote)\b[^.]{0,40}\b(denied|refused|failed)\b/i],
     ['gate queue or capacity wait', /\b(queue|queued|capacity|lane|waited|waiting)\b[^.]{0,60}\b(min|minutes|hours?|deferred|full|wait)\b/i],
@@ -134,8 +134,8 @@ function readLedger(file, unread) {
  * task launches through headless-worker.js, so one run has a record in each
  * ledger: it is counted once, with the headless result, which names the cause
  * (unreported, auth-refused) where the task's runStatus only says failed.
- * A lost run is settled when somebody notices, which can be weeks later, so it
- * counts by its start. One that started before the window is tallied in oldLost.
+ * A lost run is settled when somebody notices, which can be weeks later. One
+ * that started before the window is not this window's, so it is tallied in oldLost.
  */
 function workerRuns(base, since, now, unread) {
     const runs = [];
