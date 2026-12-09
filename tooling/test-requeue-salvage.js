@@ -37,7 +37,20 @@ function check(name, ok, observed = '') {
 const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 const iso = (ms) => new Date(ms).toISOString();
-const deadPid = () => spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+// A pid that is not alive when the CLI reads it. The pid of a child that just
+// exited is not that: [measured 2026-12-09] under full-gate load Windows reused
+// one for a live process and V6 refused with live-process. These count down
+// from near 2^31, multiples of 4 as Windows assigns them, which no OS here hands
+// out (Linux and macOS cap far below), and each is confirmed dead before use.
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+let nextDeadPid = 0x7FFFFFFC;
+const deadPid = () => {
+    for (;;) {
+        const pid = nextDeadPid;
+        nextDeadPid -= 4;
+        if (!pidAlive(pid)) return pid;
+    }
+};
 function g(cwd, ...args) {
     const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env, windowsHide: true });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
@@ -209,6 +222,11 @@ try {
         const id = closedRun(slug, shape);
         setup();
         const bytes = JSON.stringify(rec(id));
+        // Re-read just before the CLI does: a live pid here is a fixture fault,
+        // and it must say so rather than read as a live-process refusal.
+        const pids = [rec(id).headless.pid, ...readJson(headless).records.filter((h) => h.code === slug).map((h) => h.pid)];
+        const live = pids.filter(pidAlive);
+        check(`V6. fixture: every pid of ${slug} is dead when salvage reads it`, live.length === 0, `live: ${live.join(',')}`);
         const r = cli(['salvage', '--task-id', id, '--reason', 'x', '--ledger', ledger]);
         check(`V6. salvage of ${slug} is refused with ${want}, and writes nothing`, r.code === want && unchanged(id, bytes), r.detail);
     }
