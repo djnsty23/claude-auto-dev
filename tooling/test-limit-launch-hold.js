@@ -74,14 +74,7 @@ function scenario(name) {
     const seed = (recs) => { if (!fs.existsSync(ledger)) fs.writeFileSync(ledger, JSON.stringify({ version: 1, records: [] })); editLedger((r) => r.push(...recs)); };
     const budgetRows = () => { try { return JSON.stringify(JSON.parse(fs.readFileSync(env.AUTODEV_BUDGET_LEDGER, 'utf8'))); } catch { return ''; } };
     /** The fake ran, and its supervisor wrote the exit line. A launch that never started times out here. */
-    const waitExit = (code) => {
-        for (let i = 0; i < 150; i++) {
-            const log = path.join(home, 'logs', `${code}.log`);
-            if (fs.existsSync(log) && /^CLAUDE_EXIT=/m.test(fs.readFileSync(log, 'utf8'))) return true;
-            sleep(100);
-        }
-        return false;
-    };
+    const waitExit = (code) => waitLog(path.join(home, 'logs', `${code}.log`));
     return { home, env, autodev, ledger, okBin, limitBin, cli, start, runs, records, recOf, editLedger, seed, budgetRows, waitExit };
 }
 
@@ -115,7 +108,7 @@ try {
     check('H1. a held start reserves no budget, adds no record', s.budgetRows() === budgetBefore && s.records().length === before, `${s.records().length} vs ${before}`);
 
     let settled = null;
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 300; i++) {
         settled = s.cli(HW, ['settle', '--code', 'hit-1', '--ledger', s.ledger, '--unreported']);
         if (settled.status === 0) break;
         sleep(100);
@@ -256,7 +249,7 @@ process.stdout.write(JSON.stringify({ type:'result', is_error:false, num_turns:1
     check('fixture: the tick started the first task', t0.status === 0 && startedA.state === 'started', t0.stdout + t0.stderr);
     check('fixture: its fake worker finished', waitLog(startedA.headless.log), startedA.headless.log);
     let settledA = null;
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 300; i++) {
         settledA = t.cli(HW, ['settle', '--code', 'tick-a', '--ledger', t.ledger]);
         if (settledA.status === 0) break;
         sleep(100);
@@ -330,7 +323,7 @@ process.stdout.write(JSON.stringify({ type:'result', is_error:false, num_turns:1
     const lgRec = (id) => JSON.parse(fs.readFileSync(lgLedger, 'utf8')).records.find((r) => r.taskId === id);
     sleep(1200);
     check('H1. on the tick a hold on one login leaves that login\'s task queued', lgRec('worker-on-held').state === 'queued', lgRec('worker-on-held').state);
-    check('H1. on the tick a hold on one login lets another login start', lgRec('worker-on-free').state === 'started' && lg.runs() === 1, `${lgRec('worker-on-free').state} ${lg.runs()}`);
+    check('H1. on the tick a hold on one login lets another login start', lgRec('worker-on-free').state === 'started' && waitLog(lgRec('worker-on-free').headless.log) && lg.runs() === 1, `${lgRec('worker-on-free').state} ${lg.runs()}`);
     check('H1. a hold on another login does not hold the judge', !(lgFirst.value?.lines || []).some((l) => /^judge \(live\): held/.test(l)), (lgFirst.value?.lines || []).join(' | '));
     lg.cli(JUDGE, ['switch', '--config-dir', lgAcct]);
     const lgSecond = lgTick();
@@ -390,9 +383,10 @@ process.stdout.write(JSON.stringify({ type:'result', is_error:false, num_turns:1
     try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* a supervisor still releasing a handle: the OS temp dir clears it */ }
 }
 
-/** The fake ran, and its supervisor wrote the exit line. */
+/** The fake ran, and its supervisor wrote the exit line. It stops waiting as soon as it does. */
 function waitLog(log) {
-    for (let i = 0; i < 150; i++) {
+    const START_WAIT_MS = 60000; // a busy machine can take this long over two Node starts
+    for (const end = Date.now() + START_WAIT_MS; Date.now() < end;) {
         if (fs.existsSync(log) && /^CLAUDE_EXIT=/m.test(fs.readFileSync(log, 'utf8'))) return true;
         sleep(100);
     }
