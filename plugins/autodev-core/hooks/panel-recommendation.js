@@ -81,9 +81,11 @@
 // recommendation, so under an active AWAY it now sends each reversible question
 // to that proxy instead.
 //
-// Opt-in by file: the proxy runs only when <proxy dir>/profile.md and PROMPT.md
-// exist. Without them branch 2 is unchanged, so an installer with no profile
-// sees today's behaviour. Kill switch: AUTODEV_PROXY=off.
+// Opt-in by file: the proxy runs only when <proxy dir>/profile.md, PROMPT.md and
+// log.js (the ledger, which also holds the Fable cap) all exist. Without them
+// branch 2 still takes the recommendation. Kill switch: AUTODEV_PROXY=off.
+// The ASK screen runs either way: an ASK-class question is always marked for
+// branch 3, proxy or not, so the recommendation is never taken for it.
 //
 // An ASK-class question never reaches the proxy. The screen below is a fixed
 // keyword list over the question, header and option labels, run HERE so the
