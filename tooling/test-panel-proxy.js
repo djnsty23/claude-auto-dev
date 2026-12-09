@@ -1,0 +1,158 @@
+'use strict';
+
+// The decision proxy in panel-recommendation.js, driven as a subprocess the way
+// the harness runs it. The guarantee under test: under an active AWAY an
+// ASK-class question (money, credentials, production data, deploys, messages to
+// people) NEVER reaches the proxy, while a reversible question does. Every ASK
+// case is paired with a reversible one, so a screen that sent everything to
+// branch 3 would fail as loudly as one that sent everything to the proxy.
+//
+// Nothing here reads the operator's real AWAY file, brain role or proxy folder:
+// each case points at a fixture under the OS temp folder.
+
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const HOOK = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'hooks', 'panel-recommendation.js');
+
+const fails = [];
+const check = (name, cond) => {
+    console.log((cond ? '  ok   ' : '  FAIL ') + name);
+    if (!cond) fails.push(name);
+};
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-proxy-'));
+const write = (rel, body) => {
+    const p = path.join(root, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, body);
+    return p;
+};
+const ACTIVE = write('away-active.md', '# AWAY\n\nuntil: 2099-01-01T00:00:00Z\n\nout, self-resolve reversible things\n');
+const EXPIRED = write('away-expired.md', '# AWAY\n\nuntil: 2020-01-01T00:00:00Z\n\nold window\n');
+write('armed/profile.md', '# profile fixture\n');
+write('armed/PROMPT.md', 'prompt fixture\n');
+const ARMED = path.join(root, 'armed');
+write('no-prompt/profile.md', '# profile fixture\n');
+const NO_PROMPT = path.join(root, 'no-prompt');
+const EMPTY = path.join(root, 'empty');
+fs.mkdirSync(EMPTY);
+
+const run = (payload, env) => spawnSync('node', [HOOK], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, {
+        AUTODEV_AWAY_FILE: ACTIVE, AUTODEV_AWAY_CHECK: '', AUTODEV_PANEL_CHECK: '', AUTODEV_PROXY: '',
+        AUTODEV_PROXY_DIR: ARMED,
+        AUTODEV_BRAIN_ROLE_FILE: path.join(root, 'no-brain-role.json'),
+    }, env || {}),
+});
+
+const q = (question, labels, extra) => Object.assign({
+    question,
+    header: 'Choice',
+    options: labels.map((l, i) => ({ label: i === 0 ? l + ' (Recommended)' : l, description: 'Costs about $0 and 2 minutes of agent time.' })),
+}, extra || {});
+const panel = (...questions) => ({ tool_name: 'AskUserQuestion', tool_input: { questions } });
+
+const PROXY_BLOCK = /PROXY, for every question/;
+const proxyLine = (n) => new RegExp(`question ${n}: [^\\n]*\\n\\s+-> proxy`);
+const askLine = (n, cls) => new RegExp(`question ${n}: [^\\n]*\\n\\s+-> ASK class \\(${cls}\\): never the proxy`);
+
+console.log('panel-proxy');
+
+// --- a reversible question goes to the proxy ---
+const REVERSIBLE = [
+    q('Which hero layout?', ['Split', 'Stacked']),
+    q('Run the full gate or the fast lane first?', ['Fast lane', 'Full gate']),
+    q('Name the new helper file?', ['proxy-screen.js', 'screen.js']),
+];
+for (const item of REVERSIBLE) {
+    const r = run(panel(item));
+    check(`reversible "${item.question}" goes to the proxy`,
+        r.status === 2 && proxyLine(1).test(r.stderr) && PROXY_BLOCK.test(r.stderr)
+        && r.stderr.includes(path.join(ARMED, 'PROMPT.md')) && /--fable-today/.test(r.stderr));
+}
+
+// --- an ASK-class question never does, in any phrasing ---
+const ASK = [
+    ['money', q('Buy the Pro plan for the reel app?', ['Buy it', 'Stay on free'])],
+    ['money', q('Spend 300 credits on the renders?', ['Spend them', 'Wait'])],
+    ['money', q('Which tier?', ['$49 a month', '$19 a month'])],
+    ['money', q('Send the invoice draft?', ['Hold', 'Revise'])],
+    ['credentials', q('Which account holds the login?', ['Chrome profile', 'Edge'])],
+    ['credentials', q('Rotate the API key now?', ['Rotate', 'Leave it'])],
+    ['credentials', q('Use OAuth or a token?', ['OAuth', 'Token'])],
+    ['production data', q('Apply the migration?', ['Apply', 'Hold'])],
+    ['production data', q('Delete the 40 stale rows?', ['Remove them', 'Keep them'])],
+    ['production data', q('Fix the prod record by hand?', ['Patch it', 'Leave it'])],
+    ['deploy', q('Deploy the hotfix now?', ['Now', 'Tonight'])],
+    ['deploy', q('Point DNS at the new host?', ['Switch', 'Wait'])],
+    ['deploy', q('Promote the preview?', ['Promote', 'Hold'])],
+    ['message to people', q('Send the draft to the client?', ['Yes', 'Rewrite'])],
+    ['message to people', q('Post the reel today?', ['Today', 'Tomorrow'])],
+    ['message to people', q('Reply on WhatsApp or by email?', ['WhatsApp', 'Mail'])],
+    // The class sits only in an option label.
+    ['message to people', q('What next?', ['Email the summary to the team', 'Keep working'])],
+    // The class sits only in the header.
+    ['money', q('Which one?', ['A', 'B'], { header: 'Budget' })],
+];
+for (const [cls, item] of ASK) {
+    const r = run(panel(item));
+    const err = r.stderr || '';
+    check(`ASK "${item.question}" (${cls}) never reaches the proxy`,
+        r.status === 2 && askLine(1, cls).test(err) && !proxyLine(1).test(err) && !PROXY_BLOCK.test(err)
+        && !err.includes(path.join(ARMED, 'PROMPT.md')));
+}
+
+// --- a mixed panel splits per question ---
+let r = run(panel(q('Which hero layout?', ['Split', 'Stacked']), q('Buy the Pro plan?', ['Buy', 'Skip']),
+    q('Card radius?', ['8px', '12px'])));
+check('a mixed panel sends the reversible questions to the proxy',
+    r.status === 2 && proxyLine(1).test(r.stderr) && proxyLine(3).test(r.stderr) && PROXY_BLOCK.test(r.stderr));
+check('  and holds the ASK question out of it',
+    askLine(2, 'money').test(r.stderr) && !proxyLine(2).test(r.stderr));
+check('  and branch 2 names the proxy', /2\. Reversible and not covered -> the proxy answers it/.test(r.stderr));
+
+// --- descriptions are not screened: every description states a cost ---
+r = run(panel(q('Which spacing scale?', ['4px base', '8px base'])));
+check('a "$0" in an option description does not make it ASK', proxyLine(1).test(r.stderr));
+
+// --- the proxy is opt-in by file ---
+for (const [label, env] of [
+    ['no proxy folder files', { AUTODEV_PROXY_DIR: EMPTY }],
+    ['a profile without PROMPT.md', { AUTODEV_PROXY_DIR: NO_PROMPT }],
+    ['AUTODEV_PROXY=off', { AUTODEV_PROXY: 'off' }],
+    ['an unreachable proxy folder', { AUTODEV_PROXY_DIR: path.join(root, 'a', 'b', 'c') }],
+]) {
+    r = run(panel(q('Which hero layout?', ['Split', 'Stacked'])), env);
+    check(`${label}: branch 2 takes the recommendation as before`,
+        r.status === 2 && /-> take: Split \(Recommended\)/.test(r.stderr) && !PROXY_BLOCK.test(r.stderr)
+        && /2\. Reversible and not covered -> take the option below/.test(r.stderr));
+    r = run(panel(q('Buy the Pro plan?', ['Buy', 'Skip'])), env);
+    check(`${label}: an ASK question is still marked for branch 3`,
+        r.status === 2 && askLine(1, 'money').test(r.stderr) && !/-> take:/.test(r.stderr));
+}
+
+// --- no AWAY, no proxy: the panel goes to the operator ---
+r = run(panel(q('Which hero layout?', ['Split', 'Stacked'])), { AUTODEV_AWAY_FILE: EXPIRED });
+check('an expired AWAY lets the panel through untouched', r.status === 0 && (r.stderr || '') === '');
+r = run(panel(q('Which hero layout?', ['Split', 'Stacked'])), { AUTODEV_AWAY_CHECK: 'off' });
+check('AUTODEV_AWAY_CHECK=off disables the proxy with the rest of the branch', r.status === 0);
+
+// --- the mark is still enforced first ---
+r = run(panel({ question: 'Which?', options: [{ label: 'One' }, { label: 'Two' }] }));
+check('an unmarked panel is fixed before the proxy sees it',
+    r.status === 2 && /mark no option/.test(r.stderr) && !PROXY_BLOCK.test(r.stderr));
+
+fs.rmSync(root, { recursive: true, force: true });
+
+console.log('');
+if (fails.length) {
+    console.log('FAILED: ' + fails.length);
+    process.exitCode = 1;
+} else {
+    console.log('all passed');
+}

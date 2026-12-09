@@ -25,8 +25,10 @@ const run = (payload, env) => spawnSync('node', [HOOK], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     encoding: 'utf8',
     // The operator's real brain-role.json is never read either: a case names its own.
+    // Nor his real proxy folder: test-panel-proxy.js covers the proxy with fixtures.
     env: Object.assign({}, process.env, { AUTODEV_AWAY_CHECK: 'off',
-        AUTODEV_BRAIN_ROLE_FILE: path.join(require('os').tmpdir(), `no-brain-role-${process.pid}.json`) }, env || {}),
+        AUTODEV_BRAIN_ROLE_FILE: path.join(require('os').tmpdir(), `no-brain-role-${process.pid}.json`),
+        AUTODEV_PROXY_DIR: path.join(require('os').tmpdir(), `no-proxy-${process.pid}`) }, env || {}),
 });
 
 const panel = (questions) => ({ tool_name: 'AskUserQuestion', tool_input: { questions } });
