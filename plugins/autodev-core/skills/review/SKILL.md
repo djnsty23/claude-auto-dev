@@ -52,11 +52,14 @@ each claim names the input or state, the wrong result, a severity and the
 quoted diff line, plus `quote_in_diff`. Exit 0 means the attacker answered, 3
 that it did not.
 
-**Every claim is an unverified lead.** On 2026-12-08 this attacker caught 13 of
-15 planted defects, against 7 for opus, but it raised a false P0 or P1 on every
-fixed twin it was shown. So read each claim against the code, reproduce the ones
-that survive, and drop the rest. A claim whose quote is not in the diff
-(`quote_in_diff: false`) starts out suspect.
+**Every claim is an unverified lead.** On 2026-12-08 this attack prompt caught
+13 of 15 planted defects, against 7 for opus, but it raised a false P0 or P1 on
+every fixed twin it was shown. That study took one `why` per finding, so the
+figures are for that answer format. Read each claim against the code, reproduce
+the ones that survive, and drop the rest. A claim whose quote is no added or
+context line of the diff (`quote_in_diff: false`) starts out suspect, and
+`true` proves only that the line exists. An attacker that escalates with no
+claim is a failed run, exit 3, not a clean diff.
 
 The claims file is advisory. `merge-lock.js` refuses it as a review receipt and
 as an escalation receipt, so it never approves or blocks a merge. Opus stays

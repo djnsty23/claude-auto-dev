@@ -96,14 +96,17 @@
  *        { schema: 1, kind: "attack-claims", advisory: true, notice, repo, pr,
  *          head, reviewer, model, status, reason, claims, diff_lines,
  *          secret_scan, started_at, ms, est_cost }
- * with no verdict. Each claim adds quote_in_diff: whether the quote occurs in
- * the diff text. merge-lock.js refuses kind "attack-claims" as a review or an
- * escalation receipt. status is claims, none or failed. Exit 0 when the
- * attacker answered (claims or none), 3 when it did not (failed, reason set),
- * 2 as for review.
+ * with no verdict. Each claim adds quote_in_diff: whether the quote is an
+ * added or context line of the diff (quoteInDiff). merge-lock.js refuses kind
+ * "attack-claims" as a review or an escalation receipt. status is claims, none
+ * or failed. Exit 0 when the attacker answered (claims or none), 3 when it did
+ * not (failed, reason set), 2 as for review. An escalate with no claim is
+ * failed: an attacker that could not judge has not found the diff clean.
  *   EVERY CLAIM IS AN UNVERIFIED LEAD. In the 2026-12-08 study this prompt on
  * gemini-4-neon-high caught 13 of 15 planted defects (Opus, reviewing: 7), and
  * it also raised a false P0 or P1 on every fixed twin it answered for. The
+ * study took each finding as one `why`, so those figures are for that format,
+ * not the split one asked for here. The
  * caller reads each claim against the code before acting on it, and drops the
  * ones the code refutes.
  *
@@ -162,13 +165,33 @@ const REVIEW_CHECKLIST = [
     '7. A claim in the PR description must hold for rows that already exist, not only new ones.',
 ].join('\n');
 
-// The attack prompt measured in the 2026-12-08 study (arm B), unchanged.
+// The attack prompt of the 2026-12-08 study (arm B), word for word. The study asked for each finding as one `why`;
+// this pass asks for the same finding split into input, wrong_result and quote, which the study did not measure.
 const ATTACK = 'You are an attacker, not a reviewer. Assume this pull request is broken and prove it. Find inputs, states, orderings, platforms, callers or failure paths where the new code does the wrong thing, and tests that would stay green with the new code removed. Every finding must name the concrete input or state, then the wrong result it produces. Leave out style, naming and anything you cannot turn into such a case. Rank the findings, worst first. Answer in the same JSON format: findings as usual, and verdict "request_changes" if you have any finding, else "approve".\n\n';
 // merge-lock.js refuses a receipt of this kind: the attacker over-flags fixed code, so it never approves or blocks.
 const ATTACK_KIND = 'attack-claims';
 const ATTACK_NOTICE = 'Advisory only. Every claim is an unverified lead: this attacker raised a false P0 or P1 on every fixed diff it was shown. Read each claim against the code before acting on it.';
 const REVIEW_FINDING_KEYS = ['severity', 'file', 'line', 'why'];
 const ATTACK_FINDING_KEYS = ['severity', 'file', 'line', 'input', 'wrong_result', 'quote'];
+
+/**
+ * Whether a claim's quote is a line the PR adds or keeps: an added or context
+ * line whose text equals the quote, or contains it when the quote is at least
+ * 12 characters. A removed line, or a fragment like `}` matching anywhere, is false.
+ */
+function quoteInDiff(quote, diff) {
+    const q = String(quote || '').trim().replace(/^[+ ]\s*/, '').trim();
+    if (!q) return false;
+    let header = true;
+    for (const raw of String(diff || '').split('\n')) {
+        if (raw.startsWith('diff --git ')) { header = true; continue; }
+        if (header) { if (raw.startsWith('@@')) header = false; continue; }
+        if (!raw.startsWith('+') && !raw.startsWith(' ')) continue;
+        const line = raw.slice(1).trim();
+        if (line === q || (q.length >= 12 && line.includes(q))) return true;
+    }
+    return false;
+}
 
 function fault(code, message) { const e = new Error(message); e.publicCode = code; return e; }
 
@@ -815,7 +838,7 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
     if (d.error) throw fault('git-failed', `git diff failed: ${d.error}`);
     if (d.tooBig) return seal('escalate', 'diff-too-large: the diff overflowed the read buffer');
     receipt.diff_lines = countLines(d.diff);
-    const risks = riskClasses(d.diff, { maxLines: riskLines });
+    const risks = attack ? [] : riskClasses(d.diff, { maxLines: riskLines });
     // Until the scan is clean the receipt names no file: a file name could hold a credential.
     if (!attack) receipt.risk_classes = [...new Set(risks.map((r) => r.class))].map((c) => ({ class: c, file: null }));
     if (receipt.diff_lines > maxLines) return seal('escalate', `diff-too-large: ${receipt.diff_lines} lines, over --max-lines ${maxLines}`);
@@ -875,8 +898,10 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
     const v = validateReview(j.value, { attack });
     if (!v.ok) return seal('escalate', `invalid-output: ${v.errors.slice(0, 3).join('; ')}`.slice(0, 400));
     if (attack) {
-        receipt.claims = v.value.findings.map((f) => ({ ...f, quote_in_diff: d.diff.includes(f.quote.trim()) }));
-        const n = receipt.claims.length;
+        const n = v.value.findings.length;
+        // An attacker that says it cannot judge and claims nothing has not looked: that is no answer, not a clean diff.
+        if (!n && v.value.verdict === 'escalate') return seal('escalate', 'attacker-escalated: it could not judge the diff and made no claim');
+        receipt.claims = v.value.findings.map((f) => ({ ...f, quote_in_diff: quoteInDiff(f.quote, d.diff) }));
         return seal(n ? 'claims' : 'none', n ? `${n} unverified claim(s), ${receipt.claims.filter((c) => !c.quote_in_diff).length} quoting text not in the diff` : 'the attacker found nothing');
     }
 
@@ -899,8 +924,9 @@ a reviewer that is not sandboxed or used a tool, or an approve on a risk-class d
 attack: an adversarial pass on the same reviewer, sandbox and caps, with a prompt that assumes the PR is broken.
 It writes a CLAIMS FILE (kind "attack-claims"), never a receipt: merge-lock.js refuses it, and it never approves or blocks.
 Each claim names the input or state, the wrong result, the severity and the quoted diff line.
-EVERY CLAIM IS AN UNVERIFIED LEAD. In the 2026-12-08 study this attacker caught 13 of 15 planted defects
-(Opus: 7) but raised a false P0 or P1 on every fixed twin. Read each claim against the code before acting on it.
+EVERY CLAIM IS AN UNVERIFIED LEAD. In the 2026-12-08 study this attack prompt caught 13 of 15 planted defects
+(Opus: 7) but raised a false P0 or P1 on every fixed twin. The study took one "why" per finding, not the split
+format asked for here. Read each claim against the code before acting on it.
 Exit 0 when the attacker answered (claims or none), 3 when it did not, 2 indeterminate.
 
 Reviewer, in order: AUTODEV_REVIEWER_CMD, agy on PATH, %LOCALAPPDATA%\\agy\\bin\\agy.exe (win32), gemini on PATH.
@@ -930,7 +956,7 @@ async function main(argv) {
 }
 
 module.exports = {
-    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA, ATTACK, ATTACK_KIND,
+    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA, ATTACK, ATTACK_KIND, quoteInDiff,
 };
 
 if (require.main === module) main(process.argv.slice(2));

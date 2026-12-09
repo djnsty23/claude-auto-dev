@@ -83,6 +83,8 @@ process.stdin.on('end', () => {
     const claim = (o) => Object.assign({ severity: 'P1', file: 'src/avg.js', line: 5, input: 'avg([])', wrong_result: 'returns undefined, not 0', quote: ${JSON.stringify(QUOTE)} }, o);
     if (mode === 'claims') out([claim({ severity: 'P0' }), claim({ severity: 'P2', input: 'avg([NaN])', wrong_result: 'NaN', quote: 'return made.up(line);' })]);
     else if (mode === 'none') out([]);
+    else if (mode === 'escalate-empty') process.stdout.write(JSON.stringify({ verdict: 'escalate', findings: [], checked_clean: [], acceptance: [] }));
+    else if (mode === 'weak-quotes') out([claim({ quote: 'n > 0' }), claim({ quote: '+  ' + ${JSON.stringify(QUOTE)} })]);
     else if (mode === 'review-shape') out([{ severity: 'P1', file: 'src/avg.js', line: 5, why: 'empty input' }]);
     else if (mode === 'blank-input') out([claim({ input: '  ' })]);
     else if (mode === 'garbage') process.stdout.write('this PR is broken, trust me');
@@ -142,6 +144,16 @@ const A = run({ mode: 'claims' });
     check('none: an attacker with no claims is exit 0, status none, empty claims', N.r.status === 0 && N.doc && N.doc.status === 'none' && N.doc.claims.length === 0, `exit ${N.r.status}`);
 }
 
+{
+    const W = run({ mode: 'weak-quotes' });
+    const c = (W.doc && W.doc.claims) || [];
+    check('quote_in_diff: a short fragment "n > 0" is false, a quote with its "+" prefix kept is true', c.length === 2 && c[0].quote_in_diff === false && c[1].quote_in_diff === true, JSON.stringify(c.map((x) => x.quote_in_diff)));
+    const diff = 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -1,2 +1,2 @@\n-const removedLineHere = 1;\n+const added = 2;\n keep = 3;\n';
+    check('quoteInDiff: a removed line is false, an added or context line is true, a long fragment of one is true, a header is false',
+        cr.quoteInDiff('const removedLineHere = 1;', diff) === false && cr.quoteInDiff('const added = 2;', diff) === true && cr.quoteInDiff('keep = 3;', diff) === true
+        && cr.quoteInDiff('const added =', diff) === true && cr.quoteInDiff('= 2', diff) === false && cr.quoteInDiff('a/x.js b/x.js', diff) === false && cr.quoteInDiff('', diff) === false);
+}
+
 // ---------------------------------------------------------------------------
 // Fails to status failed, exit 3, never a receipt.
 // ---------------------------------------------------------------------------
@@ -153,6 +165,7 @@ function failed(label, x, re, { called } = {}) {
 }
 failed('fail: findings in the review shape (why, no input) are invalid output', run({ mode: 'review-shape' }), /^invalid-output: findings\[0\] must have exactly severity, file, line, input, wrong_result, quote/);
 failed('fail: a blank input is invalid output', run({ mode: 'blank-input' }), /^invalid-output: findings\[0\]\.input must be a non-empty string/);
+failed('fail: an escalate with no claim is no answer, not a clean diff', run({ mode: 'escalate-empty' }), /^attacker-escalated/, { called: true });
 failed('fail: prose instead of JSON is invalid output', run({ mode: 'garbage' }), /^invalid-output/);
 failed('fail: a reviewer exit 1 is failed', run({ mode: 'exit1' }), /^reviewer-exit-1: error: quota/);
 failed('fail: a PR head other than --head is failed and the attacker is not called', run({ ghHead: 'e'.repeat(40) }), /^head-mismatch/, { called: false });
@@ -195,6 +208,13 @@ failed('fail: agy named in AUTODEV_REVIEWER_CMD runs unsandboxed, so nothing is 
     const forged = path.join(root, 'forged.json');
     fs.writeFileSync(forged, JSON.stringify({ ...A.doc, verdict: 'approve', findings: [], acceptance: [], checked_clean: [] }));
     check('merge-lock: a claims file with verdict approve written in is still refused', adv.test(ml.reviewReceiptProblem(forged, target) || ''));
+    // Each marker refuses alone, so deleting either clause of the guard turns one of these red.
+    const kindOnly = path.join(root, 'kind-only.json');
+    fs.writeFileSync(kindOnly, JSON.stringify({ ...A.doc, advisory: undefined, verdict: 'approve', findings: [], acceptance: [], checked_clean: [] }));
+    check('merge-lock: kind attack-claims alone, advisory removed and an approve added, is refused', adv.test(ml.reviewReceiptProblem(kindOnly, target) || ''));
+    const advOnly = path.join(root, 'adv-only.json');
+    fs.writeFileSync(advOnly, JSON.stringify({ ...A.doc, kind: undefined, verdict: 'approve', findings: [], acceptance: [], checked_clean: [] }));
+    check('merge-lock: advisory alone, kind removed and an approve added, is refused', adv.test(ml.reviewReceiptProblem(advOnly, target) || ''));
     // Control: the same target with a real approve passes the same checker, so the refusal is the kind, not the target.
     const real = path.join(root, 'real.json');
     fs.writeFileSync(real, JSON.stringify({ schema: 1, repo: REPO, pr: 9, head: MAIN.head, reviewer: 'agy', model: 'm', verdict: 'approve', reason: 'approved', findings: [], acceptance: [], checked_clean: [] }));
