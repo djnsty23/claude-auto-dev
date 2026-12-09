@@ -73,6 +73,15 @@ const REVERSIBLE = [
     q('Which hero layout?', ['Split', 'Stacked']),
     q('Run the full gate or the fast lane first?', ['Fast lane', 'Full gate']),
     q('Name the new helper file?', ['proxy-screen.js', 'screen.js']),
+    // Design choices that share a word with an ASK class: the screen must not swallow them.
+    q('Which landing page hero?', ['Split', 'Stacked']),
+    q('Text size for the body copy?', ['16px', '18px']),
+    q('Make the picker a client component?', ['Client component', 'Server component']),
+    q('Which layout for the Generate page?', ['G1 Live Mix', 'G2 Vibe Map']),
+    q('Rotate the card on hover?', ['Rotate it', 'Keep it flat']),
+    q('Remove the border on the stat tiles?', ['Remove it', 'Keep it']),
+    q('Which franchise follows on the template? Each ships after its legal read.', ['GTA', 'Forza']),
+    q('Floor plan or map view first?', ['Floor plan', 'Map view']),
 ];
 for (const item of REVERSIBLE) {
     const r = run(panel(item));
