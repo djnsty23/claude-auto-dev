@@ -1,5 +1,45 @@
 # Changelog
 
+## [8.206.0]
+
+### Cheap review
+
+- **Changed:** `cheap-review.js` no longer reviews with the `gemini` command, which
+  it cannot restrict. Such a review sends nothing and escalates. Use agy or set
+  `AUTODEV_REVIEWER_CMD`.
+- agy runs with its file, shell, web-page and MCP tools denied. If a tool gets
+  through anyway, the review escalates. agy's web search cannot be denied.
+- The whole prompt is scanned for credentials first. A hit, or a scan that cannot
+  finish, sends nothing and escalates. The receipt counts hits, never values.
+- agy drops the end of a long prompt without saying so. A prompt over 150,000
+  bytes is not sent, and agy must repeat a code from the prompt's last line.
+- A changed file git shows as binary, other than a picture, font or recording,
+  needs the strong review. So does one of those renamed to another type.
+  `merge-lock.js` applies the same rule.
+- agy runs `gemini-4-neon-high` unless `AUTODEV_REVIEWER_MODEL` is set, and the
+  receipt names the model.
+
+### Workers, hooks and gates
+
+- `authority-audit.js` reads four result shapes it misread, so clean worker runs
+  now read complete, and a denied call that ran and failed counts as an escape.
+  It replays an older audit only from the same log under the same policy.
+- In a project with no `lint` script, the Stop hook never lets npx download ESLint.
+  Without an installed ESLint it says lint was not checked and does not block.
+- `check:entrypoints` retries a timed-out script once, alone, with three times the
+  budget. A real hang still fails.
+- `full-gate-queue.js` under Git Bash reserves a lane in the real shell, not in a
+  fork that dies at once and trips the crash breaker.
+- `blocker-report.js` reads "none" with a note as none, and dates a lost run by its
+  start.
+- `restore-drill.js` carries one delivered intent through every drill, and never
+  seeds through a linked queue.
+- The rules budget check catches a file named in another case, and one unreadable
+  profile no longer excuses the others.
+- `production-radar` treats error messages and issue titles as untrusted data.
+- The trusted-git suite no longer leaves three processes behind on every Windows
+  run, and three suites wait longer on a busy machine.
+
 ## [8.205.0]
 
 - `cheap-review.js` marks agy's update check as recent before starting it on
