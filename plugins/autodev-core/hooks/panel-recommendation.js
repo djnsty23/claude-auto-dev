@@ -192,7 +192,7 @@ function proxyBlock(dir) {
         + '  b. Confidence 0.7 or more: take its labels.\n'
         + `  c. Below 0.7: run \`node ${log} --fable-reserve\` BEFORE any Fable call. Exit 0\n`
         + '     took a slot: run the same prompt on model "fable" and take its answer.\n'
-        + '     Exit 1, no slot left today: ASK_ANDY.\n'
+        + '     Any other exit (no slot left, an error, a missing file): ASK_ANDY.\n'
         + '  d. ASK_ANDY goes to branch 3.\n'
         + `  e. Log every answer: node ${log} --question "<text>" --answer "<labels>"\n`
         + '     --confidence <n> --rule "<n>" [--fable]\n';

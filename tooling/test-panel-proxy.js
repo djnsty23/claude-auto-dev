@@ -87,6 +87,7 @@ let r = run(panel(q('Which hero layout?', ['Split', 'Stacked'])));
 check('the block reserves a Fable slot before the call, never a read-only count',
     /--fable-reserve` BEFORE any Fable call/.test(r.stderr) && !/--fable-today/.test(r.stderr));
 check('the block pastes only the proxied questions', /ONLY the questions marked "proxy"/.test(r.stderr));
+check('any reservation failure, not just exit 1, means ASK_ANDY', /Any other exit \([^)]*error[^)]*\): ASK_ANDY/.test(r.stderr));
 check('the block quotes the ledger path', r.stderr.includes('node ' + JSON.stringify(path.join(ARMED, 'log.js'))));
 check('a proxied line never falls back to the recommendation', /ASK_ANDY means branch 3\)/.test(r.stderr)
     && !/fallback/.test(r.stderr));
@@ -131,7 +132,7 @@ for (const [cls, item] of ASK) {
     const err = r.stderr || '';
     check(`ASK "${item.question}" (${cls}) never reaches the proxy`,
         r.status === 2 && askLine(1, cls).test(err) && !proxyLine(1).test(err) && !PROXY_BLOCK.test(err)
-        && !err.includes(path.join(ARMED, 'PROMPT.md')));
+        && !err.includes(path.join(ARMED, 'PROMPT.md')) && !err.includes(JSON.stringify(path.join(ARMED, 'PROMPT.md'))));
 }
 
 // --- a mixed panel splits per question ---
