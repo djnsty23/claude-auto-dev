@@ -120,7 +120,10 @@ enqueue` carries three things:
   fixes, then the repository's one merge-bar gate. A rebase onto a moved base is
   the only reason for a further gate. This review does not replace the
   `--escalation-receipt` at landing, which binds the PR and its final head, so a
-  risk-class diff is read by Opus twice. The
+  risk-class diff is read by Opus twice. A brief that wants an adversarial
+  pass names `cheap-review.js attack` (the Gemini plan), not opus attacker
+  subagents: its claims are unverified leads the worker checks against the
+  code, and `merge-lock.js` refuses its claims file as any receipt. The
   `HEADLESS_NOTE` tells every headless worker the same order: on 2026-11-09 three
   product PRs took 22 findings from a review that ran after their full gates.
 - **A gated commit from the worker, and the landing by you.** A headless builder

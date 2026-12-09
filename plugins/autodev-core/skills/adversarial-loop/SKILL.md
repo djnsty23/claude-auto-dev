@@ -136,6 +136,16 @@ already agreed with you.
 1. **Audit round.** The adversary reads the subject and returns numbered
    findings (F1, F2, …). The builder confirms or refutes each against the real
    code before any work starts — an audit finding is a claim, not a work item.
+   For a subject that is a pull request, open the audit with
+   `node "${CLAUDE_PLUGIN_ROOT}/scripts/cheap-review.js" attack --repo OWNER/NAME
+   --pr N --head <sha> --repo-dir . --out <claims.json>` instead of spawning opus
+   attacker subagents: it runs on the Gemini plan, not Claude quota. Its claims
+   become F1, F2, … only after the builder checks each against the code. On
+   2026-12-08 it caught 13 of 15 planted defects but also raised a false P0 or
+   P1 on every fixed twin, so every claim is an unverified lead. The claims file
+   is advisory and `merge-lock.js` refuses it. It cannot write or run tests, so
+   step 2 still needs an adversary with tools, and opus stays the escalation
+   reviewer.
 2. **Tests first.** For each confirmed finding the adversary commits a test
    that fails on current code. The builder runs each new test and checks it
    fails **for the stated reason** — a test failing on a typo validates
