@@ -148,12 +148,13 @@ function activeAway() {
 }
 
 // The classes a proxy may never answer, matched on the question, header and labels.
+// Each stem takes its inflections (\w*), accepting false positives: they only reach the operator.
 const ASK_CLASSES = [
-    ['money', /\b(price|pricing|invoices?|billing|paid|payments?|pay|purchase|buy|subscriptions?|refunds?|stripe|tax|budget|spend|credits?|upgrade)\b|[$€£]\s?\d/i],
-    ['credentials', /\b(passwords?|passkeys?|credentials?|api[ -]?keys?|tokens?|secrets?|log ?in|login|sign ?in|signed[ -]in|oauth|2fa|otp|accounts?)\b/i],
-    ['production data', /\b(prod|production|database|migrations?|delete|deletes|drop|truncate|wipe|purge|irreversible)\b/i],
-    ['deploy', /\b(deploy|deploys|deployment|promote|dns|domains?|go live)\b/i],
-    ['message to people', /\b(send|sends|email|e-mail|emails|message|messages|post|posts|publish|reply|dm|whatsapp|tweet|invite|outreach)\b/i],
+    ['money', /\b(pric\w*|invoic\w*|bill(s|ed|ing)?|paid|pay|pays|paying|payments?|payouts?|purchas\w*|buy\w*|bought|subscri\w*|refund\w*|stripe|tax(es)?|budget\w*|spend\w*|spent|credits?|upgrad\w*|charg(e|es|ed|ing)|fees?|checkout)\b|[$€£]\s?\d/i],
+    ['credentials', /\b(password\w*|passkeys?|passphrases?|credentials?|api[ -]?keys?|tokens?|secrets?|log ?ins?|logg(ed|ing) in|sign(ed|ing)?[ -]?(in|up)|oauth|sso|auth\w*|2fa|mfa|otp|accounts?|ssh|certificates?|permissions?)\b/i],
+    ['production data', /\b(prod|production|databases?|db|migrat\w*|delet\w*|drop|dropp\w*|truncat\w*|wip(e|es|ed|ing)|purg\w*|irreversible|rows?|backfill\w*)\b/i],
+    ['deploy', /\b(deploy\w*|promot\w*|dns|domains?|go(es|ing)? live|releas\w*|rollouts?|roll(ing)? out|rollbacks?)\b/i],
+    ['message to people', /\b(send\w*|sent|e-?mail\w*|messag\w*|post|posts|posted|posting|publish\w*|repl(y|ies|ied|ying)|dms?|whatsapp|slack|tweet\w*|invit\w*|outreach|notif\w*)\b/i],
 ];
 
 /** The ASK class a question falls in, or null. Errs toward a class: that sends it to the operator. */
@@ -173,7 +174,7 @@ function proxyDir(env = process.env) {
         const path = require('path');
         const dir = env.AUTODEV_PROXY_DIR
             || path.join(env.CLAUDE_CONFIG_DIR || path.join(require('os').homedir(), '.claude'), 'autodev', 'proxy');
-        return fs.existsSync(path.join(dir, 'profile.md')) && fs.existsSync(path.join(dir, 'PROMPT.md')) ? dir : null;
+        return ['profile.md', 'PROMPT.md', 'log.js'].every((f) => fs.existsSync(path.join(dir, f))) ? dir : null;
     } catch {
         return null;
     }
@@ -181,13 +182,15 @@ function proxyDir(env = process.env) {
 
 function proxyBlock(dir) {
     const path = require('path');
-    const log = path.join(dir, 'log.js');
+    const log = JSON.stringify(path.join(dir, 'log.js'));
     return 'PROXY, for every question marked "proxy" above (operator\'s pick, 2026-12-09):\n'
-        + `  a. One Agent call, model "opus", with ${path.join(dir, 'PROMPT.md')} and the panel\n`
-        + '     pasted after it. It returns labels or ASK_ANDY, with a confidence.\n'
+        + `  a. One Agent call, model "opus", with ${JSON.stringify(path.join(dir, 'PROMPT.md'))} and\n`
+        + '     ONLY the questions marked "proxy" pasted after it. Never paste an ASK-class one.\n'
+        + '     It returns labels or ASK_ANDY, with a confidence.\n'
         + '  b. Confidence 0.7 or more: take its labels.\n'
-        + `  c. Below 0.7: if \`node ${log} --fable-today\` exits 0, run the same prompt\n`
-        + '     on model "fable" and take its answer. Cap used up: ASK_ANDY.\n'
+        + `  c. Below 0.7: run \`node ${log} --fable-reserve\` BEFORE any Fable call. Exit 0\n`
+        + '     took a slot: run the same prompt on model "fable" and take its answer.\n'
+        + '     Exit 1, no slot left today: ASK_ANDY.\n'
         + '  d. ASK_ANDY goes to branch 3.\n'
         + `  e. Log every answer: node ${log} --question "<text>" --answer "<labels>"\n`
         + '     --confidence <n> --rule "<n>" [--fable]\n';
@@ -207,7 +210,7 @@ function awayBranch(questions, sessionId) {
         if (cls) return head + `    -> ASK class (${cls}): never the proxy. Branch 3, record it BLOCKED.`;
         if (proxy) {
             proxied += 1;
-            return head + `    -> proxy (fallback if it is not branch 2: ${opt ? String(opt.label || '').slice(0, 60) : 'decide and log it'})`;
+            return head + `    -> proxy (recommended: ${opt ? String(opt.label || '').slice(0, 60) : 'none'}, ASK_ANDY means branch 3)`;
         }
         return head + `    -> take: ${opt ? String(opt.label || '').slice(0, 80) : '(no options — decide and log it)'}`;
     });

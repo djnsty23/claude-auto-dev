@@ -34,9 +34,14 @@ const ACTIVE = write('away-active.md', '# AWAY\n\nuntil: 2099-01-01T00:00:00Z\n\
 const EXPIRED = write('away-expired.md', '# AWAY\n\nuntil: 2020-01-01T00:00:00Z\n\nold window\n');
 write('armed/profile.md', '# profile fixture\n');
 write('armed/PROMPT.md', 'prompt fixture\n');
+write('armed/log.js', '// ledger fixture\n');
 const ARMED = path.join(root, 'armed');
 write('no-prompt/profile.md', '# profile fixture\n');
+write('no-prompt/log.js', '// ledger fixture\n');
 const NO_PROMPT = path.join(root, 'no-prompt');
+write('no-log/profile.md', '# profile fixture\n');
+write('no-log/PROMPT.md', 'prompt fixture\n');
+const NO_LOG = path.join(root, 'no-log');
 const EMPTY = path.join(root, 'empty');
 fs.mkdirSync(EMPTY);
 
@@ -73,8 +78,18 @@ for (const item of REVERSIBLE) {
     const r = run(panel(item));
     check(`reversible "${item.question}" goes to the proxy`,
         r.status === 2 && proxyLine(1).test(r.stderr) && PROXY_BLOCK.test(r.stderr)
-        && r.stderr.includes(path.join(ARMED, 'PROMPT.md')) && /--fable-today/.test(r.stderr));
+        && r.stderr.includes(JSON.stringify(path.join(ARMED, 'PROMPT.md'))));
 }
+
+// The block takes a Fable slot BEFORE the paid call, pastes only the proxied questions, and
+// quotes the ledger path so a folder with spaces still runs.
+let r = run(panel(q('Which hero layout?', ['Split', 'Stacked'])));
+check('the block reserves a Fable slot before the call, never a read-only count',
+    /--fable-reserve` BEFORE any Fable call/.test(r.stderr) && !/--fable-today/.test(r.stderr));
+check('the block pastes only the proxied questions', /ONLY the questions marked "proxy"/.test(r.stderr));
+check('the block quotes the ledger path', r.stderr.includes('node ' + JSON.stringify(path.join(ARMED, 'log.js'))));
+check('a proxied line never falls back to the recommendation', /ASK_ANDY means branch 3\)/.test(r.stderr)
+    && !/fallback/.test(r.stderr));
 
 // --- an ASK-class question never does, in any phrasing ---
 const ASK = [
@@ -98,6 +113,18 @@ const ASK = [
     ['message to people', q('What next?', ['Email the summary to the team', 'Keep working'])],
     // The class sits only in the header.
     ['money', q('Which one?', ['A', 'B'], { header: 'Budget' })],
+    // Inflections and near terms a first cut of the screen missed.
+    ['money', q('Start charging for exports?', ['Charge now', 'Later'])],
+    ['money', q('Keep paying for the old host?', ['Keep', 'Cancel'])],
+    ['money', q('Buying the bigger plan first?', ['Yes', 'No'])],
+    ['credentials', q('Use auth from the shared vault?', ['Vault', 'Local'])],
+    ['credentials', q('Add my SSH key to the box?', ['Add', 'Skip'])],
+    ['production data', q('Start deleting old sessions?', ['Yes', 'No'])],
+    ['deploy', q('Deploying tonight or tomorrow?', ['Tonight', 'Tomorrow'])],
+    ['deploy', q('Cut the release now?', ['Now', 'Friday'])],
+    ['message to people', q('Sending the recap to the client now?', ['Now', 'Later'])],
+    ['message to people', q('Ping the team on Slack?', ['Ping', 'Skip'])],
+    ['message to people', q('Notify the beta users?', ['Notify', 'Wait'])],
 ];
 for (const [cls, item] of ASK) {
     const r = run(panel(item));
@@ -108,7 +135,7 @@ for (const [cls, item] of ASK) {
 }
 
 // --- a mixed panel splits per question ---
-let r = run(panel(q('Which hero layout?', ['Split', 'Stacked']), q('Buy the Pro plan?', ['Buy', 'Skip']),
+r = run(panel(q('Which hero layout?', ['Split', 'Stacked']), q('Buy the Pro plan?', ['Buy', 'Skip']),
     q('Card radius?', ['8px', '12px'])));
 check('a mixed panel sends the reversible questions to the proxy',
     r.status === 2 && proxyLine(1).test(r.stderr) && proxyLine(3).test(r.stderr) && PROXY_BLOCK.test(r.stderr));
@@ -124,6 +151,7 @@ check('a "$0" in an option description does not make it ASK', proxyLine(1).test(
 for (const [label, env] of [
     ['no proxy folder files', { AUTODEV_PROXY_DIR: EMPTY }],
     ['a profile without PROMPT.md', { AUTODEV_PROXY_DIR: NO_PROMPT }],
+    ['a proxy folder without its ledger script', { AUTODEV_PROXY_DIR: NO_LOG }],
     ['AUTODEV_PROXY=off', { AUTODEV_PROXY: 'off' }],
     ['an unreachable proxy folder', { AUTODEV_PROXY_DIR: path.join(root, 'a', 'b', 'c') }],
 ]) {
