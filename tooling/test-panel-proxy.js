@@ -64,7 +64,7 @@ const panel = (...questions) => ({ tool_name: 'AskUserQuestion', tool_input: { q
 
 const PROXY_BLOCK = /PROXY, for every question/;
 const proxyLine = (n) => new RegExp(`question ${n}: [^\\n]*\\n\\s+-> proxy`);
-const askLine = (n, cls) => new RegExp(`question ${n}: [^\\n]*\\n\\s+-> ASK class \\(${cls}\\): never the proxy`);
+const askLine = (n, cls) => new RegExp(`question ${n}: [^\\n]*\\n\\s+-> ASK class \\(${cls}\\): not for the proxy`);
 
 console.log('panel-proxy');
 
@@ -79,6 +79,7 @@ for (const item of REVERSIBLE) {
     check(`reversible "${item.question}" goes to the proxy`,
         r.status === 2 && proxyLine(1).test(r.stderr) && PROXY_BLOCK.test(r.stderr)
         && r.stderr.includes(JSON.stringify(path.join(ARMED, 'PROMPT.md'))));
+    check(`  and writes nothing to stdout`, r.stdout === '');
 }
 
 // The block takes a Fable slot BEFORE the paid call, pastes only the proxied questions, and
@@ -87,7 +88,13 @@ let r = run(panel(q('Which hero layout?', ['Split', 'Stacked'])));
 check('the block reserves a Fable slot before the call, never a read-only count',
     /--fable-reserve` BEFORE any Fable call/.test(r.stderr) && !/--fable-today/.test(r.stderr));
 check('the block pastes only the proxied questions', /ONLY the questions marked "proxy"/.test(r.stderr));
-check('any reservation failure, not just exit 1, means ASK_ANDY', /Any other exit \([^)]*error[^)]*\): ASK_ANDY/.test(r.stderr));
+check('only exit 0 with the printed token takes a Fable slot',
+    /exit 0 AND a printed FABLE_SLOT_TAKEN took a slot/.test(r.stderr)
+    && /Anything else \([^)]*error[^)]*no token\): ASK_ANDY/.test(r.stderr));
+check('a failed or unparseable proxy call means ASK_ANDY',
+    /The call failed, or returned no labels or no confidence: ASK_ANDY/.test(r.stderr));
+check('each proxy line restates the ASK classes for the session',
+    /If any option pays, deploys, messages people, touches credentials or\n\s+production data, it is branch 3/.test(r.stderr));
 check('the block quotes the ledger path', r.stderr.includes('node ' + JSON.stringify(path.join(ARMED, 'log.js'))));
 check('a proxied line never falls back to the recommendation', /ASK_ANDY means branch 3\)/.test(r.stderr)
     && !/fallback/.test(r.stderr));
@@ -126,13 +133,25 @@ const ASK = [
     ['message to people', q('Sending the recap to the client now?', ['Now', 'Later'])],
     ['message to people', q('Ping the team on Slack?', ['Ping', 'Skip'])],
     ['message to people', q('Notify the beta users?', ['Notify', 'Wait'])],
+    // Real panel shapes an opus review found the first cut let through.
+    ['deploy', q('Merge PR 12 now?', ['Merge', 'Hold'])],
+    ['deploy', q('Ready for the next step?', ['Keep polishing', 'Ship to the live site'])],
+    ['deploy', q('Push straight to their main branch?', ['Push', 'Open a PR'])],
+    ['deploy', q('Land PR 88 now, Vercel builds it?', ['Land', 'Wait'])],
+    ['money', q('Renew the annual plan?', ['Renew', 'Let it lapse'])],
+    ['credentials', q('Rotate the signing key?', ['Rotate', 'Keep'])],
+    ['production data', q('Overwrite the users table?', ['Overwrite', 'Keep'])],
+    ['production data', q('Remove the stale customers from Supabase?', ['Remove', 'Keep'])],
+    ['message to people', q('Text the new link to the designer?', ['Text it', 'Wait'])],
+    ['message to people', q('How should the signed contract be delivered?', ['By courier', 'Scan it'])],
 ];
 for (const [cls, item] of ASK) {
     const r = run(panel(item));
     const err = r.stderr || '';
     check(`ASK "${item.question}" (${cls}) never reaches the proxy`,
         r.status === 2 && askLine(1, cls).test(err) && !proxyLine(1).test(err) && !PROXY_BLOCK.test(err)
-        && !err.includes(path.join(ARMED, 'PROMPT.md')) && !err.includes(JSON.stringify(path.join(ARMED, 'PROMPT.md'))));
+        && !err.includes(path.join(ARMED, 'PROMPT.md')) && !err.includes(JSON.stringify(path.join(ARMED, 'PROMPT.md')))
+        && r.stdout === '');
 }
 
 // --- a mixed panel splits per question ---
@@ -160,9 +179,10 @@ for (const [label, env] of [
     check(`${label}: branch 2 takes the recommendation as before`,
         r.status === 2 && /-> take: Split \(Recommended\)/.test(r.stderr) && !PROXY_BLOCK.test(r.stderr)
         && /2\. Reversible and not covered -> take the option below/.test(r.stderr));
+    // The screen belongs to the proxy: unarmed, branch 2 is byte for byte what it was before.
     r = run(panel(q('Buy the Pro plan?', ['Buy', 'Skip'])), env);
-    check(`${label}: an ASK question is still marked for branch 3`,
-        r.status === 2 && askLine(1, 'money').test(r.stderr) && !/-> take:/.test(r.stderr));
+    check(`${label}: the screen is off with the proxy, so branch 2 is unchanged`,
+        r.status === 2 && /-> take: Buy \(Recommended\)/.test(r.stderr) && !/ASK class/.test(r.stderr));
 }
 
 // --- no AWAY, no proxy: the panel goes to the operator ---
