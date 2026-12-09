@@ -71,6 +71,26 @@
 // session that is not the Brain (brain-role.json), the message routes the held
 // question to the Brain by id: the operator's standing order is that every
 // question goes there while he is away.
+//
+// ---------------------------------------------------------------------------
+// FOURTH JOB, added 2026-12-09: the decision proxy.
+//
+// `[measured 2026-12-09]` on 29 held-out reversible panels, an Opus subagent
+// given the operator's decision profile cost 18.3 (wrong = 3, escalated = 1)
+// against 21 for always taking the recommendation. Branch 2 used to take the
+// recommendation, so under an active AWAY it now sends each reversible question
+// to that proxy instead.
+//
+// Opt-in by file: the proxy runs only when <proxy dir>/profile.md and PROMPT.md
+// exist. Without them branch 2 is unchanged, so an installer with no profile
+// sees today's behaviour. Kill switch: AUTODEV_PROXY=off.
+//
+// An ASK-class question never reaches the proxy. The screen below is a fixed
+// keyword list over the question, header and option labels, run HERE so the
+// model never receives a proxy instruction for it. Descriptions are not
+// screened: options-protocol makes every description state its cost, so they
+// would flag every panel. A false positive sends a question to branch 3, which
+// is the safe direction.
 
 const LABEL_MARK = /\s*\(recommended\)\s*$/i;   // "Do the thing (Recommended)"
 const DESC_MARK = /^\s*\(recommended\)/i;       // "(Recommended) Because ..."
@@ -127,15 +147,69 @@ function activeAway() {
     return state && state.state === 'active' ? state : null;
 }
 
+// The classes a proxy may never answer, matched on the question, header and labels.
+const ASK_CLASSES = [
+    ['money', /\b(price|pricing|invoices?|billing|paid|payments?|pay|purchase|buy|subscriptions?|refunds?|stripe|tax|budget|spend|credits?|upgrade)\b|[$€£]\s?\d/i],
+    ['credentials', /\b(passwords?|passkeys?|credentials?|api[ -]?keys?|tokens?|secrets?|log ?in|login|sign ?in|signed[ -]in|oauth|2fa|otp|accounts?)\b/i],
+    ['production data', /\b(prod|production|database|migrations?|delete|deletes|drop|truncate|wipe|purge|irreversible)\b/i],
+    ['deploy', /\b(deploy|deploys|deployment|promote|dns|domains?|go live)\b/i],
+    ['message to people', /\b(send|sends|email|e-mail|emails|message|messages|post|posts|publish|reply|dm|whatsapp|tweet|invite|outreach)\b/i],
+];
+
+/** The ASK class a question falls in, or null. Errs toward a class: that sends it to the operator. */
+function askClass(question) {
+    const q = question || {};
+    const labels = (Array.isArray(q.options) ? q.options : []).map((o) => (o && o.label) || '');
+    const text = [q.question, q.header].concat(labels).map((s) => String(s || '')).join(' \n ');
+    for (const [name, re] of ASK_CLASSES) if (re.test(text)) return name;
+    return null;
+}
+
+/** The proxy folder when it is armed, else null. Any failure is null: branch 2 stays as it was. */
+function proxyDir(env = process.env) {
+    if (String(env.AUTODEV_PROXY || '').toLowerCase() === 'off') return null;
+    try {
+        const fs = require('fs');
+        const path = require('path');
+        const dir = env.AUTODEV_PROXY_DIR
+            || path.join(env.CLAUDE_CONFIG_DIR || path.join(require('os').homedir(), '.claude'), 'autodev', 'proxy');
+        return fs.existsSync(path.join(dir, 'profile.md')) && fs.existsSync(path.join(dir, 'PROMPT.md')) ? dir : null;
+    } catch {
+        return null;
+    }
+}
+
+function proxyBlock(dir) {
+    const path = require('path');
+    const log = path.join(dir, 'log.js');
+    return 'PROXY, for every question marked "proxy" above (operator\'s pick, 2026-12-09):\n'
+        + `  a. One Agent call, model "opus", with ${path.join(dir, 'PROMPT.md')} and the panel\n`
+        + '     pasted after it. It returns labels or ASK_ANDY, with a confidence.\n'
+        + '  b. Confidence 0.7 or more: take its labels.\n'
+        + `  c. Below 0.7: if \`node ${log} --fable-today\` exits 0, run the same prompt\n`
+        + '     on model "fable" and take its answer. Cap used up: ASK_ANDY.\n'
+        + '  d. ASK_ANDY goes to branch 3.\n'
+        + `  e. Log every answer: node ${log} --question "<text>" --answer "<labels>"\n`
+        + '     --confidence <n> --rule "<n>" [--fable]\n';
+}
+
 function awayBranch(questions, sessionId) {
     const state = activeAway();
     if (!state) return 0;
 
     const mins = Math.max(0, Math.round((state.msRemaining || 0) / 60000));
+    const proxy = proxyDir();
+    let proxied = 0;
     const picks = questions.map((q, i) => {
         const opt = recommendedOption(q);
-        return `  question ${i + 1}: ${String((q && q.question) || '').slice(0, 80)}\n`
-            + `    -> take: ${opt ? String(opt.label || '').slice(0, 80) : '(no options — decide and log it)'}`;
+        const head = `  question ${i + 1}: ${String((q && q.question) || '').slice(0, 80)}\n`;
+        const cls = askClass(q);
+        if (cls) return head + `    -> ASK class (${cls}): never the proxy. Branch 3, record it BLOCKED.`;
+        if (proxy) {
+            proxied += 1;
+            return head + `    -> proxy (fallback if it is not branch 2: ${opt ? String(opt.label || '').slice(0, 60) : 'decide and log it'})`;
+        }
+        return head + `    -> take: ${opt ? String(opt.label || '').slice(0, 80) : '(no options — decide and log it)'}`;
     });
 
     process.stderr.write(
@@ -145,8 +219,11 @@ function awayBranch(questions, sessionId) {
         + brainRoute(sessionId)
         + 'Do not wait. Resolve it here, by branch:\n'
         + '  1. Covered by a standing rule or order -> act, log, continue.\n'
-        + '  2. Reversible and not covered -> take the option below, log it with the\n'
-        + '     branch label in DECISIONS-<date>.md, and continue.\n'
+        + (proxied
+            ? '  2. Reversible and not covered -> the proxy answers it (PROXY below). Log\n'
+                + '     its answer with the branch label in DECISIONS-<date>.md, and continue.\n'
+            : '  2. Reversible and not covered -> take the option below, log it with the\n'
+                + '     branch label in DECISIONS-<date>.md, and continue.\n')
         + '  3. IRREDUCIBLE -> money, production rows, deletes of unmeasured shared\n'
         + '     state, or taste on a daily surface. Write it to the queue as BLOCKED,\n'
         + '     send the four-part idle message, and take the NEXT queue item.\n'
@@ -154,6 +231,7 @@ function awayBranch(questions, sessionId) {
         + '\n'
         + picks.join('\n') + '\n'
         + '\n'
+        + (proxied ? proxyBlock(proxy) + '\n' : '')
         + `Branch 2 errs toward stopping, not toward damage: over 1,389 answered panels\n`
         + 'the only class rejected at a high rate is a recommended PAUSE (43% vs 9%).\n'
         + `This hook cannot judge reversibility — that call is yours, and branch 3 is\n`
