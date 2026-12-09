@@ -454,8 +454,18 @@ function selftest() {
         const strandedInRealTmp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith(STRANDED));
         const strandedBefore = strandedInRealTmp().length;
 
-        // Slower than the 1500 ms budget, inside the retry's: slow is not hung.
-        fs.writeFileSync(path.join(scripts, 'slow.js'), "setTimeout(() => console.log('usage'), 1600);\n");
+        // Times out on its first try and returns at once on the retry: slow is
+        // not hung. The first try leaves a marker in the probe's tmpdir (fresh
+        // per run) and keeps the loop alive, so it is killed at the budget
+        // whatever the load. The retry finds the marker and exits, so its whole
+        // 4500 ms budget is slack for node startup. A 1600 ms timer left only
+        // 2900 ms: [measured 2026-12-09] under full-gate load it took 4609 ms
+        // and was killed beside the real hang fixtures at 4622 ms.
+        fs.writeFileSync(path.join(scripts, 'slow.js'),
+            "const fs = require('fs');\n"
+            + "const tried = require('path').join(require('os').tmpdir(), 'check-entrypoints-selftest-slow-tried');\n"
+            + "if (fs.existsSync(tried)) console.log('usage');\n"
+            + "else { fs.writeFileSync(tried, ''); setInterval(() => {}, 1000); }\n");
 
         const pop = population(root);
         check('population excludes tooling/test-*.js', !pop.some((p) => /test-excluded/.test(p)) && pop.length === 9, pop.join(','));
