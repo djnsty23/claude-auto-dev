@@ -129,7 +129,10 @@
  * `request_changes` receipt, an `escalate` receipt alone, a receipt for another
  * head, and a hand-written one that omits a field all refuse before any lock
  * is taken. A receipt is text, so a forged one passes: it stops merging an
- * unreviewed head by mistake, not a forgery.
+ * unreviewed head by mistake, not a forgery. The claims file that
+ * `cheap-review.js attack` writes (kind "attack-claims", advisory: true) is
+ * refused as a review receipt and as an escalation receipt, whatever verdict
+ * it is given: the attacker over-flags fixed code, so its output is advisory.
  *
  * --review-override "<reason>" replaces the review receipt when review cannot
  * run (the reviewer is down, or a person read the diff). It does not clear a
@@ -303,6 +306,10 @@ function readJsonReceipt(file, flag) {
 
 /** null when schema, repo, pr and head name the target exactly, else why not. */
 function targetProblem(r, flag, file, { repo, pr, head }) {
+    // Checked first, whatever else the file holds: an attacker's claims are leads, never an approval.
+    if (r.kind === 'attack-claims' || r.advisory === true) {
+        return `${flag} ${file} is an advisory claims file from cheap-review.js attack, not a review. It can neither approve nor settle a merge. Run cheap-review.js review for the receipt`;
+    }
     if (r.schema !== 1) return `${flag} ${file}: schema is ${JSON.stringify(r.schema)}, not 1`;
     if (r.repo !== repo) return `${flag} ${file} is for repo ${JSON.stringify(r.repo)}, not ${repo}`;
     // cheap-review.js writes the PR number; a digit string is the same number.

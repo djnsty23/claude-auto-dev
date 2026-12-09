@@ -36,6 +36,33 @@ not decide.
 For a local diff with no pull request there is no receipt to write, so review
 directly as below.
 
+## An adversarial pass: `cheap-review.js attack`, not opus subagents
+
+When a change needs someone to attack it, run the attacker on the Gemini plan
+instead of spawning opus subagents for the job:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/cheap-review.js" attack --repo OWNER/NAME --pr N \
+  --head <sha> --repo-dir . --out .claude/reports/attack-<pr>.json
+```
+
+It uses the same reviewer, sandbox, secret scan and size caps as the review
+receipt, with a prompt that assumes the PR is broken. It writes a claims file:
+each claim names the input or state, the wrong result, a severity and the
+quoted diff line, plus `quote_in_diff`. Exit 0 means the attacker answered, 3
+that it did not.
+
+**Every claim is an unverified lead.** On 2026-12-08 this attacker caught 13 of
+15 planted defects, against 7 for opus, but it raised a false P0 or P1 on every
+fixed twin it was shown. So read each claim against the code, reproduce the ones
+that survive, and drop the rest. A claim whose quote is not in the diff
+(`quote_in_diff: false`) starts out suspect.
+
+The claims file is advisory. `merge-lock.js` refuses it as a review receipt and
+as an escalation receipt, so it never approves or blocks a merge. Opus stays
+the escalation reviewer: an `escalate` receipt, or a money, auth or migration
+diff, still goes to the opus `code-reviewer` agent as above.
+
 Review correctness, edge cases, error handling, data boundaries, reuse and
 simplification. The project-specific checks below supplement that review.
 

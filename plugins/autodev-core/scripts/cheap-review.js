@@ -11,6 +11,7 @@
  *
  *   node cheap-review.js review --repo OWNER/NAME --pr N --head SHA --repo-dir DIR --out FILE
  *                        [--prd prd.json] [--max-lines 1500] [--risk-lines 1000] [--comment] [--timeout-ms N]
+ *   node cheap-review.js attack --repo OWNER/NAME --pr N --head SHA --repo-dir DIR --out FILE [--max-lines 1500] [--timeout-ms N]
  *   node cheap-review.js --help
  *
  * WHAT `review` DOES, in order:
@@ -85,6 +86,27 @@
  * the like) is refused, exit 2 naming the variable, unless
  * AUTODEV_ALLOW_PAID_KEY=1.
  *
+ * ATTACK. `attack` runs the same pipeline (gh head check, git diff, the
+ * --max-lines and MAX_PROMPT_BYTES caps, the secret scan, the env allowlist,
+ * the agy sandbox and the end code) with the ATTACK prompt in front: assume the
+ * PR is broken and prove it. It reads no prd.json and posts no comment. Each
+ * finding must carry input (the input or state), wrong_result, severity, file,
+ * line and quote (the diff line it hinges on, copied). --out gets a CLAIMS FILE,
+ * never a receipt:
+ *        { schema: 1, kind: "attack-claims", advisory: true, notice, repo, pr,
+ *          head, reviewer, model, status, reason, claims, diff_lines,
+ *          secret_scan, started_at, ms, est_cost }
+ * with no verdict. Each claim adds quote_in_diff: whether the quote occurs in
+ * the diff text. merge-lock.js refuses kind "attack-claims" as a review or an
+ * escalation receipt. status is claims, none or failed. Exit 0 when the
+ * attacker answered (claims or none), 3 when it did not (failed, reason set),
+ * 2 as for review.
+ *   EVERY CLAIM IS AN UNVERIFIED LEAD. In the 2026-12-08 study this prompt on
+ * gemini-4-neon-high caught 13 of 15 planted defects (Opus, reviewing: 7), and
+ * it also raised a false P0 or P1 on every fixed twin it answered for. The
+ * caller reads each claim against the code before acting on it, and drops the
+ * ones the code refutes.
+ *
  * EXIT. 0 approve. 1 request_changes. 3 escalate. 2 indeterminate: bad
  * arguments, no reviewer found, gh or git could not be run, an unreadable
  * prd.json, a refused paid key, or the receipt could not be written. Exit 2
@@ -140,6 +162,14 @@ const REVIEW_CHECKLIST = [
     '7. A claim in the PR description must hold for rows that already exist, not only new ones.',
 ].join('\n');
 
+// The attack prompt measured in the 2026-12-08 study (arm B), unchanged.
+const ATTACK = 'You are an attacker, not a reviewer. Assume this pull request is broken and prove it. Find inputs, states, orderings, platforms, callers or failure paths where the new code does the wrong thing, and tests that would stay green with the new code removed. Every finding must name the concrete input or state, then the wrong result it produces. Leave out style, naming and anything you cannot turn into such a case. Rank the findings, worst first. Answer in the same JSON format: findings as usual, and verdict "request_changes" if you have any finding, else "approve".\n\n';
+// merge-lock.js refuses a receipt of this kind: the attacker over-flags fixed code, so it never approves or blocks.
+const ATTACK_KIND = 'attack-claims';
+const ATTACK_NOTICE = 'Advisory only. Every claim is an unverified lead: this attacker raised a false P0 or P1 on every fixed diff it was shown. Read each claim against the code before acting on it.';
+const REVIEW_FINDING_KEYS = ['severity', 'file', 'line', 'why'];
+const ATTACK_FINDING_KEYS = ['severity', 'file', 'line', 'input', 'wrong_result', 'quote'];
+
 function fault(code, message) { const e = new Error(message); e.publicCode = code; return e; }
 
 // ---------------------------------------------------------------------------
@@ -150,8 +180,9 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sameKeys = (o, keys) => { const k = Object.keys(o).sort(); return k.length === keys.length && [...keys].sort().every((x, i) => x === k[i]); };
 
 /** Strict check of a parsed reviewer reply: { ok: true, value } or { ok: false, errors }. */
-function validateReview(v) {
+function validateReview(v, { attack = false } = {}) {
     const errors = [];
+    const fkeys = attack ? ATTACK_FINDING_KEYS : REVIEW_FINDING_KEYS;
     if (!isObj(v)) return { ok: false, errors: ['the reply is not a JSON object'] };
     if (!sameKeys(v, ['verdict', 'findings', 'checked_clean', 'acceptance'])) {
         errors.push(`top-level keys must be exactly verdict, findings, checked_clean, acceptance; got ${Object.keys(v).sort().join(', ') || '(none)'}`);
@@ -159,11 +190,11 @@ function validateReview(v) {
     if (!VERDICTS.includes(v.verdict)) errors.push(`verdict must be one of ${VERDICTS.join(', ')}`);
     if (!Array.isArray(v.findings)) errors.push('findings must be an array');
     else v.findings.forEach((f, i) => {
-        if (!isObj(f) || !sameKeys(f, ['severity', 'file', 'line', 'why'])) { errors.push(`findings[${i}] must have exactly severity, file, line, why`); return; }
+        if (!isObj(f) || !sameKeys(f, fkeys)) { errors.push(`findings[${i}] must have exactly ${fkeys.join(', ')}`); return; }
         if (!SEVERITIES.includes(f.severity)) errors.push(`findings[${i}].severity must be one of ${SEVERITIES.join(', ')}`);
         if (typeof f.file !== 'string') errors.push(`findings[${i}].file must be a string`);
         if (!(f.line === null || (Number.isInteger(f.line) && f.line >= 0))) errors.push(`findings[${i}].line must be a non-negative integer or null`);
-        if (typeof f.why !== 'string' || !f.why.trim()) errors.push(`findings[${i}].why must be a non-empty string`);
+        for (const k of fkeys.slice(3)) if (typeof f[k] !== 'string' || !f[k].trim()) errors.push(`findings[${i}].${k} must be a non-empty string`);
     });
     if (!Array.isArray(v.checked_clean) || v.checked_clean.some((s) => typeof s !== 'string')) errors.push('checked_clean must be an array of strings');
     if (!Array.isArray(v.acceptance)) errors.push('acceptance must be an array');
@@ -524,7 +555,7 @@ function findStory(prd, branch, body) {
 }
 
 /** The full review prompt. Pure; `nonce` makes the fences deterministic for a test. */
-function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evidence = [], diff, diffLines, nonce = crypto.randomBytes(6).toString('hex'), endCode = null }) {
+function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evidence = [], diff, diffLines, nonce = crypto.randomBytes(6).toString('hex'), endCode = null, attack = false }) {
     const fence = (name, text) => `<<<${name}-${nonce}\n${text}\n${name}-${nonce}>>>`;
     const crit = criteriaOf(story && story.story);
     const parts = [
@@ -534,7 +565,9 @@ function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evide
         '',
         'Answer format, exactly these keys and no others:',
         '{"verdict":"approve"|"request_changes"|"escalate",',
-        ' "findings":[{"severity":"P0"|"P1"|"P2","file":"path","line":123 or null,"why":"what is wrong and why it matters"}],',
+        attack
+            ? ' "findings":[{"severity":"P0"|"P1"|"P2","file":"path","line":123 or null,"input":"the concrete input or state","wrong_result":"the wrong result it produces","quote":"the one diff line it hinges on, copied exactly"}],'
+            : ' "findings":[{"severity":"P0"|"P1"|"P2","file":"path","line":123 or null,"why":"what is wrong and why it matters"}],',
         ' "checked_clean":["each area you checked and found fine"],',
         ' "acceptance":[{"criterion":"the criterion text","met":true|false,"evidence":"file and line, or the reason"}]}',
         '',
@@ -563,7 +596,7 @@ function buildPrompt({ repo, pr, head, base, branch, prBody, story, rules, evide
     parts.push('');
     parts.push('Diff:\n' + fence('DIFF', diff));
     if (endCode) parts.push('', `End code: ${endCode}`);
-    return parts.join('\n');
+    return (attack ? ATTACK : '') + parts.join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -720,7 +753,10 @@ function commentText(receipt) {
  * Runs one review. Returns { exit, receipt, message }. Writes the receipt to
  * --out unless the exit is 2, which also removes an older file there.
  */
-async function review(o, env = process.env) {
+async function review(o, env = process.env, { mode = 'review' } = {}) {
+    const attack = mode === 'attack';
+    if (attack && o.comment) throw fault('usage', '--comment does not apply to attack: its claims are unverified leads, not for posting');
+    if (attack && o.prd) throw fault('usage', '--prd does not apply to attack');
     const startedAt = new Date();
     const t0 = Date.now();
     usageProblems(o);
@@ -743,12 +779,24 @@ async function review(o, env = process.env) {
     try { view = JSON.parse(gv.stdout); } catch { throw fault('gh-failed', 'gh pr view did not return JSON'); }
     if (!isObj(view) || typeof view.baseRefName !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(view.baseRefName)) throw fault('gh-failed', 'gh pr view returned no usable base branch');
 
-    const receipt = {
+    const receipt = attack ? {
+        schema: SCHEMA, kind: ATTACK_KIND, advisory: true, notice: ATTACK_NOTICE, repo: o.repo, pr, head: o.head, reviewer: reviewerName(reviewer), model, status: 'failed', reason: '',
+        claims: [], diff_lines: 0, secret_scan: { ran: false, hits: null }, started_at: startedAt.toISOString(), ms: 0, est_cost: null,
+    } : {
         schema: SCHEMA, repo: o.repo, pr, head: o.head, reviewer: reviewerName(reviewer), model, verdict: 'escalate', reason: '',
         findings: [], acceptance: [], checked_clean: [], story: null, diff_lines: 0, risk_classes: [], secret_scan: { ran: false, hits: null }, started_at: startedAt.toISOString(), ms: 0, est_cost: null,
     };
     let chars = 0;
     const seal = (verdict, reason) => {
+        if (attack) {
+            // Every early exit passes escalate: for an attack that is a run with no answer.
+            receipt.status = verdict === 'escalate' ? 'failed' : verdict;
+            receipt.reason = reason;
+            receipt.ms = Date.now() - t0;
+            receipt.est_cost = priced ? Math.round((chars / 4) / 1e6 * perMtok * 1e6) / 1e6 : null;
+            atomicWrite(o.out, JSON.stringify(receipt, null, 2) + '\n');
+            return { exit: receipt.status === 'failed' ? 3 : 0, receipt, message: `cheap-review attack: ${receipt.status} (${reason}) -> ${o.out}. Advisory: check every claim against the code.` };
+        }
         receipt.verdict = verdict;
         receipt.reason = reason;
         receipt.ms = Date.now() - t0;
@@ -769,11 +817,11 @@ async function review(o, env = process.env) {
     receipt.diff_lines = countLines(d.diff);
     const risks = riskClasses(d.diff, { maxLines: riskLines });
     // Until the scan is clean the receipt names no file: a file name could hold a credential.
-    receipt.risk_classes = [...new Set(risks.map((r) => r.class))].map((c) => ({ class: c, file: null }));
+    if (!attack) receipt.risk_classes = [...new Set(risks.map((r) => r.class))].map((c) => ({ class: c, file: null }));
     if (receipt.diff_lines > maxLines) return seal('escalate', `diff-too-large: ${receipt.diff_lines} lines, over --max-lines ${maxLines}`);
     if (receipt.diff_lines === 0) return seal('escalate', `empty-diff: origin/${view.baseRefName}...${o.head.slice(0, 12)} has no changes`);
 
-    const prd = readPrd(o);
+    const prd = attack ? null : readPrd(o);
     const story = prd ? findStory(prd, view.headRefName, view.body) : null;
     const storyLine = story && { id: story.id, title: story.story && typeof story.story.title === 'string' ? story.story.title.slice(0, 200) : null };
     const criteria = criteriaOf(story && story.story).length;
@@ -781,7 +829,7 @@ async function review(o, env = process.env) {
     // agy can drop the end of a prompt and answer anyway, so its last line holds a code the reply must repeat.
     const endCode = reviewer.kind === 'agy' ? crypto.randomBytes(6).toString('hex') : null;
     const prompt = buildPrompt({ endCode, repo: o.repo, pr, head: o.head, base: view.baseRefName, branch: view.headRefName, prBody: view.body, story, rules: readRules(o['repo-dir']),
-        evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines });
+        evidence: evidenceLinks(view.body), diff: d.diff, diffLines: receipt.diff_lines, attack });
 
     const bytes = Buffer.byteLength(prompt);
     if (bytes > MAX_PROMPT_BYTES) return seal('escalate', `prompt-too-large: ${bytes} bytes, over ${MAX_PROMPT_BYTES}, so the reviewer could lose the end of it. Nothing was sent.`);
@@ -791,8 +839,10 @@ async function review(o, env = process.env) {
     receipt.secret_scan = { ran: true, hits: scan.hits };
     if (scan.hits) return seal('escalate', `secret-found: ${scan.hits} credential-shaped value(s) in what would be sent (${Object.keys(scan.kinds).join(', ')}). Nothing was sent.`);
 
-    receipt.risk_classes = risks;
-    receipt.story = storyLine; // only now: an unscanned title could hold a credential
+    if (!attack) {
+        receipt.risk_classes = risks;
+        receipt.story = storyLine; // only now: an unscanned title could hold a credential
+    }
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cheap-review-'));
     let run;
@@ -822,8 +872,13 @@ async function review(o, env = process.env) {
         if (j.value.end_code !== endCode) return seal('escalate', 'prompt-cut: the reply does not repeat the code on the last line of the prompt, so the reviewer may not have seen all of it');
         delete j.value.end_code;
     }
-    const v = validateReview(j.value);
+    const v = validateReview(j.value, { attack });
     if (!v.ok) return seal('escalate', `invalid-output: ${v.errors.slice(0, 3).join('; ')}`.slice(0, 400));
+    if (attack) {
+        receipt.claims = v.value.findings.map((f) => ({ ...f, quote_in_diff: d.diff.includes(f.quote.trim()) }));
+        const n = receipt.claims.length;
+        return seal(n ? 'claims' : 'none', n ? `${n} unverified claim(s), ${receipt.claims.filter((c) => !c.quote_in_diff).length} quoting text not in the diff` : 'the attacker found nothing');
+    }
 
     Object.assign(receipt, { findings: v.value.findings, acceptance: v.value.acceptance, checked_clean: v.value.checked_clean });
     const dec = applyRisk(decide(v.value, { criteria }), receipt.risk_classes);
@@ -832,12 +887,21 @@ async function review(o, env = process.env) {
 
 const HELP = `usage: node cheap-review.js review --repo OWNER/NAME --pr N --head SHA --repo-dir DIR --out FILE
                                  [--prd prd.json] [--max-lines 1500] [--risk-lines 1000] [--comment] [--timeout-ms N]
+       node cheap-review.js attack --repo OWNER/NAME --pr N --head SHA --repo-dir DIR --out FILE
+                                 [--max-lines 1500] [--timeout-ms N]
 
 A cheap-model review of one PR head, written as a receipt merge-lock.js can require.
 Exit 0 approve, 1 request_changes, 3 escalate, 2 indeterminate (no receipt written).
 Fails closed to escalate: head mismatch, diff over --max-lines or empty, a prompt over ${MAX_PROMPT_BYTES} bytes, a credential in what would be sent, reviewer spawn failure,
 non-zero exit, timeout, invalid output, an unmet acceptance item, a P0 finding with approve,
 a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, a file git shows as binary, over --risk-lines).
+
+attack: an adversarial pass on the same reviewer, sandbox and caps, with a prompt that assumes the PR is broken.
+It writes a CLAIMS FILE (kind "attack-claims"), never a receipt: merge-lock.js refuses it, and it never approves or blocks.
+Each claim names the input or state, the wrong result, the severity and the quoted diff line.
+EVERY CLAIM IS AN UNVERIFIED LEAD. In the 2026-12-08 study this attacker caught 13 of 15 planted defects
+(Opus: 7) but raised a false P0 or P1 on every fixed twin. Read each claim against the code before acting on it.
+Exit 0 when the attacker answered (claims or none), 3 when it did not, 2 indeterminate.
 
 Reviewer, in order: AUTODEV_REVIEWER_CMD, agy on PATH, %LOCALAPPDATA%\\agy\\bin\\agy.exe (win32), gemini on PATH.
 Environment:
@@ -853,9 +917,9 @@ async function main(argv) {
     let o;
     try { o = parseArgs(argv); } catch (e) { process.stderr.write(`cheap-review: ${e.message}\n`); process.exitCode = 2; return; }
     if (o.help || !o._.length) { process.stdout.write(HELP); if (!o.help) process.exitCode = 2; return; }
-    if (o._[0] !== 'review') { process.stderr.write(`cheap-review: unknown command ${o._[0]}; see --help\n`); process.exitCode = 2; return; }
+    if (!['review', 'attack'].includes(o._[0])) { process.stderr.write(`cheap-review: unknown command ${o._[0]}; see --help\n`); process.exitCode = 2; return; }
     try {
-        const r = await review(o);
+        const r = await review(o, process.env, { mode: o._[0] });
         process.stdout.write(r.message + '\n');
         process.exitCode = r.exit;
     } catch (e) {
@@ -866,7 +930,7 @@ async function main(argv) {
 }
 
 module.exports = {
-    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA,
+    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA, ATTACK, ATTACK_KIND,
 };
 
 if (require.main === module) main(process.argv.slice(2));
