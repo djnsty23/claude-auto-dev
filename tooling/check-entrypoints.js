@@ -323,7 +323,10 @@ function run(root, opts = {}) {
         for (const rel of pop) results.push(probe(copyRoot, rel, env, budgetMs));
         const slow = results.filter((r) => r.status === 'HUNG');
         if (slow.length <= (opts.maxRetries || MAX_RETRIES)) {
-            for (const r of slow) Object.assign(r, probe(copyRoot, r.rel, env, budgetMs * RETRY_FACTOR), { firstMs: r.ms });
+            // The retry is marked by its attempt number, so a probe can tell it
+            // apart from the first try without a file the first try must write.
+            const retryEnv = { ...env, CHECK_ENTRYPOINTS_ATTEMPT: '2' };
+            for (const r of slow) Object.assign(r, probe(copyRoot, r.rel, retryEnv, budgetMs * RETRY_FACTOR), { firstMs: r.ms });
         }
         changed = changedInCopy(copyRoot);
     } finally {
@@ -455,17 +458,17 @@ function selftest() {
         const strandedBefore = strandedInRealTmp().length;
 
         // Times out on its first try and returns at once on the retry: slow is
-        // not hung. The first try leaves a marker in the probe's tmpdir (fresh
-        // per run) and keeps the loop alive, so it is killed at the budget
-        // whatever the load. The retry finds the marker and exits, so its whole
-        // 4500 ms budget is slack for node startup. A 1600 ms timer left only
-        // 2900 ms: [measured 2026-12-09] under full-gate load it took 4609 ms
-        // and was killed beside the real hang fixtures at 4622 ms.
+        // not hung. The first try never returns, so it is killed at the budget
+        // whatever the load. The retry is told it is the retry by the attempt
+        // number run() passes in the environment, not by a marker file: a marker
+        // written by the first try could be lost when node startup alone outlasts
+        // the 1500 ms budget. The retry then exits, so its whole 4500 ms budget
+        // is slack for node startup. A 1600 ms timer left only 2900 ms:
+        // [measured 2026-12-09] under full-gate load it took 4609 ms and was
+        // killed beside the real hang fixtures at 4622 ms.
         fs.writeFileSync(path.join(scripts, 'slow.js'),
-            "const fs = require('fs');\n"
-            + "const tried = require('path').join(require('os').tmpdir(), 'check-entrypoints-selftest-slow-tried');\n"
-            + "if (fs.existsSync(tried)) console.log('usage');\n"
-            + "else { fs.writeFileSync(tried, ''); setInterval(() => {}, 1000); }\n");
+            "if (process.env.CHECK_ENTRYPOINTS_ATTEMPT === '2') console.log('usage');\n"
+            + "else setInterval(() => {}, 1000);\n");
 
         const pop = population(root);
         check('population excludes tooling/test-*.js', !pop.some((p) => /test-excluded/.test(p)) && pop.length === 9, pop.join(','));
