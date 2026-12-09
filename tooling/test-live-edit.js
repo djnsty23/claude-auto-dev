@@ -767,9 +767,10 @@ async function calibrationSuite() {
   writeJson('review/r3.json', { repo: 'example-org/other', diff_lines: 12, ms: 60000, verdict: 'ship', started_at: iso(t0 + 2) });
   writeJson('review/r4.json', { repo: 'example-org/site', diff_lines: 12, ms: 0, verdict: 'ship', started_at: iso(t0 + 3) });
   writeJson('review/r5.json', { repo: 'example-org/site', ms: 5000, verdict: 'ship', started_at: iso(t0 + 4) });
+  writeJson('review/r7.json', { kind: 'attack-claims', advisory: true, repo: 'example-org/site', diff_lines: 40, ms: 300000, status: 'failed', started_at: iso(t0 + 6) });
   const extra = writeJson('extra/r6.json', { repo: 'example-org/site', diff_lines: 5, ms: 45000, verdict: 'fix', started_at: iso(t0 + 5) });
   same('files come from folders and from names, and a missing path is skipped', le.jsonFiles([fastDir, extra, path.join(tmp, 'missing')]).map((f) => path.basename(f)).sort(), ['green.json', 'other.json', 'r6.json', 'red.json', 'torn.json']);
-  same('review samples: this repository, and an escalation is a hand-off, not a review', le.reviewSamples([reviewDir, extra], 'example-org/site', false).map((s) => s.ms), [30000, 45000]);
+  same('review samples: this repository, an escalation is a hand-off and an attack claims file is not a review', le.reviewSamples([reviewDir, extra], 'example-org/site', false).map((s) => s.ms), [30000, 45000]);
   same('review samples across repositories when asked', le.reviewSamples([reviewDir], 'example-org/site', true).map((s) => s.ms), [30000, 60000]);
 
   const deployments = [

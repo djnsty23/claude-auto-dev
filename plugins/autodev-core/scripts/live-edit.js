@@ -2152,12 +2152,16 @@ function fastSamples(files) {
     return newest(all);
 }
 
-/** Review receipts: how long the reviewer took. One repository unless anyRepo. An escalation is a hand-off, not a review. */
+/**
+ * Review receipts: how long the reviewer took. One repository unless anyRepo. An escalation is a hand-off, not a review,
+ * and an attack claims file (cheap-review.js attack, kind attack-claims) is a different prompt with its own timing.
+ */
 function reviewSamples(files, repo, anyRepo) {
     const all = [];
     for (const f of jsonFiles(files)) {
         const j = readJson(f);
-        if (!j || !Number.isFinite(j.diff_lines) || !(j.ms > 0) || j.verdict === 'escalate' || (!anyRepo && j.repo !== repo)) continue;
+        if (!j || j.kind === 'attack-claims' || j.advisory === true) continue;
+        if (!Number.isFinite(j.diff_lines) || !(j.ms > 0) || j.verdict === 'escalate' || (!anyRepo && j.repo !== repo)) continue;
         all.push({ at: Date.parse(j.started_at), ms: j.ms });
     }
     return newest(all);
