@@ -82,17 +82,20 @@
 // to that proxy instead.
 //
 // Opt-in by file: the proxy runs only when <proxy dir>/profile.md, PROMPT.md and
-// log.js (the ledger, which also holds the Fable cap) all exist. Without them
-// branch 2 still takes the recommendation. Kill switch: AUTODEV_PROXY=off.
-// The ASK screen runs either way: an ASK-class question is always marked for
-// branch 3, proxy or not, so the recommendation is never taken for it.
+// log.js (the ledger, which also holds the Fable cap) all exist. Without them,
+// or with the kill switch AUTODEV_PROXY=off, branch 2 is exactly what it was:
+// take the recommendation. The ASK screen is part of the proxy and runs only
+// when it is armed, so an installer with no proxy sees no change.
 //
-// An ASK-class question never reaches the proxy. The screen below is a fixed
-// keyword list over the question, header and option labels, run HERE so the
-// model never receives a proxy instruction for it. Descriptions are not
-// screened: options-protocol makes every description state its cost, so they
-// would flag every panel. A false positive sends a question to branch 3, which
-// is the safe direction.
+// The proxy may pick ANY label, not only the recommended one, so a question
+// whose second option deploys or pays must not reach it. Two layers keep it
+// out: a keyword screen run HERE over the question, header and option labels,
+// so the model never receives a proxy instruction for a flagged question, and
+// the proxy prompt's own exclusion list for what the keywords miss. Each proxy
+// line also restates the classes, so the session makes that call too.
+// Descriptions are not screened: options-protocol makes every description
+// state its cost, so they would flag every panel. A false positive sends a
+// question to branch 3, which is the safe direction.
 
 const LABEL_MARK = /\s*\(recommended\)\s*$/i;   // "Do the thing (Recommended)"
 const DESC_MARK = /^\s*\(recommended\)/i;       // "(Recommended) Because ..."
@@ -151,12 +154,14 @@ function activeAway() {
 
 // The classes a proxy may never answer, matched on the question, header and labels.
 // Each stem takes its inflections (\w*), accepting false positives: they only reach the operator.
+// The second cut (merge, ship, push, land, renew, plan, key, overwrite, remove, text, client and
+// others) came from an opus review that sampled real panels the first cut let through.
 const ASK_CLASSES = [
-    ['money', /\b(pric\w*|invoic\w*|bill(s|ed|ing)?|paid|pay|pays|paying|payments?|payouts?|purchas\w*|buy\w*|bought|subscri\w*|refund\w*|stripe|tax(es)?|budget\w*|spend\w*|spent|credits?|upgrad\w*|charg(e|es|ed|ing)|fees?|checkout)\b|[$€£]\s?\d/i],
-    ['credentials', /\b(password\w*|passkeys?|passphrases?|credentials?|api[ -]?keys?|tokens?|secrets?|log ?ins?|logg(ed|ing) in|sign(ed|ing)?[ -]?(in|up)|oauth|sso|auth\w*|2fa|mfa|otp|accounts?|ssh|certificates?|permissions?)\b/i],
-    ['production data', /\b(prod|production|databases?|db|migrat\w*|delet\w*|drop|dropp\w*|truncat\w*|wip(e|es|ed|ing)|purg\w*|irreversible|rows?|backfill\w*)\b/i],
-    ['deploy', /\b(deploy\w*|promot\w*|dns|domains?|go(es|ing)? live|releas\w*|rollouts?|roll(ing)? out|rollbacks?)\b/i],
-    ['message to people', /\b(send\w*|sent|e-?mail\w*|messag\w*|post|posts|posted|posting|publish\w*|repl(y|ies|ied|ying)|dms?|whatsapp|slack|tweet\w*|invit\w*|outreach|notif\w*)\b/i],
+    ['money', /\b(pric\w*|invoic\w*|bill(s|ed|ing)?|paid|pay|pays|paying|payments?|payouts?|purchas\w*|buy\w*|bought|subscri\w*|refund\w*|stripe|tax(es)?|budget\w*|spend\w*|spent|credits?|upgrad\w*|charg(e|es|ed|ing)|fees?|checkout|renew\w*|plans?|trials?)\b|[$€£]\s?\d/i],
+    ['credentials', /\b(password\w*|passkeys?|passphrases?|credentials?|api[ -]?keys?|tokens?|secrets?|log ?ins?|logg(ed|ing) in|sign(ed|ing)?[ -]?(in|up)|oauth|sso|auth\w*|2fa|mfa|otp|accounts?|ssh|certificates?|permissions?|keys?|rotat\w*)\b/i],
+    ['production data', /\b(prod|production|databases?|db|migrat\w*|delet\w*|drop|dropp\w*|truncat\w*|wip(e|es|ed|ing)|purg\w*|irreversible|rows?|backfill\w*|overwrit\w*|remov\w*|tables?|supabase|customers?)\b/i],
+    ['deploy', /\b(deploy\w*|promot\w*|dns|domains?|go(es|ing)? live|live|releas\w*|rollouts?|roll(ing)? out|rollbacks?|merg\w*|ship\w*|push\w*|fast-forward\w*|land(s|ed|ing)?|vercel)\b/i],
+    ['message to people', /\b(send\w*|sent|e-?mail\w*|messag\w*|post|posts|posted|posting|publish\w*|repl(y|ies|ied|ying)|dms?|whatsapp|slack|tweet\w*|invit\w*|outreach|notif\w*|deliver\w*|texts?|texted|texting|sms|clients?)\b/i],
 ];
 
 /** The ASK class a question falls in, or null. Errs toward a class: that sends it to the operator. */
@@ -190,11 +195,13 @@ function proxyBlock(dir) {
         + '     ONLY the questions marked "proxy" pasted after it. Never paste an ASK-class one.\n'
         + '     It returns labels or ASK_ANDY, with a confidence.\n'
         + '  b. Confidence 0.7 or more: take its labels.\n'
-        + `  c. Below 0.7: run \`node ${log} --fable-reserve\` BEFORE any Fable call. Exit 0\n`
-        + '     took a slot: run the same prompt on model "fable" and take its answer.\n'
-        + '     Any other exit (no slot left, an error, a missing file): ASK_ANDY.\n'
-        + '  d. ASK_ANDY goes to branch 3.\n'
-        + `  e. Log every answer: node ${log} --question "<text>" --answer "<labels>"\n`
+        + `  c. Below 0.7: run \`node ${log} --fable-reserve\` BEFORE any Fable call. Only\n`
+        + '     exit 0 AND a printed FABLE_SLOT_TAKEN took a slot: then run the same prompt\n'
+        + '     on model "fable" and take its answer. Anything else (no slot left, an\n'
+        + '     error, a missing file, no token): ASK_ANDY.\n'
+        + '  d. The call failed, or returned no labels or no confidence: ASK_ANDY.\n'
+        + '  e. ASK_ANDY goes to branch 3.\n'
+        + `  f. Log every answer: node ${log} --question "<text>" --answer "<labels>"\n`
         + '     --confidence <n> --rule "<n>" [--fable]\n';
 }
 
@@ -208,11 +215,13 @@ function awayBranch(questions, sessionId) {
     const picks = questions.map((q, i) => {
         const opt = recommendedOption(q);
         const head = `  question ${i + 1}: ${String((q && q.question) || '').slice(0, 80)}\n`;
-        const cls = askClass(q);
-        if (cls) return head + `    -> ASK class (${cls}): never the proxy. Branch 3, record it BLOCKED.`;
         if (proxy) {
+            const cls = askClass(q);
+            if (cls) return head + `    -> ASK class (${cls}): not for the proxy. Branch 3, record it BLOCKED.`;
             proxied += 1;
-            return head + `    -> proxy (recommended: ${opt ? String(opt.label || '').slice(0, 60) : 'none'}, ASK_ANDY means branch 3)`;
+            return head + `    -> proxy (recommended: ${opt ? String(opt.label || '').slice(0, 60) : 'none'}, ASK_ANDY means branch 3)\n`
+                + '       If any option pays, deploys, messages people, touches credentials or\n'
+                + '       production data, it is branch 3 instead: do not send it to the proxy.';
         }
         return head + `    -> take: ${opt ? String(opt.label || '').slice(0, 80) : '(no options — decide and log it)'}`;
     });
