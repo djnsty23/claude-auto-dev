@@ -148,84 +148,105 @@ check('removing the backup clears the failure', after.status === 0);
 
 // find-untested-hooks.js — a hook wired into hooks.json that no suite drives.
 //
-// Asserted against the real repo rather than a fixture, because the script
-// resolves its root from __dirname and pointing it elsewhere would mean testing
-// a different code path than the one that runs.
+// Driven against a FIXTURE root, not the real repo. The checker resolves its
+// root from __dirname, so the fixture gets byte copies of the real checker and
+// its helpers: the same code path, pointed at a hook set small enough to read.
+// `[measured 2026-12-10]` against the real repo the full --json run executed
+// 50 hook suites and took 282 s of a 491 s suite, so test-validate sat at 620 s
+// against test-all's 600 s deadline and went INDETERMINATE under gate load.
+// Execution evidence for the REAL hooks is tooling/test-hook-execution-evidence.js,
+// which npm test runs as its own suite, and validate checks the real wiring
+// statically (--referenced-only) on every run above.
 //
-// The property that matters is not the count — that changes as hooks get tests.
-// It is that a hook mentioned ONLY in a comment does not read as covered.
-// post-tool-typecheck.js looked tested for exactly that reason, and the stale
-// comment naming it is still in tooling/test-knowledge-injection.js today.
+// The fixture wires two hooks. covered-hook.js is run by a suite through
+// path.join. comment-only-hook.js is named ONLY in a suite's comment. The
+// property that matters is the second: a hook mentioned only in a comment does
+// not read as covered. post-tool-typecheck.js once looked tested for exactly
+// that reason. Each hook is pinned by name, written here by hand, so a checker
+// that shrinks its population cannot shrink this test with it.
 {
-    const HOOKS = path.join(ROOT, 'tooling', 'find-untested-hooks.js');
-    const r = spawnSync(process.execPath, [HOOKS, '--json'], { encoding: 'utf8', cwd: ROOT });
-    let out = null;
-    try { out = JSON.parse(r.stdout); } catch { /* stays null */ }
+    const os = require('os');
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'test-validate-hooks-'));
+    const copied = ['find-untested-hooks.js', 'spawn-budget.js', 'test-all-pool.js', 'coverage-receipt.js'];
+    const writeFile = (rel, text) => {
+        const f = path.join(fixture, rel);
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, text);
+    };
+    const wire = (names) => writeFile('plugins/demo/hooks/hooks.json', JSON.stringify({
+        hooks: { Stop: [{ hooks: names.map((n) => ({ type: 'command', command: `node \${CLAUDE_PLUGIN_ROOT}/hooks/${n}` })) }] },
+    }, null, 2));
+    const runHooks = () => {
+        const r = spawnSync(process.execPath, [path.join(fixture, 'tooling', 'find-untested-hooks.js'), '--json'],
+            { encoding: 'utf8', cwd: fixture, timeout: 120000 });
+        let out = null;
+        try { out = JSON.parse(r.stdout); } catch { /* stays null */ }
+        return { r, out, names: (out?.untested || []).map((u) => u.name) };
+    };
+    let both, coveredOnly;
+    try {
+        fs.mkdirSync(path.join(fixture, 'tooling'), { recursive: true });
+        for (const f of copied) fs.copyFileSync(path.join(ROOT, 'tooling', f), path.join(fixture, 'tooling', f));
+        writeFile('plugins/demo/hooks/covered-hook.js', "process.stdout.write('');\n");
+        writeFile('plugins/demo/hooks/comment-only-hook.js', "process.stdout.write('');\n");
+        writeFile('tooling/test-covered-hook.js', [
+            "const { spawnSync } = require('child_process');",
+            "const path = require('path');",
+            "const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'plugins', 'demo', 'hooks', 'covered-hook.js')], { stdio: 'ignore' });",
+            "console.log(r.status === 0 ? 'PASS  covered-hook runs' : 'FAIL  covered-hook runs');",
+            'process.exitCode = r.status === 0 ? 0 : 1;',
+            '',
+        ].join('\n'));
+        writeFile('tooling/test-comment-only.js', [
+            "// Drives path.join(__dirname, '..', 'plugins', 'demo', 'hooks', 'comment-only-hook.js')",
+            "/* spawnSync(process.execPath, ['comment-only-hook.js']) */",
+            "console.log('PASS  nothing here runs a hook');",
+            '',
+        ].join('\n'));
+        wire(['covered-hook.js', 'comment-only-hook.js']);
+        both = runHooks();
+        wire(['covered-hook.js']);
+        coveredOnly = runHooks();
+    } finally {
+        fs.rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+    const { r, out, names } = both;
 
     check('find-untested-hooks emits parseable JSON', out !== null);
-    check('  it finds the wired hooks at all', (out?.wired || 0) > 0);
+    check('  it finds both wired fixture hooks, and in execution mode',
+        out?.wired === 2 && out?.mode === 'execution');
 
-    const names = (out?.untested || []).map((u) => u.name);
+    // The planted gap: wired, named only in a comment, so it must be reported.
+    check('a hook named only in a comment is reported as untested', names.includes('comment-only-hook.js'));
+    check('  and no suite was credited with running it',
+        (out?.wiredRows || []).some((w) => w.name === 'comment-only-hook.js' && (w.covering || []).length === 0 && (w.referencedBy || []).length === 0));
 
-    // A comment mention must not count as coverage.
-    //
-    // Pinned to a hook that HAS no suite, not to a named one. The first version
-    // asserted post-tool-typecheck.js was untested; writing its suite made that
-    // assertion fail, which is the correct outcome arriving as a broken test.
-    // An assertion tied to a fact the work is meant to change is a chore, so
-    // this asserts the PROPERTY instead: whatever is currently untested must
-    // still be reported, and comments must not rescue it.
-    // Correct when the list is empty, and the empty case is now the real one:
-    // every wired hook has a suite. An earlier version required length > 0 to
-    // avoid a vacuous pass, which pinned it to hooks BEING untested — so
-    // finishing the work broke the test. That is the second time in two turns;
-    // the fix is to assert the invariant and cover emptiness separately below.
     check('every reported hook really has no resolving suite',
         (out?.untested || []).every((u) => (u.covering || []).length === 0));
-
-    // Non-vacuous companion: every wired hook is accounted for either way, so
-    // this fails if the tool starts returning nothing at all.
     check('every wired hook is reported with its covering suites',
         (out?.wiredRows || []).length === (out?.wired || -1) && (out?.wired || 0) > 0);
 
-    // post-tool-typecheck.js is the case that motivated this tool: it was named
-    // in another suite's stale header comment and driven by nothing. It now has
-    // a real suite, so it must be reported as COVERED — and covered by that
-    // suite specifically, which is what proves resolution works rather than a
-    // filename happening to appear somewhere.
-    const ptt = (out?.wiredRows || []).find?.((r) => r.name === 'post-tool-typecheck.js');
-    check('a hook that gained a suite is no longer reported',
-        !names.includes('post-tool-typecheck.js'));
-    check('  and comments alone never made it look covered',
-        ptt === undefined || (ptt.covering || []).includes('test-post-tool-typecheck.js'));
+    // A hook a suite really runs is covered by THAT suite, which proves
+    // resolution works rather than a filename happening to appear somewhere.
+    const cov = (out?.wiredRows || []).find((w) => w.name === 'covered-hook.js');
+    check('a hook a suite actually drives is not listed', !names.includes('covered-hook.js'));
+    check('  and it is covered by the suite that runs it',
+        !!cov && (cov.covering || []).includes('test-covered-hook.js'));
 
-    // A hook a suite genuinely drives must NOT be listed. stop-auto-check.js is
-    // resolved by path.join in test-stop-auto-check.js.
-    check('a hook a suite actually drives is not listed',
-        !names.includes('stop-auto-check.js'));
-
-    /* Exit code carries the answer, for anyone wiring this into a gate later —
-       but it carries THREE answers, not two, and this assertion used to know only
-       two. 0 is "no untested hook", 1 is "a wired hook has no execution evidence",
-       and 2 is the tool declaring itself INDETERMINATE: an evidence-producing
-       suite failed, so its coverage was discarded and the question was never
-       answered. Folded into the 0-or-1 test, a 2 fails here under the wording
-       "while any hook is untested", which asserts a cause the run did not
-       establish.
-
-       `[measured 2026-09-11]` that cost a real diagnosis. Two PRs each failed
-       three suites from ONE cause, an unclassified hook breaking
-       test-hooks-profile, and the brief written from those logs concluded that
-       each PR wired a hook no suite drives — while the tool's own --json on the
-       same heads reported 26 wired, 26 executed, 0 without evidence. Then the
-       same cascade recurred on a different PR from an unrelated Windows failure.
-       Both times this line was one of the three reds pointing the wrong way. */
+    /* Exit code carries the answer, and it carries THREE answers: 0 is "no
+       untested hook", 1 is "a wired hook has no execution evidence", and 2 is
+       the tool declaring itself INDETERMINATE because an evidence-producing
+       suite failed. `[measured 2026-09-11]` folding 2 into "untested" sent a
+       diagnosis the wrong way twice, so a 2 gets its own label. */
     if (r.status === 2) {
         check(indeterminateLabel(out?.failedSuites), false);
     } else {
-        check('exits non-zero while any hook is untested',
-            names.length > 0 ? r.status === 1 : r.status === 0);
+        check('exits 1 while a wired hook is untested', r.status === 1);
     }
+    // Control: the same fixture with the gap unwired is clean, so the red above
+    // came from the comment-only hook and not from the fixture.
+    check('control: with only the covered hook wired it exits 0 and reports nothing',
+        coveredOnly.r.status === 0 && coveredOnly.out?.wired === 1 && coveredOnly.names.length === 0);
 }
 
 // checkHookSpawnsHidden — a hook spawn that can pop a console window on Windows.
