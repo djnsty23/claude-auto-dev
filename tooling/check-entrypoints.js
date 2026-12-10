@@ -316,6 +316,9 @@ function run(root, opts = {}) {
         AUTODEV_FLEET_PUBLISH_DIR: path.join(home, 'published'),
         CLAUDE_PLUGIN_ROOT: path.join(copyRoot, 'plugins', 'autodev-core'),
         AUTODEV_PANEL_CHECK: 'off',
+        // Attempt 1 is set, never inherited: a caller's CHECK_ENTRYPOINTS_ATTEMPT=2
+        // would otherwise make a probe take its retry path on the first try.
+        CHECK_ENTRYPOINTS_ATTEMPT: '1',
     };
     const results = [];
     let changed = null;
@@ -479,11 +482,16 @@ function selftest() {
         // write the decoy index. Set for this run only.
         const decoyDir = path.join(tmp, 'decoy.git');
         const decoyIndex = path.join(tmp, 'decoy-index');
-        const savedGit = { GIT_DIR: process.env.GIT_DIR, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE };
+        // CHECK_ENTRYPOINTS_ATTEMPT=2 is planted too: inherited, it would let slow.js
+        // return on its first try, and the slow.js assertion below (firstMs >= 1500)
+        // would go red.
+        const savedGit = { GIT_DIR: process.env.GIT_DIR, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+            CHECK_ENTRYPOINTS_ATTEMPT: process.env.CHECK_ENTRYPOINTS_ATTEMPT };
         let out;
         try {
             process.env.GIT_DIR = decoyDir;
             process.env.GIT_INDEX_FILE = decoyIndex;
+            process.env.CHECK_ENTRYPOINTS_ATTEMPT = '2';
             out = run(root, { budgetMs: 1500, keepScratch: true });
         } finally {
             for (const [k, v] of Object.entries(savedGit)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
