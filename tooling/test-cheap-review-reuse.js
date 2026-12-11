@@ -64,12 +64,15 @@ const H2 = git(W, 'rev-parse', 'HEAD').stdout.trim();
 write('a.txt', 'one\ntwo\nTHREE\n');
 const H_EDIT = commit('edit');
 git(W, 'checkout', '-q', H2);
+// The file's mode on disk follows the index, or on Linux (core.fileMode true) a.txt
+// stays modified and the next checkout aborts, building R1 on this head.
+try { fs.chmodSync(path.join(W, 'a.txt'), 0o755); } catch { /* Windows ignores it */ }
 git(W, 'update-index', '--chmod=+x', 'a.txt');
 git(W, 'commit', '-q', '-m', 'mode');
 const H_MODE = git(W, 'rev-parse', 'HEAD').stdout.trim();
 // Rename pair: r.txt -> s.txt approved, rebased to s.txt, and a variant to t.txt.
-// Each rename also adds a line. A pure 100% rename has no hunk, and git on CI
-// (2.56, Linux) gave R1 and R3 the same id, so the pair could not tell targets apart.
+// Each rename also adds a line, so the diff has a hunk naming the target.
+const dirtyBeforeRenames = git(W, 'status', '--porcelain').stdout.trim();
 git(W, 'checkout', '-q', '-b', 'ren1', 'main');
 git(W, 'mv', 'r.txt', 's.txt');
 write('s.txt', 'rename me\nkeep this text\nand one more line\n');
@@ -85,6 +88,7 @@ const R3 = commit('rename to t');
 git(W, 'checkout', '-q', 'main');
 
 const heads = { H1, H2, H_EDIT, H_MODE, R1, R2, R3 };
+check('fixture: the tree is clean before the rename branches, so each starts from main', dirtyBeforeRenames === '', dirtyBeforeRenames);
 check('fixture: seven distinct heads', new Set(Object.values(heads)).size === 7 && Object.values(heads).every((h) => /^[0-9a-f]{40}$/.test(h)), JSON.stringify(heads));
 
 // Independent ids: plain git diff, without the subject's flags, through git patch-id.
