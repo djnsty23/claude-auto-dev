@@ -36,6 +36,9 @@
 // Capacity admission (capacity.js) would probe this machine and write its
 // machine-wide ledger. Its behaviour is test-capacity-admission.js's subject.
 process.env.AUTODEV_CAPACITY = 'off';
+// The merge-receipt preflight judges the checkout the suite runs in, which on a shallow
+// CI clone has no origin/main object. Its subject is test-gate-preflight.js.
+process.env.AUTODEV_GATE_PREFLIGHT = '0';
 
 const fs = require('fs');
 const os = require('os');

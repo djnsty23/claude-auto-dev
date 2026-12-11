@@ -1286,9 +1286,14 @@ async function main() {
     const repoMeta = { worktree: repo.worktree, commonDir: repo.commonDir, origin: repo.origin, derivedClass: repo.harness ? HARNESS : PRODUCT };
     // Capacity is reserved in the pid's name for the volume the gate runs on.
     const capacity = { cls: 'gate', path: repo.worktree || path.resolve(args.repo || process.cwd()) };
-    const pre = require(path.join(__dirname, 'gate-preflight.js')).preflight({ // lazy: it loads merge-lock.js, which loads this file
-        dir: path.resolve(args.repo || process.cwd()), base: args.base || 'main', receipts: args.receipts, env,
-        allowBehind: args.allowBehind, rerun: args.rerun, full: Boolean(repo.harness) });
+    // AUTODEV_GATE_PREFLIGHT=0 skips it, and says so: for suites that drive the queue from
+    // inside a checkout whose ancestry is not theirs to judge (a shallow CI clone has no
+    // origin/main object, so every wait would read "not queued").
+    const pre = env.AUTODEV_GATE_PREFLIGHT === '0'
+        ? { ok: true, notes: ['preflight skipped: AUTODEV_GATE_PREFLIGHT=0'] }
+        : require(path.join(__dirname, 'gate-preflight.js')).preflight({ // lazy: it loads merge-lock.js, which loads this file
+            dir: path.resolve(args.repo || process.cwd()), base: args.base || 'main', receipts: args.receipts, env,
+            allowBehind: args.allowBehind, rerun: args.rerun, full: Boolean(repo.harness) });
     for (const n of pre.notes || []) log(`${TAG} note: ${n}`);
     if (!pre.ok) {
         console.error(`${TAG} not queued: ${pre.why}`);
