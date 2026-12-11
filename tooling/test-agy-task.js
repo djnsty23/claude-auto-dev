@@ -256,6 +256,10 @@ check('the caller commit uses agy\'s message', git(good, ['log', '-1', '--format
 check('the caller commit leaves the tree clean and keeps ignored files out', git(good, ['status', '--porcelain']) === '' && !git(good, ['show', '--name-only', '--format=', 'HEAD']).includes('ignored.log'), git(good, ['show', '--name-only', '--format=', 'HEAD']));
 check('the prompt tells agy not to commit and where the message goes', r.rec && /Do not run git add or git commit/.test(r.rec.prompt) && r.rec.prompt.includes(path.join(outDir('commit'), 'commit-msg.txt').replace(/\\/g, '/')));
 h0 = headOf(good);
+setScenario({ edit: path.join(good, 'a.txt'), commitMsg: 'fix: change a\n' });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit-mod')]);
+check('a modified tracked file (porcelain " M") is committed under its real path', r.code === 0 && git(good, ['show', '--name-only', '--format=', 'HEAD']) === 'a.txt' && git(good, ['status', '--porcelain']) === '', r.out);
+h0 = headOf(good);
 setScenario({ edit: path.join(good, 'c.txt') });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit')]);
 const nmRec = JSON.parse(fs.readFileSync(path.join(outDir('commit'), 'receipt.json'), 'utf8'));
