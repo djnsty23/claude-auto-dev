@@ -37,6 +37,10 @@ const WIDTHS = [390, 414, 1280];
 const SLIDER_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout', 'sliders');
 const SLIDER_PAGES = ['drift-aria', 'drift-generic', 'fixed', 'none', 'single', 'unsafe'];
 const SLIDER_WIDTHS = [390, 1280];
+// --panels: the panel pages, at a phone width and a desktop width.
+const PANEL_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout', 'panels');
+const PANEL_PAGES = ['clean', 'defect-chat', 'defect-crushed', 'scrollbars', 'none'];
+const PANEL_WIDTHS = [390, 1280];
 const LAYOUT_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout');
 const LAYOUT_PAGES = ['clean', 'defect-clip', 'defect-occlusion', 'defect-overflow'];
 // Width -> viewport height, as the layout fixtures were first captured.
@@ -111,6 +115,40 @@ async function captureSliders(pw, port) {
     return 0;
 }
 
+/**
+ * --panels: capture each panel page through capture() (which runs the panel
+ * leg) and keep only the panel record, as --sliders does.
+ */
+async function capturePanels(pw, port) {
+    const out = path.join(PANEL_DIR, 'records');
+    const server = await serve(port, PANEL_DIR);
+    const browser = await pw.chromium.launch({ headless: true });
+    fs.mkdirSync(out, { recursive: true });
+    let n = 0;
+    try {
+        for (const page of PANEL_PAGES) {
+            for (const w of PANEL_WIDTHS) {
+                const ctx = await browser.newContext(SWEEP.contextOptions(w));
+                const pg = await ctx.newPage();
+                const cap = await SWEEP.capture(pg, `http://127.0.0.1:${port}/${page}.html`, w, { label: `${page}-${w}`, sliders: false });
+                const rec = { page, width: w, panels: cap.snapshot.panels };
+                fs.writeFileSync(path.join(out, `${page}-${w}.json`), JSON.stringify(rec, null, 1) + '\n');
+                const r = CHECKS.analyse(cap.snapshot);
+                const hits = r.findings.filter((f) => CHECKS.PANEL_CODES.has(f.code)).map((f) => `    ${f.code} ${f.sel}: ${f.note}`);
+                console.log(`${(page + '-' + w).padEnd(20)} ${SWEEP.panelLine(r.counts && r.counts.panels)}`);
+                for (const h of hits) console.log(h);
+                await ctx.close();
+                n++;
+            }
+        }
+    } finally {
+        await browser.close();
+        server.close();
+    }
+    console.log(`${n} panel records written`);
+    return 0;
+}
+
 async function main(argv) {
     const layout = argv.includes('--layout');
     if (argv.includes('--help') || argv.includes('-h')) {
@@ -118,6 +156,7 @@ async function main(argv) {
         console.log(`captures ${plan(false).length} snapshots into tooling/fixtures/layout/components/snapshots`);
         console.log(`--layout captures ${plan(true).length} into tooling/fixtures/layout/snapshots instead (port 7391)`);
         console.log(`--sliders captures ${SLIDER_PAGES.length * SLIDER_WIDTHS.length} slider records into tooling/fixtures/layout/sliders/records instead (port 7393)`);
+        console.log(`--panels captures ${PANEL_PAGES.length * PANEL_WIDTHS.length} panel records into tooling/fixtures/layout/panels/records instead (port 7394)`);
         return 0;
     }
     if (argv.includes('--list')) { for (const [n, p, w] of plan(layout)) console.log(`${n}  ${p}  @${w}`); return 0; }
@@ -126,6 +165,7 @@ async function main(argv) {
     const pw = require(path.resolve(argv[i + 1]));
     const pi = argv.indexOf('--port');
     if (argv.includes('--sliders')) return captureSliders(pw, pi >= 0 ? Number(argv[pi + 1]) : 7393);
+    if (argv.includes('--panels')) return capturePanels(pw, pi >= 0 ? Number(argv[pi + 1]) : 7394);
     const port = pi >= 0 ? Number(argv[pi + 1]) : (layout ? 7391 : 7392);
     const out = layout ? path.join(LAYOUT_DIR, 'snapshots') : OUT;
     const server = await serve(port, layout ? LAYOUT_DIR : DIR);

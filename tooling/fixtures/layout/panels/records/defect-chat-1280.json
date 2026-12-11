@@ -1,0 +1,168 @@
+{
+ "page": "defect-chat",
+ "width": 1280,
+ "panels": {
+  "status": "MEASURED",
+  "reason": null,
+  "found": 1,
+  "controlGutter": 0,
+  "webkitRules": 1,
+  "unreadSheets": 0,
+  "panels": [
+   {
+    "sel": "div[aria-label=\"Vibe chat\"]",
+    "box": {
+     "x": 816,
+     "y": 220,
+     "w": 440,
+     "h": 600
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 72,
+      "lines": 4,
+      "w": 188,
+      "sample": "Evening! Golden hour playlist, dinner vi",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg.user",
+      "chars": 27,
+      "lines": 2,
+      "w": 188,
+      "sample": "synthwave for a night drive",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 115,
+      "lines": 6,
+      "w": 188,
+      "sample": "Late-night synthwave for a long drive: n",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg.user",
+      "chars": 30,
+      "lines": 2,
+      "w": 188,
+      "sample": "more dreamy please, and longer",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 27,
+      "lines": 2,
+      "w": 188,
+      "sample": "Got it, that's on the card.",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 39,
+      "lines": 2,
+      "w": 188,
+      "sample": "Added. Anything else before I build it?",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg.user",
+      "chars": 24,
+      "lines": 2,
+      "w": 188,
+      "sample": "no vocals after midnight",
+      "ok": []
+     }
+    ],
+    "inputs": [
+     {
+      "kind": "textarea",
+      "sel": "textarea[aria-label=\"Chat message\"]",
+      "contentW": 84,
+      "w": 100,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": [],
+      "placeholder": {
+       "chars": 32,
+       "lines": 3,
+       "textW": 223,
+       "sample": "Describe a vibe, or ask anything"
+      }
+     }
+    ],
+    "containers": [
+     {
+      "sel": "div[aria-label=\"Vibe chat\"] > div.body > div.root > div.conv",
+      "w": 218,
+      "h": 506,
+      "parentContentW": 390,
+      "ratio": 0.559,
+      "leftGap": 0,
+      "rightGap": 172,
+      "bandHits": 0,
+      "ok": []
+     },
+     {
+      "sel": "div[aria-label=\"Vibe chat\"] > div.body > div.root > div.card",
+      "w": 156,
+      "h": 506,
+      "parentContentW": 390,
+      "ratio": 0.4,
+      "leftGap": 234,
+      "rightGap": 0,
+      "bandHits": 9,
+      "ok": []
+     }
+    ],
+    "scrollers": [
+     {
+      "sel": "div.body > div.root > div.conv > div.log",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": {
+       "width": "10px",
+       "height": "10px",
+       "display": null
+      },
+      "ok": []
+     },
+     {
+      "sel": "textarea[aria-label=\"Chat message\"]",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": {
+       "width": "10px",
+       "height": "10px",
+       "display": null
+      },
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 16,
+     "inputs": 1,
+     "containers": 6,
+     "scrollers": 2
+    }
+   }
+  ],
+  "sha": "3b4741add09e"
+ }
+}

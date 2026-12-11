@@ -1,0 +1,188 @@
+{
+ "page": "scrollbars",
+ "width": 390,
+ "panels": {
+  "status": "MEASURED",
+  "reason": null,
+  "found": 5,
+  "controlGutter": 0,
+  "webkitRules": 2,
+  "unreadSheets": 0,
+  "panels": [
+   {
+    "sel": "section#a",
+    "box": {
+     "x": 10,
+     "y": 10,
+     "w": 220,
+     "h": 160
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#a",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": null,
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
+   },
+   {
+    "sel": "section#b",
+    "box": {
+     "x": 240,
+     "y": 10,
+     "w": 220,
+     "h": 160
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#b",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": {
+       "width": "6px",
+       "height": null,
+       "display": null
+      },
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
+   },
+   {
+    "sel": "section#c",
+    "box": {
+     "x": 470,
+     "y": 10,
+     "w": 220,
+     "h": 160
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "section#c > div",
+      "chars": 32,
+      "lines": 2,
+      "w": 202,
+      "sample": "C webkit 6px and scrollbar-color",
+      "ok": []
+     }
+    ],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#c",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "rgb(0, 128, 0) rgba(0, 0, 0, 0)",
+      "webkit": {
+       "width": "6px",
+       "height": null,
+       "display": null
+      },
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
+   },
+   {
+    "sel": "section#d",
+    "box": {
+     "x": 10,
+     "y": 200,
+     "w": 220,
+     "h": 160
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#d",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "thin",
+      "scrollbarColor": "auto",
+      "webkit": null,
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
+   },
+   {
+    "sel": "section#e",
+    "box": {
+     "x": 240,
+     "y": 200,
+     "w": 220,
+     "h": 160
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#e",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "none",
+      "scrollbarColor": "auto",
+      "webkit": null,
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
+   }
+  ],
+  "sha": "3b4741add09e"
+ }
+}
