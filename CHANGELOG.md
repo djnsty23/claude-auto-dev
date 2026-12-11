@@ -18,14 +18,18 @@
   and `var()`, and nested rules. It skips rules in a `@media` or `@supports`
   block that does not apply. When `scrollbar-color` or `scrollbar-width` is
   set, every webkit rule is ignored, `display: none` included, as Chrome 121+
-  does.
+  does. Those widths resolve on a textarea or select too, and in sheets
+  pulled in by `@import`. A `@container` block is left out and counted as
+  unread.
 - Overflow clipped by a scroller no longer counts as content beside a narrow
-  container. Prose with inline code is measured as one block of text.
+  container. Prose with inline code is measured as one block of text. Text
+  beside a button or an icon in the same box is still measured.
 - The panel line names stylesheets it could not read and panels cut off at the
   item cap. A finding marked `data-unslop-ok` no longer adds to the totals.
 - **Changed:** `--compare` sets the panel and slider codes aside for any pair
   where either side did not measure that leg. A failed panel leg after a fix
-  no longer reads as a proven drop. A scorecard written before 8.207.0 has no
+  no longer reads as a proven drop, and neither does a panel that did not open.
+  A row's total leaves out the set-aside codes. A scorecard written before 8.207.0 has no
   leg status, so its panel codes are set aside and named in the report.
 
 ## [8.206.0]

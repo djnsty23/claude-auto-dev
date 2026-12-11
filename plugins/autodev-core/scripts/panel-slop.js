@@ -182,12 +182,28 @@ function panelHarvest(o) {
     function walkRules(list, parentSel) {
         for (var k = 0; k < list.length; k++) {
             var r = list[k];
-            if (!r.selectorText) {
-                if (r.cssRules && applies(r)) { try { walkRules(r.cssRules, parentSel); } catch (e) { unreadSheets++; } }
+            // @import: the imported sheet, while its media query holds.
+            if (typeof CSSImportRule !== 'undefined' && r instanceof CSSImportRule) {
+                var im = r.media && r.media.mediaText;
+                var on = true;
+                try { on = !im || window.matchMedia(im).matches; } catch (e) { on = true; }
+                if (on) { try { walkRules(r.styleSheet.cssRules, parentSel); } catch (e) { unreadSheets++; } }
                 continue;
             }
-            var full = splitTop(r.selectorText).map(function (s) { return resolveNested(s.trim(), parentSel); }).join(', ');
-            if (r.cssRules && r.cssRules.length) { try { walkRules(r.cssRules, full); } catch (e) { unreadSheets++; } }
+            // @container depends on a container's size this pass cannot judge:
+            // its rules are left out and counted with the unread ones.
+            if (typeof CSSContainerRule !== 'undefined' && r instanceof CSSContainerRule) { unreadSheets++; continue; }
+            var full;
+            if (!r.selectorText) {
+                if (r.cssRules && applies(r)) { try { walkRules(r.cssRules, parentSel); } catch (e) { unreadSheets++; } }
+                // Declarations after a nested rule (CSSNestedDeclarations) belong
+                // to the parent selector.
+                if (!r.cssRules && r.style && parentSel) full = parentSel;
+                else continue;
+            } else {
+                full = splitTop(r.selectorText).map(function (s) { return resolveNested(s.trim(), parentSel); }).join(', ');
+                if (r.cssRules && r.cssRules.length) { try { walkRules(r.cssRules, full); } catch (e) { unreadSheets++; } }
+            }
             if (full.indexOf('::-webkit-scrollbar') < 0) continue;
             splitTop(full).forEach(function (part) {
                 var p = part.trim();
@@ -201,20 +217,35 @@ function panelHarvest(o) {
         try { walkRules(document.styleSheets[si].cssRules, ''); } catch (e) { unreadSheets++; }
     }
     // A length in rem, em, calc() or var() resolved to px in the scroller's
-    // own context: a probe child takes it as its width.
+    // own context: a probe takes it as its width. A textarea, select or input
+    // renders no children, so its probe sits in the parent with the element's
+    // font-size and custom properties carried over. The computed width is read,
+    // not the rect, so a transform (a dialog mid-animation) does not scale it.
+    // A non-zero length that still reads 0 is unknown, never a confident 0.
+    var NO_CHILDREN = { TEXTAREA: 1, SELECT: 1, INPUT: 1, IMG: 1, VIDEO: 1, AUDIO: 1, IFRAME: 1, CANVAS: 1, OBJECT: 1, EMBED: 1 };
     function lengthPx(v, el) {
         if (!v) return null;
         if (/^-?[\d.]+px$/.test(v)) return parseFloat(v);
         if (/^-?[\d.]+$/.test(v)) return parseFloat(v);
+        var ecs = getComputedStyle(el);
+        var val = v.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g, function (m, name, fb) {
+            var got = ecs.getPropertyValue(name).trim();
+            return got || (fb ? fb.trim() : m);
+        });
+        var host = NO_CHILDREN[el.tagName.toUpperCase()] ? el.parentElement : el;
+        if (!host) return null;
         var probe = document.createElement('div');
         probe.setAttribute('aria-hidden', 'true');
         probe.style.cssText = 'position:absolute;visibility:hidden;box-sizing:content-box;padding:0;border:0;margin:0;height:0;min-width:0;max-width:none';
-        probe.style.width = v;
+        probe.style.fontSize = ecs.fontSize;
+        probe.style.width = val;
         if (!probe.style.width) return null;
-        el.appendChild(probe);
-        var w = probe.getBoundingClientRect().width;
+        host.appendChild(probe);
+        var w = parseFloat(getComputedStyle(probe).width);
         probe.remove();
-        return isFinite(w) ? Math.round(w * 10) / 10 : null;
+        if (!isFinite(w)) return null;
+        if (w === 0 && !/^\s*-?0+(\.0+)?([a-z%]*)\s*$/i.test(val)) return null;
+        return Math.round(w * 10) / 10;
     }
     function webkitFor(el) {
         var hit = null;
@@ -319,14 +350,16 @@ function panelHarvest(o) {
         function keep(list, item) { if (list.length < MAX) list.push(item); else p.truncated = true; }
 
         // texts: every block with its own text, by its rendered lines. A block
-        // whose children are all inline (links, bold, code) is read whole; an
-        // inline element is read as part of its block, never alone.
+        // whose children are all inline (links, bold, code) is read whole, and
+        // an inline element inside it is read as part of it, never alone. An
+        // inline element whose parent also holds a button, an svg or another
+        // non-inline child is read on its own, or no pass would read it.
         els.forEach(function (el) {
             if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return;
             var own = false;
             for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 3 && /\S/.test(c.nodeValue)) { own = true; break; }
             var cs = getComputedStyle(el);
-            if (cs.display === 'inline' && el !== panel) return;
+            if (cs.display === 'inline' && el !== panel && el.parentElement && allInline(el.parentElement)) return;
             var whole = !!el.firstElementChild && allInline(el);
             if (!own && !(whole && /\S/.test(el.textContent))) return;
             if (/vertical/.test(cs.writingMode)) return;

@@ -4,10 +4,10 @@
  "panels": {
   "status": "MEASURED",
   "reason": null,
-  "found": 8,
+  "found": 12,
   "controlGutter": 0,
-  "webkitRules": 5,
-  "unreadSheets": 0,
+  "webkitRules": 7,
+  "unreadSheets": 1,
   "panels": [
    {
     "sel": "section#rem",
@@ -305,8 +305,167 @@
      "containers": 0,
      "scrollers": 0
     }
+   },
+   {
+    "sel": "section#mixed",
+    "box": {
+     "x": 10,
+     "y": 1200,
+     "w": 360,
+     "h": 130
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "section#mixed > div.box > span",
+      "chars": 19,
+      "lines": 5,
+      "w": 29,
+      "sample": "Ask me any old vibe",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "section#mixed > div.box > span",
+      "chars": 19,
+      "lines": 5,
+      "w": 29,
+      "sample": "Ask me any old vibe",
+      "ok": []
+     }
+    ],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [],
+    "truncated": false,
+    "measured": {
+     "texts": 3,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 0
+    }
+   },
+   {
+    "sel": "section#ta",
+    "box": {
+     "x": 10,
+     "y": 1340,
+     "w": 360,
+     "h": 130
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [
+     {
+      "kind": "textarea",
+      "sel": "textarea[aria-label=\"reply\"]",
+      "contentW": 294,
+      "w": 300,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": []
+     }
+    ],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "textarea[aria-label=\"reply\"]",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": {
+       "width": "1rem",
+       "height": null,
+       "display": null,
+       "widthPx": 16,
+       "heightPx": null
+      },
+      "ok": []
+     }
+    ],
+    "truncated": false,
+    "measured": {
+     "texts": 1,
+     "inputs": 1,
+     "containers": 0,
+     "scrollers": 1
+    }
+   },
+   {
+    "sel": "section#imp",
+    "box": {
+     "x": 10,
+     "y": 1480,
+     "w": 360,
+     "h": 130
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#imp",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": {
+       "width": "4px",
+       "height": null,
+       "display": null,
+       "widthPx": 4,
+       "heightPx": null
+      },
+      "ok": []
+     }
+    ],
+    "truncated": false,
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
+   },
+   {
+    "sel": "section#cq",
+    "box": {
+     "x": 10,
+     "y": 1620,
+     "w": 360,
+     "h": 130
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "section#cq",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": null,
+      "ok": []
+     }
+    ],
+    "truncated": false,
+    "measured": {
+     "texts": 1,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 1
+    }
    }
   ],
-  "sha": "154034748eda"
+  "sha": "db6adfb9417d"
  }
 }

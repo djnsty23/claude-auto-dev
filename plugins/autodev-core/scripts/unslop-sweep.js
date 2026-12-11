@@ -252,9 +252,13 @@ function slugOf(route) {
  * output, plus the axe count and pixel diff when the browser leg measured
  * them (null when it did not, which reads n/a, never 0).
  */
-function legStatus(c) {
+// A panel leg that measured but found no open panel judged nothing: the state
+// failed to open, so its zero is not a fix. It reads NONE-OPEN, not MEASURED.
+// A page with no slider is a real answer, so the slider leg keeps MEASURED.
+function legStatus(c, emptyJudgesNothing) {
     if (!c) return 'NOT-RUN';
-    return c.status === 'MEASURED' ? 'MEASURED' : 'UNMEASURED';
+    if (c.status !== 'MEASURED') return 'UNMEASURED';
+    return emptyJudgesNothing && c.found === 0 ? 'NONE-OPEN' : 'MEASURED';
 }
 
 function scoreOf(result, extra) {
@@ -272,7 +276,7 @@ function scoreOf(result, extra) {
         componentsMeasured: !!(result.counts && result.counts.components),
         // Whether each optional leg ran. A leg that did not run reads 0 hits
         // in `rules`, so compareScorecards() must know to set its codes aside.
-        panelsStatus: legStatus(result.counts && result.counts.panels),
+        panelsStatus: legStatus(result.counts && result.counts.panels, true),
         slidersStatus: legStatus(result.counts && result.counts.sliders),
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
@@ -455,9 +459,13 @@ function compareScorecards(before, after, target) {
             legsAside.push({ key: k, leg: leg.name, before: sb, after: sa });
         }
         if (aside.length) {
+            // The row's total drops the set-aside codes too, so it agrees with the target sum.
             const strip = (rules) => Object.fromEntries(Object.entries(rules || {}).filter(([c]) => !aside.includes(c)));
-            b = Object.assign({}, b, { rules: strip(b.rules) });
-            a = Object.assign({}, a, { rules: strip(a.rules) });
+            const total = (rules) => Object.values(rules).reduce((s, v) => s + v, 0);
+            const sb2 = strip(b.rules);
+            const sa2 = strip(a.rules);
+            b = Object.assign({}, b, { rules: sb2, ruleHits: b.ruleHits == null ? null : total(sb2) });
+            a = Object.assign({}, a, { rules: sa2, ruleHits: a.ruleHits == null ? null : total(sa2) });
         }
         const onTarget = !t.routes || t.routes.includes(b.route);
         const tb = sumRules(b.rules, t.codes);
