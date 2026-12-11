@@ -68,14 +68,19 @@ git(W, 'update-index', '--chmod=+x', 'a.txt');
 git(W, 'commit', '-q', '-m', 'mode');
 const H_MODE = git(W, 'rev-parse', 'HEAD').stdout.trim();
 // Rename pair: r.txt -> s.txt approved, rebased to s.txt, and a variant to t.txt.
+// Each rename also adds a line. A pure 100% rename has no hunk, and git on CI
+// (2.56, Linux) gave R1 and R3 the same id, so the pair could not tell targets apart.
 git(W, 'checkout', '-q', '-b', 'ren1', 'main');
 git(W, 'mv', 'r.txt', 's.txt');
+write('s.txt', 'rename me\nkeep this text\nand one more line\n');
 const R1 = commit('rename to s');
 git(W, 'checkout', '-q', '-b', 'ren-s', 'main');
 git(W, 'mv', 'r.txt', 's.txt');
+write('s.txt', 'rename me\nkeep this text\nand one more line\n');
 const R2 = commit('rename to s again');
 git(W, 'checkout', '-q', '-b', 'ren-t', 'main');
 git(W, 'mv', 'r.txt', 't.txt');
+write('t.txt', 'rename me\nkeep this text\nand one more line\n');
 const R3 = commit('rename to t');
 git(W, 'checkout', '-q', 'main');
 
