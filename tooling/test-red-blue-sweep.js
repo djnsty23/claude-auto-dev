@@ -1032,7 +1032,6 @@ async function main() {
         "  tokenType: 'Bearer',",
         'const token = getToken(req)',
         'export const secret = process.env.WEBHOOK_SECRET;',
-        "const local = 'postgresql://postgres:postgres@localhost:54322/postgres';",
       ];
       const missed = F1.filter(([, , s, make]) => !exported.scanOutbound(make(s)).blocked.length).map(([n]) => n);
       const falseBlocks = ORDINARY_AUTH.filter((l) => exported.scanOutbound(l).blocked.length);
@@ -1061,6 +1060,153 @@ async function main() {
       const notes = (json(r.out).notes || []).join(' ');
       check(`F2: ${name} is not sent to OSV, the rest is, and a note counts it`, r.code === 0 && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && !leaked && /1 package\(s\) not sent to OSV/.test(notes), `exit ${r.code}, ${bodies.length} OSV bodies, leaked ${leaked}, notes: ${notes.slice(0, 200)}`);
     });
+
+    // R1, the fail-closed round. Every value below is synthetic and built from
+    // parts at run time, so no complete key shape is ever written in this file.
+    // The families are written by hand from the shapes a transcript scanner
+    // looks for, not read from the runner, so a narrowed rule cannot narrow its
+    // own test.
+    const rl = (n, seed) => { let s = ''; for (let i = 0; s.length < n; i += 1) s += rnd(40, `${seed}-${i}`); return s.slice(0, n); };
+    const up = (n, seed) => rl(n, seed).toUpperCase();
+    const R1_FAMILIES = [
+      ['aws-access-key', j('AK', 'IA', up(16, 'aws')), 'aws-access-key'],
+      ['google-api-key', j('AI', 'za', rl(35, 'gapi')), 'google-api-key'],
+      ['google-refresh-token', j('1/', '/0', rl(64, 'grt')), 'google-refresh-token'],
+      ['anthropic-key', j('sk-', 'ant-', 'api03-', rl(40, 'ant')), 'anthropic-key'],
+      ['openai-key', j('sk-', 'proj-', rl(48, 'oai')), 'openai-key'],
+      ['github-pat', j('gh', 'p_', rl(36, 'ghp')), 'github-token'],
+      ['github-fine-grained', j('github', '_pat_', rl(22, 'ghf1'), '_', rl(59, 'ghf2')), 'github-fine-grained'],
+      ['stripe-live-key', j('sk', '_live_', rl(24, 'stripe')), 'stripe-key'],
+      ['slack-token', j('xo', 'xb-', '1234567890-', rl(24, 'slack')), 'slack-token'],
+      ['slack-app-token', j('xa', 'pp-1-', rl(30, 'xapp')), 'slack-app-token'],
+      ['sendgrid-key', j('SG', '.', rl(22, 'sg1'), '.', rl(43, 'sg2')), 'sendgrid-key'],
+      ['vercel-prefixed-token', j('vc', 'p_', rl(56, 'vcp')), 'vercel-token'],
+      ['jwt-hs256', j('ey', 'J', rl(20, 'jwt1'), '.', 'ey', 'J', rl(30, 'jwt2'), '.', rl(43, 'jwt3')), 'jwt'],
+      ['private-key-block', j('-----BEGIN ', 'RSA PRIV', 'ATE KEY-----'), 'private-key-block'],
+      ['pkcs8-key-body', j('MII', 'EvQIBADANBgkqhkiG9w0BAQEFAASC', rl(40, 'pk8')), 'pkcs8-key-body'],
+      ['url-password', j('https://', 'deploy:', rl(16, 'urlpw'), '@', 'api.example.org/x'), 'url-credentials'],
+    ];
+    // Each family sits in a neutral string, so its own format rule must fire.
+    const neutral = (v) => `const note = 'ref ${v}';`;
+    // The labelled families and the review's B1 and B2 inputs, each in the context it was measured in.
+    const R1_CONTEXT = [
+      ['labelled-credential (.env line)', rl(24, 'lab'), (v) => `const sample = \`\nAPI_TOKEN=${v}\n\`;`, 'assigned-secret'],
+      ['labelled-app-secret (object)', rl(32, 'appsec'), (v) => `const cfg = { app_secret: "${v}" };`, 'assigned-secret'],
+      ['vercel-token-near-label (prose)', rl(24, 'vnear'), (v) => `// the vercel deploy token is ${v}`, 'labelled-random'],
+      ['B1 a quoted password under 16 characters', j('Tr0u', 'b4dor'), (v) => `const cfg = { password: "${v}" };`, 'assigned-secret'],
+      ['B1 a quoted passphrase with spaces', j('correct horse ', 'battery staple'), (v) => `const cfg = { password: "${v}" };`, 'assigned-secret'],
+      ['B1 a value holding 123456', j('Zk', '123456', 'Qm9vT'), (v) => `const cfg = { apiKey: "${v}" };`, 'assigned-secret'],
+      ['B1 an unquoted value with a trailing semicolon', j('hunter2', 'hunter2'), (v) => `const sample = \`\nDB_PASSWORD=${v};\n\`;`, 'assigned-secret'],
+      ['B1 an unquoted value with a trailing comment', j('hunter2', 'hunter2'), (v) => `const sample = \`\nDB_PASSWORD=${v} # prod\n\`;`, 'assigned-secret'],
+      ['B1 netrc with the password first', j('s3cret', 'Pw99'), (v) => `const n = \`\npassword ${v} login deploy machine github.com\n\`;`, 'netrc'],
+      ['B1 SMTP_PASS on a .env line', j('Gr8Mail', '2024'), (v) => `const sample = \`\nSMTP_PASS=${v}\n\`;`, 'assigned-secret'],
+      ['B1 dbPass in an object', j('Wint3r', 'IsHere'), (v) => `const cfg = { dbPass: '${v}' };`, 'assigned-secret'],
+      ['B1 a YAML password with spaces', j('correct horse ', 'battery'), (v) => `const doc = \`\ndb:\n  password: ${v}\n\`;`, 'assigned-secret'],
+      ['B2 a redis URL with an empty user', rl(16, 'redis'), (v) => `const r = 'redis://:${v}@10.0.0.9:6379';`, 'url-credentials'],
+      ['B2 a postgres password holding a slash', j('ab/', rl(10, 'slash')), (v) => `const d = 'postgres://admin:${v}@10.0.0.5:5432/app';`, 'url-credentials'],
+      ['B2 a postgres password holding 123456', j('x', '123456', rl(8, 'ph')), (v) => `const d = 'postgres://admin:${v}@10.0.0.5/app';`, 'url-credentials'],
+      ['B2 a loopback database URL with a password', j('local', 'Pw', '77'), (v) => `const d = 'postgres://postgres:${v}@localhost:54322/postgres';`, 'url-credentials'],
+    ];
+    const R1 = [
+      ...R1_FAMILIES.map(([name, v, rule]) => [`family ${name}`, v, neutral, rule]),
+      ...R1_CONTEXT,
+    ];
+    const R1H = ownHome('r1', R1.map(([, v, make], i) => {
+      const dir = path.join(tmp, `r1-${i}`);
+      write(dir, 'package-lock.json', SAFE_LOCK);
+      write(dir, 'app/api/x/route.ts', route(make(v)));
+      return { name: `r1-${i}`, path: dir };
+    }));
+    R1.forEach(([name, v, make, rule], i) => {
+      reset();
+      r = run(['red', `r1-${i}`, '--json'], { RED_BLUE_HOME: R1H });
+      const bodies = osvBodies();
+      const leaked = (r.out + r.err).includes(v) || bodies.some((b) => b.includes(v));
+      check(`R1: ${name} blocks red with 0 provider calls and leaks nowhere`, r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0 && !leaked, `exit ${r.code}, ${calls().length} calls, leaked ${leaked}`);
+      // The rule that fired is the one this case is about, not a neighbour.
+      const rules = isFn(exported.scanOutbound) ? exported.scanOutbound(route(make(v))).blocked.map((b) => b.rule) : [];
+      check(`R1: ${name} is blocked by ${rule}`, rules.includes(rule), `rules: ${rules.join(', ')}`);
+    });
+    // The control: the same route with the value swapped for an ordinary word is sent.
+    {
+      const dir = path.join(tmp, 'r1-control');
+      write(dir, 'package-lock.json', SAFE_LOCK);
+      write(dir, 'app/api/x/route.ts', route(neutral('hello-world')));
+      const H = ownHome('r1c', [{ name: 'r1c', path: dir }]);
+      reset();
+      r = run(['red', 'r1c', '--json'], { RED_BLUE_HOME: H });
+      check('R1 control: the same route without a secret reaches the provider once', r.code === 0 && calls().length === 1, `exit ${r.code}, ${calls().length} calls, ${r.err.slice(0, 200)}`);
+    }
+
+    if (isFn(exported.scanOutbound)) {
+      // Fail closed: a scan that throws blocks, and returns no text.
+      const orig = String.prototype.matchAll;
+      let thrown;
+      try {
+        String.prototype.matchAll = function boom() { throw new Error('planted'); };
+        thrown = exported.scanOutbound('an ordinary sentence');
+      } finally { String.prototype.matchAll = orig; }
+      check('R1: a scan that throws blocks and returns no text', thrown.blocked.some((b) => b.rule === 'scan-error') && thrown.text === '', JSON.stringify(thrown));
+      const notText = exported.scanOutbound(undefined);
+      check('R1: input that is not a string blocks', notText.blocked.some((b) => b.rule === 'not-text'), JSON.stringify(notText));
+      check('R1: ordinary text still passes after the planted throw is removed', exported.scanOutbound('an ordinary sentence').blocked.length === 0, '');
+      // Shapes measured as false blocks on this repo's own plugins, each written by hand.
+      const R1_ORDINARY = [
+        'const sessionId = carrier.read(cwd, harnessSessionId);',
+        'WHERE session_id = ?),',
+        '  sessionId: sid,',
+        '// The other order is a bypass: a control character first.',
+        '    let pass = 0, fail = 0;',
+        "// A paid key in the judge's env bills per token: refuse like a deferral.",
+        '        return { acquired: true, token: meta.token, runId: meta.runId };',
+        "  return { base: url, headers: { apikey: key, authorization: `Bearer ${key}` } };",
+        "o.credentials = 'same-origin';",
+        'entry.verifyToken = token;',
+        "if (k) document.cookie = k + '=; path=/';",
+        'STRIPE_SECRET_KEY=sk_test_...',
+        "  'live-cors-credentials': { severity: 'error' },",
+        ' * beside a password field, which is where a fixture login usually lives.',
+        "const auth = \`VERCEL_TOKEN=\"\$(doppler secrets get VERCEL_TOKEN --plain)\"\`;",
+      ];
+      const wrong = R1_ORDINARY.filter((l) => exported.scanOutbound(l).blocked.length);
+      check(`R1: ${R1_ORDINARY.length} ordinary code and prose lines are not blocked`, wrong.length === 0, wrong.join(' | '));
+    } else check('R1: the outbound scan is exported', false);
+
+    if (isFn(exported.egressUrl)) {
+      const refused = (u, kind) => { try { exported.egressUrl(u, 't', Error, kind); return false; } catch { return true; } };
+      check('R1 egress: the provider may be api.z.ai', !refused('https://api.z.ai/api/anthropic', 'provider'), '');
+      check('R1 egress: a provider host off the allowlist is refused', refused('https://api.attacker.example/v1', 'provider'), '');
+      check('R1 egress: an intel host is not a provider host', refused('https://api.osv.dev/v1', 'provider'), '');
+      check('R1 egress: a URL carrying credentials is refused, even to an allowed host', refused(j('https://', 'u:', rl(12, 'eg'), '@api.osv.dev/v1'), 'intel'), '');
+    } else check('R1 egress: egressUrl is exported', false);
+
+    // B3 and W8: OSV gets only installed registry packages with npm-grammar names.
+    {
+      const leakName = j('DB_PASSWORD=', 'hunter2', 'hunter2');
+      const tokenName = rl(20, 'b3tok');
+      const lock = {
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'root-app' },
+          'packages/acme-private-billing-svc': { version: '1.0.0' },
+          'packages/billing': { name: '@acme/billing-portal-internal', version: '2.0.0' },
+          [`node_modules/${leakName}`]: { version: '1.0.0' },
+          [`node_modules/${tokenName}`]: { version: '1.0.0' },
+          'node_modules/internal-only': { version: '1.0.0', resolved: 'https://npm.acme.internal/internal-only/-/internal-only-1.0.0.tgz' },
+          'node_modules/safe': { version: '1.0.0', resolved: 'https://registry.npmjs.org/safe/-/safe-1.0.0.tgz' },
+        },
+      };
+      const dir = path.join(tmp, 'r1-osv');
+      write(dir, 'package-lock.json', JSON.stringify(lock));
+      write(dir, 'index.js', 'module.exports = 1;\n');
+      const H = ownHome('r1osv', [{ name: 'r1osv', path: dir }]);
+      reset();
+      r = run(['red', 'r1osv', '--no-model', '--json'], { RED_BLUE_HOME: H });
+      const bodies = osvBodies();
+      const absent = ['private-billing', 'billing-portal-internal', 'hunter2', tokenName, 'internal-only', 'root-app'];
+      const found = absent.filter((s) => bodies.some((b) => b.includes(s)));
+      check('R1 B3: OSV gets "safe" and none of the workspace, private-registry, secret or token names', r.code === 0 && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && found.length === 0, `exit ${r.code}, ${bodies.length} bodies, found: ${found.join(', ')}`);
+    }
 
     // F3: a target's own waivers do not silence its static findings.
     {
