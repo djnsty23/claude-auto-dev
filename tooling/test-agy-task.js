@@ -117,6 +117,18 @@ git(wrong, ['worktree', 'add', '-q', '-b', 'claude/agy-linked', linked]);
 r = run(['run', '--brief', brief, '--cwd', linked, '--out', outDir('linked')]);
 check('a git worktree on a claude/agy-* branch is refused with 4 (git dir outside --cwd)', r.code === 4 && /outside --cwd/.test(r.out) && r.rec === null, r.out);
 
+// Routes pick the model; --model overrides; code draws on the Claude and GPT group.
+const pa = (...a) => lib.parseArgs(['run', ...a]);
+check('no --route means review on gemini-4-neon-medium', pa().model === 'gemini-4-neon-medium');
+check('--route code is claude-opus-5-5-medium in the claude-gpt group', pa('--route', 'code').model === 'claude-opus-5-5-medium' && lib.groupFor(pa('--route', 'code').model) === 'claude-gpt');
+check('--route mechanical is gemini-4-hydrogen-medium', pa('--route', 'mechanical').model === 'gemini-4-hydrogen-medium');
+check('--model overrides --route', pa('--route', 'code', '--model', 'claude-sonnet-5-5-low').model === 'claude-sonnet-5-5-low');
+let threw = false; try { pa('--route', 'fast'); } catch { threw = true; }
+check('an unknown --route is rejected', threw);
+setScenario({ weekly: 0.5 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('route'), '--route', 'code', '--dry-run']);
+check('a --route code dry run reads the claude-gpt quota group', r.code === 0 && /quota claude-gpt weekly/.test(r.out), r.out);
+
 // Quota.
 setScenario({ weekly: 0.12 });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('low')]);

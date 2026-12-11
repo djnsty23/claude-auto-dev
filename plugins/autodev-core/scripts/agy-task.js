@@ -33,7 +33,11 @@
  *   node agy-task.js policy            print the permission policy as JSON
  *   node agy-task.js --help
  * OPTIONS
- *   --model <id>       default gemini-4-neon-medium (see `agy models`)
+ *   --route <name>     review (gemini-4-neon-medium, the default), code
+ *                      (claude-opus-5-5-medium) or mechanical
+ *                      (gemini-4-hydrogen-medium). Code draws on the separate
+ *                      Claude and GPT quota group.
+ *   --model <id>       overrides --route (see `agy models`)
  *   --timeout <s>      default 1800
  *   --reserve <pct>    weekly percent that must stay untouched, default 15
  *   --rules <file>     project rules inlined above the brief
@@ -58,8 +62,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--pr] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
+const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--route review|code|mechanical] [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--pr] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
 const DEFAULT_MODEL = 'gemini-4-neon-medium';
+// agy 1.5.28 lists Claude Opus/Sonnet 5.5 and Gemini models, and no GPT model (`agy models`, 2026-12-11).
+const ROUTES = { review: DEFAULT_MODEL, code: 'claude-opus-5-5-medium', mechanical: 'gemini-4-hydrogen-medium' };
 const BRANCH_RE = /^claude\/agy-[A-Za-z0-9._-]+$/;
 const FIVE_HOUR_FLOOR = 5;
 const MAX_EVENTS_BYTES = 64 * 1024 * 1024;
@@ -88,7 +94,7 @@ function sourceDir(env = process.env) { return path.resolve(env.AGY_SYNC_SOURCE 
 function fwd(p) { return String(p).replace(/\\/g, '/'); }
 
 function parseArgs(argv) {
-    const o = { cmd: null, brief: null, cwd: null, out: null, model: DEFAULT_MODEL, timeout: 1800, reserve: 15, rules: null, mcp: [], pr: false, dryRun: false, json: false, help: false };
+    const o = { cmd: null, brief: null, cwd: null, out: null, model: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], pr: false, dryRun: false, json: false, help: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         const next = () => { const v = argv[++i]; if (v == null || v.startsWith('--')) throw new Error(`${a} needs a value`); return v; };
@@ -98,6 +104,7 @@ function parseArgs(argv) {
         else if (a === '--cwd') o.cwd = next();
         else if (a === '--out') o.out = next();
         else if (a === '--model') o.model = next();
+        else if (a === '--route') o.route = next();
         else if (a === '--timeout') o.timeout = Number(next());
         else if (a === '--reserve') o.reserve = Number(next());
         else if (a === '--rules') o.rules = next();
@@ -109,6 +116,8 @@ function parseArgs(argv) {
     }
     if (!Number.isFinite(o.timeout) || o.timeout <= 0) throw new Error('--timeout must be a positive number of seconds');
     if (!Number.isFinite(o.reserve) || o.reserve < 0 || o.reserve >= 100) throw new Error('--reserve must be a percent from 0 to 99');
+    if (!Object.prototype.hasOwnProperty.call(ROUTES, o.route)) throw new Error(`--route must be one of ${Object.keys(ROUTES).join(', ')}`);
+    if (o.model == null) o.model = ROUTES[o.route];
     if (!/^[A-Za-z0-9._-]+$/.test(o.model)) throw new Error('--model holds characters a model id never has');
     return o;
 }
@@ -498,4 +507,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, worktreeRefusal, buildPrompt, summarize, writeMcp, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, worktreeRefusal, buildPrompt, summarize, writeMcp, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
