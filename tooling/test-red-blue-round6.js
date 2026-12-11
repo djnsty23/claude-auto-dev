@@ -61,7 +61,7 @@ for (const [name, text] of [
   check(`I5: ${name} holds the file`, r.held === 'lexer', why(r));
 }
 
-// I4: a key spelled as bytes or char codes holds the file; seven numbers do not.
+// I4, round 7: every number is <num>, so a key spelled as bytes or char codes never reaches the text.
 const codes = (n) => Array.from({ length: n }, (_, k) => 97 + ((k * 7) % 26));
 const hex = (n) => codes(n).map((c) => `0x${c.toString(16)}`);
 for (const [name, file, text] of [
@@ -73,9 +73,9 @@ for (const [name, file, text] of [
   ['a SQL chr() chain', SQL, `select ${codes(10).map((c) => `chr(${c})`).join(' || ')};`],
 ]) {
   const r = red(file, text);
-  check(`I4: ${name} holds the file`, r.held === 'lexer' && r.reason === 'byte array', why(r));
+  check(`I4: ${name} sends no digit`, !r.held && r.text.includes('<num>') && !/(?<![A-Za-z0-9_$])[0-9]/.test(r.text), why(r));
 }
-check('I4: control, seven numbers in a list are code', (() => { const r = red('app/api/e/route.ts', 'const sizes = [1, 2, 4, 8, 16, 32, 64];'); return !r.held && r.text === 'const sizes = [1, 2, 4, 8, 16, 32, 64];'; })());
+check('I4: seven numbers in a list are <num> too', (() => { const r = red('app/api/e/route.ts', 'const sizes = [1, 2, 4, 8, 16, 32, 64];'); return !r.held && r.text === 'const sizes = [<num>, <num>, <num>, <num>, <num>, <num>, <num>];'; })());
 check('I4: control, seven numbers in a SQL list are code', !red(SQL, 'select * from t where n in (1, 2, 3, 4, 5, 6, 7);').held);
 
 process.stdout.write(`\n${pass} passed, ${fail} failed\n`);

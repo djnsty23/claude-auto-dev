@@ -961,8 +961,6 @@ function typescript() {
  * token kind becomes <tok>. A file that does not parse cleanly, holds JSX or an
  * HTML-style comment is held. Returns { text, counts } or { error }.
  */
-/** A run of numeric literals this long in one list may spell a key as bytes or char codes. */
-const BYTE_RUN = 8;
 
 function lexJs(src, rel = 'file.ts') {
   const ts = typescript();
@@ -974,20 +972,15 @@ function lexJs(src, rel = 'file.ts') {
   if (sf.parseDiagnostics.length) return { error: 'does not parse' };
   const leaves = [];
   let jsx = false;
-  let bytes = false;
-  const numeric = (e) => e.kind === K.NumericLiteral || (e.kind === K.PrefixUnaryExpression && e.operand.kind === K.NumericLiteral);
   const walk = (n) => {
     if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return;
     if (/^Jsx/.test(K[n.kind] || '')) jsx = true;
-    const list = n.kind === K.ArrayLiteralExpression ? n.elements : (n.kind === K.CallExpression || n.kind === K.NewExpression) ? n.arguments : null;
-    if (list && list.filter(numeric).length >= BYTE_RUN) bytes = true;
     const ch = n.getChildren(sf);
     if (!ch.length) { if (n.end > n.getStart(sf)) leaves.push(n); return; }
     for (const c of ch) walk(c);
   };
   walk(sf);
   if (jsx) return { error: 'jsx' };
-  if (bytes) return { error: 'byte array' };
   const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0, other: 0 };
   const out = [];
   let at = 0;
@@ -1031,8 +1024,9 @@ function lexJs(src, rel = 'file.ts') {
       counts.strings += 1;
       out.push(`}${text(raw.slice(1, -1))}\``);
     } else if (t.kind === K.NumericLiteral || t.kind === K.BigIntLiteral) {
-      const digits = raw.replace(/^0[xXbBoO]/, '').replace(/[^0-9a-fA-F]/g, '').length;
-      if (digits >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(raw);
+      // Every number is <num>, whatever its size or base: a key spelled as numbers has no syntactic bound.
+      out.push(MARK.num);
+      counts.numbers += 1;
     } else if (t.kind === K.RegularExpressionLiteral) {
       counts.regex += 1;
       out.push(`/${MARK.re}/${raw.slice(raw.lastIndexOf('/') + 1).replace(/[^a-z]/g, '')}`);
@@ -1074,12 +1068,12 @@ function lexSql(src) {
   let i = 0;
   let stmt = [];
   const fail = (why) => ({ error: why });
-  // A key spelled as bytes or char codes: 8 numbers in one group, or 8 chr() calls in one statement, hold the file.
-  const groups = [];
-  let chrs = 0;
   while (i < n) {
     const c = src[i];
-    if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
+    if (/[ \t\r\n\f\v]/.test(c) || (c === '\ufeff' && i === 0)) { out.push(c); i += 1; continue; }
+    // Outside strings, comments and bodies, a non-ASCII character (a no-break space, a letter with a diacritic) can split
+    // a token one way here and another way in the server: the file is held.
+    if (c.charCodeAt(0) > 127) return fail('non-ascii');
     // psql meta-commands (\set, \copy, the \. that ends COPY data) are not SQL.
     if (c === '\\') return fail('backslash');
     // MySQL comments and identifiers: a .sql file in another dialect is held, never read as Postgres.
@@ -1131,6 +1125,7 @@ function lexSql(src) {
       let j = i + 1;
       for (;;) {
         if (j >= n) return fail('unterminated identifier');
+        if (src[j] === '\\') return fail('backslash');
         if (src[j] === '"') { if (src[j + 1] === '"') { j += 2; continue; } break; }
         j += 1;
       }
@@ -1157,11 +1152,13 @@ function lexSql(src) {
       i = close + tag[0].length;
       continue;
     }
+    // A $ that opens no tag this lexer reads (non-ASCII, over 64 characters) may open one in the server: held.
+    if (c === '$' && !/[\w$]/.test(src[i - 1] || '') && !/[0-9]/.test(src[i + 1] || '')) return fail('dollar tag');
     if (/[0-9]/.test(c)) {
       const m = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)/.exec(src.slice(i, i + 200));
       const lit = m[0];
-      if (lit.replace(/^0[xXoObB]/, '').replace(/[^0-9a-fA-F]/g, '').length >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
-      if (groups.length && (groups[groups.length - 1] += 1) >= BYTE_RUN) return fail('byte array');
+      out.push(MARK.num);
+      counts.numbers += 1;
       push('num', lit);
       stmt.push(lit);
       i += lit.length;
@@ -1174,7 +1171,6 @@ function lexSql(src) {
       // A bare value after SET name TO / = in a SET or ALTER statement is a value, not a name.
       // COPY ... FROM stdin is followed by raw data rows, which no lexer can tell from code.
       if (lw === 'stdin' && stmt[0] === 'copy') return fail('copy data');
-      if ((lw === 'chr' || lw === 'char') && (chrs += 1) >= BYTE_RUN) return fail('byte array');
       const value = setValue(stmt);
       const isValue = value && !SQL_SET_WORDS.has(lw);
       if (isValue) { out.push(`'${MARK.str}'`); counts.strings += 1; } else out.push(randomName(word) ? '<id>' : word);
@@ -1185,14 +1181,12 @@ function lexSql(src) {
     }
     // An operator ends where -- or /* begins: those start a comment, as in the Postgres lexer.
     let oe = i;
-    while (oe < n && oe - i < 8 && /[-+*/<>=~!@#%^&|`?]/.test(src[oe]) && !(src[oe] === '-' && src[oe + 1] === '-') && !(src[oe] === '/' && src[oe + 1] === '*')) oe += 1;
+    while (oe < n && oe - i < 8 && /[-+*/<>=~!@%^&|?]/.test(src[oe]) && !(src[oe] === '-' && src[oe + 1] === '-') && !(src[oe] === '/' && src[oe + 1] === '*')) oe += 1;
     const op = oe > i ? [src.slice(i, oe)] : null;
     if (op) { out.push(op[0]); push(op[0] === '=' ? 'p' : 'op', op[0]); stmt.push(op[0]); i += op[0].length; continue; }
     out.push(c);
     push('p', c);
-    if (c === '(' || c === '[') groups.push(0);
-    if (c === ')' || c === ']') groups.pop();
-    if (c === ';') { stmt = []; chrs = 0; } else stmt.push(c);
+    if (c === ';') stmt = []; else stmt.push(c);
     i += 1;
   }
   return { text: out.join(''), counts };
