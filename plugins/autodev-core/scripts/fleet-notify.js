@@ -358,17 +358,24 @@ function cutShort(step, transcripts) {
 
 /** One scan-and-notify pass. Returns how many notifications fired. */
 function pass() {
-    const deadline = Date.now() + DEADLINE_MS;
-    const fleet = scanFleet(DAYS, { deadline });
+    const start = Date.now();
+    const deadline = start + DEADLINE_MS;
+    // Milliseconds per step, in the marker every pass: a pass near its deadline
+    // names the step that took the time without anyone re-running it.
+    const ms = {};
+    const timed = (step, fn) => { const t = Date.now(); try { return fn(); } finally { ms[step] = Date.now() - t; } };
+    const fleet = timed('scan', () => scanFleet(DAYS, { deadline }));
     if (fleet.cutShort) return cutShort('fleet scan', fleet.population.transcripts);
     const blocked = fleet.sessions.filter((s) => s.pending);
-    const asks = askItems();
+    const asks = timed('asks', () => askItems());
     if (Date.now() >= deadline) return cutShort('worker asks', fleet.population.transcripts);
     // No check after it: the tripwire starts only when its whole timeout fits,
     // so it ends by the deadline, and a run it already made (which advances
     // its own state) is never thrown away.
-    const quota = quotaItems(deadline);
-    const clock = clockItems();
+    const quota = timed('quota', () => quotaItems(deadline));
+    const clock = timed('clock', () => clockItems());
+    ms.total = Date.now() - start;
+    if (process.env.AUTODEV_FLEET_NOTIFY_TIMING) console.log(`  timing ms: ${JSON.stringify(ms)}`);
     const items = [...blocked.map(panelItem), ...asks.items, ...quota.items, ...clock.items];
     const state = readState();
 
@@ -441,6 +448,7 @@ function pass() {
                 quota: quota.status,
                 clock: clock.status,
                 awakeSince: clock.awakeSince,
+                ms,
             }) + '\n');
     } catch { /* an unwritable marker must not stop a notification */ }
 

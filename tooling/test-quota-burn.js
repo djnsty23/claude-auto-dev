@@ -42,10 +42,10 @@ function fixture(rows, ...moreFiles) {
 }
 
 function run(cfg, argv) {
-    const r = spawnSync(process.execPath, [SUBJECT].concat(argv || ['--json']), {
-        encoding: 'utf8',
-        env: Object.assign({}, process.env, { CLAUDE_CONFIG_DIR: cfg }),
-    });
+    // The cache lives in the fixture's config dir, never wherever the caller's env points.
+    const env = Object.assign({}, process.env, { CLAUDE_CONFIG_DIR: cfg });
+    delete env.QUOTA_BURN_CACHE;
+    const r = spawnSync(process.execPath, [SUBJECT].concat(argv || ['--json']), { encoding: 'utf8', env });
     let j = null;
     try { j = JSON.parse(r.stdout); } catch { /* null */ }
     return { r, j };
@@ -358,6 +358,137 @@ const CURRENT_MODELS = {
     check('an advisor call on an unknown model is priced HIGH and counted as fallback',
         j && near(j.byModel['claude-advisor-9'], 50, 1e-6) && j.population.advisorIterationsPricedAtFallbackRate === 1,
         JSON.stringify(j));
+}
+
+// ------------------------------------------- reading only what was appended
+//
+// THE DEFECT THIS GUARDS. `[measured 2026-12-11]` a whole-file read of every
+// transcript in the window took 42 to 65 s and about 3 GB per fleet-notify
+// pass, and four files over Node's string limit were counted unreadable, so
+// their spend was missing. Each file is now read from the offset its last run
+// stopped at. The cost of every case below is also computed by hand, so a
+// cache that agrees with --no-cache because both are wrong still fails.
+
+const tfile = (cfg, i = '') => path.join(cfg, 'projects', 'proj', 't' + i + '.jsonl');
+const line = (x) => JSON.stringify(x) + '\n';
+const cacheFile = (cfg) => path.join(cfg, 'quota-burn-cache.json');
+const sameResult = (a, b) => a && b && a.windowCost === b.windowCost
+    && JSON.stringify(a.byModel) === JSON.stringify(b.byModel)
+    && ['usageRowsInWindow', 'responsesInWindow', 'rowsWithoutResponseId', 'advisorIterations']
+        .every((k) => a.population[k] === b.population[k]);
+
+{
+    // Every field the price reads, fast mode and an advisor call, so a cached
+    // row that dropped one is priced differently from the file.
+    const full = {
+        input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 1e6,
+        cache_creation_input_tokens: 2e6,
+        cache_creation: { ephemeral_1h_input_tokens: 1e6, ephemeral_5m_input_tokens: 1e6 },
+        speed: 'fast', service_tier: 'standard',
+        iterations: [{ type: 'message', output_tokens: 1e6 },
+            { type: 'advisor_message', model: 'claude-fable-5-2', input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 1e6 }],
+    };
+    const cfg = fixture([block('a', { input_tokens: 1e6, output_tokens: 8 }), block('b', full)]);
+    const cold = run(cfg).j;
+    check('a first run reads the whole file and writes a cache',
+        cold && cold.population.bytesRead === fs.statSync(tfile(cfg)).size
+        && cold.population.transcriptsContinuedFromCache === 0 && fs.existsSync(cacheFile(cfg)),
+        JSON.stringify(cold && cold.population));
+    // The final row of response a, and a new response c.
+    const appended = line(block('a', { input_tokens: 1e6, output_tokens: 1e6 })) + line(block('c', { output_tokens: 1e6 }));
+    fs.appendFileSync(tfile(cfg), appended, 'utf8');
+    const warm = run(cfg).j;
+    const whole = run(cfg, ['--json', '--no-cache']).j;
+    // a: 5 + 25. b at the Opus 5 fast rate ($10 / $50): input 10, read 1,
+    // 5m write 12.5, 1h write 20, output 50. Its advisor at Fable 5.2: 8 + 40
+    // + 0.2. c: 25.
+    check('a warm run prices the cached rows and the appended ones at the hand-computed total',
+        warm && near(warm.windowCost, 30 + 93.5 + 48.2 + 25, 1e-6), JSON.stringify(warm));
+    check('and agrees exactly with a read from byte 0', sameResult(warm, whole),
+        JSON.stringify({ warm, whole }));
+    check('a warm run reads only the appended bytes',
+        warm && warm.population.transcriptsContinuedFromCache === 1
+        && warm.population.bytesRead === Buffer.byteLength(appended), JSON.stringify(warm && warm.population));
+}
+
+{
+    // Independent of the subject's own byte count: an in-place edit BEFORE the
+    // cached offset is invisible to a run that continues from it, and visible
+    // to one that reads from 0. Transcripts are append-only, so this edit never
+    // happens for real. Here it proves which bytes were read.
+    const cfg = fixture([block('p', { output_tokens: 1000000 }), block('q', { output_tokens: 1000000 })]);
+    run(cfg);
+    const text = fs.readFileSync(tfile(cfg), 'utf8');
+    const edited = text.replace('"output_tokens":1000000', '"output_tokens":3000000');
+    fs.writeFileSync(tfile(cfg), edited + line(block('r', { output_tokens: 1000000 })), 'utf8');
+    const whole = run(cfg, ['--json', '--no-cache']).j;
+    check('control: the edit is real, a read from byte 0 prices p at 3M output',
+        edited !== text && whole && near(whole.windowCost, 75 + 25 + 25), JSON.stringify(whole));
+    const warm = run(cfg).j;
+    check('bytes before the cached offset are not read again',
+        warm && near(warm.windowCost, 25 + 25 + 25), JSON.stringify(warm));
+}
+
+{
+    // A file rewritten with other content is read again from 0.
+    const cfg = fixture([block('s', { output_tokens: 1000000 })]);
+    run(cfg);
+    fs.writeFileSync(tfile(cfg), line(block('t', { output_tokens: 2000000 })) + line(block('u', { output_tokens: 1000000 })), 'utf8');
+    const warm = run(cfg).j;
+    check('a rewritten file is read from 0, not continued',
+        warm && near(warm.windowCost, 75) && warm.population.transcriptsContinuedFromCache === 0,
+        JSON.stringify(warm));
+}
+
+{
+    const cfg = fixture([block('v', { output_tokens: 1000000 }), block('w', { output_tokens: 1000000 })]);
+    run(cfg);
+    fs.writeFileSync(tfile(cfg), line(block('v', { output_tokens: 1000000 })), 'utf8');
+    const warm = run(cfg).j;
+    check('a file shorter than its cached offset is read from 0',
+        warm && near(warm.windowCost, 25) && warm.population.transcriptsContinuedFromCache === 0, JSON.stringify(warm));
+}
+
+{
+    // A row still being written has no newline yet. It is priced, as a
+    // whole-file read prices it, and read again once its line is complete,
+    // never counted twice.
+    const cfg = fixture([]);
+    fs.writeFileSync(tfile(cfg), line(block('x1', { output_tokens: 1000000 }))
+        + JSON.stringify(block('x2', { output_tokens: 1000000 })), 'utf8');
+    const first = run(cfg).j;
+    check('a last line with no newline is priced', first && near(first.windowCost, 50), JSON.stringify(first));
+    fs.appendFileSync(tfile(cfg), '\n' + line(block('x3', { output_tokens: 1000000 })), 'utf8');
+    const second = run(cfg).j;
+    check('and is counted once after its newline arrives',
+        second && near(second.windowCost, 75) && second.population.usageRowsInWindow === 3
+        && second.population.transcriptsContinuedFromCache === 1, JSON.stringify(second));
+}
+
+{
+    // A cache written in another window is read as none.
+    const cfg = fixture([block('y', { output_tokens: 1000000 })]);
+    run(cfg);
+    let c = null;
+    try { c = JSON.parse(fs.readFileSync(cacheFile(cfg), 'utf8')); } catch { /* reported below */ }
+    check('a run writes its cache beside the config', c && Number.isFinite(c.windowStart), cacheFile(cfg));
+    if (c) {
+        c.windowStart -= 7 * 86400000;
+        fs.writeFileSync(cacheFile(cfg), JSON.stringify(c));
+    }
+    const warm = run(cfg).j;
+    check('a cache from another window is ignored',
+        warm && near(warm.windowCost, 25) && warm.population.transcriptsContinuedFromCache === 0, JSON.stringify(warm));
+}
+
+{
+    // One line longer than the 8 MB read chunk, with two-byte characters on
+    // the chunk boundary, then a normal row.
+    const big = Object.assign(block('z1', { output_tokens: 1000000 }), { pad: 'é'.repeat(5 * 1024 * 1024) });
+    const cfg = fixture([big, block('z2', { output_tokens: 1000000 })]);
+    const warmless = run(cfg, ['--json', '--no-cache']).j;
+    check('a line longer than one read chunk is read whole',
+        warmless && near(warmless.windowCost, 50) && warmless.population.usageRowsInWindow === 2, JSON.stringify(warmless));
 }
 
 // -------------------------------------------------------------------- report

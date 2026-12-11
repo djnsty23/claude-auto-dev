@@ -270,6 +270,10 @@ function run() {
     check('a run marker records the population of the pass that fired',
         m1.blocked === 1 && m1.fresh === 1 && m1.transcripts === 1 && m1.dry === false,
         `got ${JSON.stringify(m1)}`);
+    // A slow pass names its slow step from the marker, without a re-run.
+    check('and the milliseconds each step took',
+        ['scan', 'asks', 'quota', 'clock', 'total'].every((k) => Number.isInteger((m1.ms || {})[k]) && m1.ms[k] >= 0)
+        && m1.ms.total >= m1.ms.scan, `got ${JSON.stringify(m1.ms)}`);
 
     const d2 = drive(hDedup, 'count');
     check('re-scanning the same open panel notifies nothing',
