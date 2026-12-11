@@ -132,9 +132,35 @@ const CUTOFF = Date.now() - DAYS * 864e5;
  * thousands of lines and the whole point of this script is to stay cheap enough
  * to run on a timer.
  */
+//
+// BOUNDED. A file above TAIL_BYTES is read from its last TAIL_BYTES only.
+// `[measured 2026-12-11]` 283 transcripts touched in 2 days held 6.4 GB, the
+// largest 1.35 GB. Reading each whole held 3.0 to 3.4 GB in one notifier pass,
+// and the three files over 512 MB threw ERR_STRING_TOO_LONG after the buffer was
+// allocated, so their sessions were never on the board at all. A pending panel
+// is the LAST call in its transcript, so the tail holds it. What a tail cannot
+// give is the full panelCount: a partial record says so with `partial: true`,
+// and its panelCount counts only the panels inside the tail.
+const TAIL_BYTES = Number(process.env.AUTODEV_FLEET_TAIL_BYTES) > 0
+    ? Number(process.env.AUTODEV_FLEET_TAIL_BYTES) : 16 * 1024 * 1024;
+
+function readBounded(file, cap) {
+    const fd = fs.openSync(file, 'r');
+    try {
+        const size = fs.fstatSync(fd).size;
+        if (size <= cap) return { raw: fs.readFileSync(fd, 'utf8'), partial: false };
+        const buf = Buffer.alloc(cap);
+        const n = fs.readSync(fd, buf, 0, cap, size - cap);
+        const raw = buf.toString('utf8', 0, n);
+        // The first line starts mid-record (and maybe mid-character): drop it.
+        const nl = raw.indexOf('\n');
+        return { raw: nl >= 0 ? raw.slice(nl + 1) : '', partial: true };
+    } finally { fs.closeSync(fd); }
+}
+
 function readTranscript(file) {
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
+    let raw, partial;
+    try { ({ raw, partial } = readBounded(file, TAIL_BYTES)); } catch { return null; }
 
     const calls = [];           // AskUserQuestion tool_use records, oldest first
     const answered = new Set(); // tool_use_ids that received a result
@@ -165,8 +191,11 @@ function readTranscript(file) {
     const pending = last && !answered.has(last.id) ? last : null;
 
     return {
-        sessionId, cwd, gitBranch, lastRole, lastTs,
+        // A tail whose records carry no sessionId still names its session: the
+        // transcript file is named for it.
+        sessionId: sessionId || (partial ? path.basename(file, '.jsonl') : null), cwd, gitBranch, lastRole, lastTs,
         transcript: file,
+        ...(partial ? { partial: true } : {}),
         panelCount: calls.length,
         pending: pending && {
             askedAt: pending.ts,
@@ -305,11 +334,14 @@ function loadHeartbeats() {
     } catch { return new Map(); }   // module absent - everything stays unknown
 }
 
-function scanFleet(days) {
+// `deadline` (epoch ms) stops the scan between files once passed, and the
+// result then carries `cutShort: true`: its sessions are a subset, so a caller
+// must not prune anything by their absence.
+function scanFleet(days, { deadline = Infinity } = {}) {
     const cutoff = Date.now() - days * 864e5;
     if (!fs.existsSync(ROOT)) return { population: { dirs: 0, transcripts: 0, withPanels: 0, blocked: 0, addressable: 0 }, sessions: [] };
 
-    let scannedDirs = 0, scannedFiles = 0;
+    let scannedDirs = 0, scannedFiles = 0, cutShort = false;
     const sessions = [];
     const index = loadSessionIndex();
 
@@ -319,7 +351,7 @@ function scanFleet(days) {
     // an unrecognised state must never fall through to the confident reading.
     const beats = loadHeartbeats();
 
-    for (const dir of fs.readdirSync(ROOT)) {
+    scan: for (const dir of fs.readdirSync(ROOT)) {
         const d = path.join(ROOT, dir);
         let st; try { st = fs.statSync(d); } catch { continue; }
         if (!st.isDirectory()) continue;
@@ -330,6 +362,7 @@ function scanFleet(days) {
             const p = path.join(d, f);
             let fst; try { fst = fs.statSync(p); } catch { continue; }
             if (fst.mtimeMs < cutoff) continue;
+            if (Date.now() > deadline) { cutShort = true; break scan; }
             scannedFiles++;
 
             const rec = readTranscript(p);
@@ -367,6 +400,7 @@ function scanFleet(days) {
             // If this is 0 the board is read-only: nothing can be messaged.
             addressable: sessions.filter((s) => s.addressableId).length,
         },
+        ...(cutShort ? { cutShort: true } : {}),
         sessions,
     };
 }
