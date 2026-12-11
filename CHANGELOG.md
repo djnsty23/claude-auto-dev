@@ -1,5 +1,20 @@
 # Changelog
 
+## [8.207.0]
+
+### Unslop
+
+- **Added:** three rules that look inside dialogs, menus, popovers and fixed
+  layers, where a floating chat panel shipped crushed:
+  - `CRUSHED-TEXT`: text or a placeholder wrapping to 3 or more lines of
+    under 6 characters, or a text input with under 160px for its text.
+  - `UNDERFILLED`: a scroller, form or list using under 70% of its parent's
+    width, off-centre, with nothing beside it.
+  - `NATIVE-SCROLLBAR`: a scrollbar wider than 8px. Headless Chromium draws
+    none, so the bar is predicted from the computed style.
+- Each capture prints its panel population, and the report has a per-width
+  panel table. `--no-panels` skips the three rules.
+
 ## [8.206.0]
 
 ### Cheap review
