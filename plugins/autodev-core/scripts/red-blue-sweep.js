@@ -797,99 +797,129 @@ const VOCAB = new Set([
   'unauthorized', 'forbidden', 'not_found',
   'no-store', 'no-cache', 'same-origin', 'include', 'omit', 'cors', 'json', 'text', 'blob', 'arraybuffer', 'asc', 'desc',
 ]);
-/** A lowercase key: a header, column, table, setting or event name. */
-const KEY_WORD = /^[a-z][a-z0-9]*(?:[-_.:][a-z0-9]+)*$/;
-/** Every segment is letters then at most three digits: x-cron-key, sha256, OAuth, SUPABASE_URL. Never x9kq2mz. */
-const wordish = (s) => s.split(/[-_.:]/).every((g) => g !== '' && /^[A-Z]*[a-z]*\d{0,3}$/.test(g) && /[A-Za-z]/.test(g) && sayable(g.replace(/\d+$/, '')));
-/** Letters a person could say: from 6 letters, a vowel in every four and no run of four consonants. Random letters rarely are. */
-function sayable(w) {
-  const l = w.toLowerCase();
-  if (l.length < 6) return true;
-  const vowels = (l.match(/[aeiouy]/g) || []).length;
-  return vowels * 4 >= l.length && !/[^aeiouy]{4}/.test(l);
+/*
+ * No exemption for plain words. A shape cannot tell a word from a passphrase
+ * made of words, so a string is shown only as a vocabulary value, or as a path,
+ * URL or module specifier whose every part outside a fixed vocabulary is masked.
+ * The vocabularies are framework and vendor words, never read from a target.
+ */
+const SEG_VOCAB = new Set([
+  'app', 'api', 'pages', 'src', 'lib', 'libs', 'components', 'component', 'ui', 'hooks', 'utils', 'util', 'helpers', 'server', 'client',
+  'services', 'service', 'actions', 'action', 'middleware', 'proxy', 'route', 'routes', 'page', 'layout', 'loading', 'error', 'not-found',
+  'template', 'default', 'global-error', 'opengraph-image', 'icon', 'sitemap', 'robots', 'manifest', 'supabase', 'migrations', 'functions',
+  'function', 'edge', 'config', 'configs', 'types', 'type', 'auth', 'admin', 'webhook', 'webhooks', 'cron', 'crons', 'jobs', 'job', 'health',
+  'login', 'logout', 'signin', 'signup', 'sign-in', 'sign-up', 'sign-out', 'register', 'callback', 'oauth', 'session', 'sessions', 'users',
+  'user', 'me', 'profile', 'profiles', 'account', 'accounts', 'settings', 'billing', 'checkout', 'payments', 'payment', 'subscribe',
+  'subscription', 'subscriptions', 'stripe', 'invoices', 'orders', 'order', 'products', 'product', 'cart', 'dashboard', 'public', 'static',
+  'assets', 'styles', 'db', 'database', 'models', 'model', 'schema', 'schemas', 'tests', 'test', '__tests__', 'spec', 'scripts', 'index',
+  'main', 'handler', 'handlers', 'next', 'vite', 'tailwind', 'postcss', 'eslint', 'tsconfig', 'upload', 'uploads', 'download', 'files',
+  'file', 'images', 'image', 'media', 'search', 'posts', 'post', 'comments', 'comment', 'blog', 'docs', 'events', 'event', 'notifications',
+  'email', 'emails', 'mail', 'send', 'invite', 'invites', 'team', 'teams', 'org', 'orgs', 'members', 'member', 'projects', 'project',
+  'tasks', 'task', 'items', 'item', 'data', 'export', 'import', 'reset', 'verify', 'password', 'token', 'tokens', 'refresh', 'keys', 'key',
+  'status', 'ping', 'version', 'internal', 'integrations', 'analytics', 'stats', 'metrics', 'report', 'reports', 'chat', 'messages',
+  'message', 'ai', 'generate', 'preview', 'share', 'sync', 'queue', 'worker', 'workers', 'trpc', 'graphql', 'og', 'feed', 'rss', 'home',
+  'about', 'contact', 'pricing', 'terms', 'privacy', 'help', 'support', 'onboarding', 'edit', 'new', 'create', 'update', 'delete', 'list',
+  'history', 'logs', 'audit', 'permissions', 'roles', 'role', 'policies', 'storage', 'bucket', 'realtime', 'channel', 'otp', 'mfa',
+  'confirm', 'cache', 'revalidate', 'draft', 'redirect', 'go', 'link', 'links', 'out', 'next.config', 'middleware.config',
+]);
+const PARAM_VOCAB = new Set(['id', 'ids', 'slug', 'slugs', 'uuid', 'userId', 'user_id', 'orgId', 'org_id', 'teamId', 'team_id', 'projectId',
+  'project_id', 'postId', 'post_id', 'path', 'rest', 'all', 'lang', 'locale', 'page', 'token', 'code', 'name', 'type', 'handle', 'username']);
+const HOST_VOCAB = new Set(['api', 'www', 'app', 'auth', 'cdn', 'static', 'assets', 'admin', 'dashboard', 'docs', 'status', 'mail', 'smtp',
+  'login', 'accounts', 'oauth', 'graph', 'hooks', 'storage', 'files', 'images', 'media', 'eu', 'us', 'dev', 'staging', 'sandbox', 'test',
+  'connect', 'checkout', 'billing', 'events', 'analytics', 'realtime', 'db', 'rest', 'gateway', 'localhost',
+  'supabase', 'vercel', 'stripe', 'github', 'githubusercontent', 'google', 'googleapis', 'gstatic', 'openai', 'anthropic', 'resend',
+  'sendgrid', 'twilio', 'slack', 'discord', 'cloudflare', 'amazonaws', 'firebaseio', 'sentry', 'posthog', 'upstash', 'spotify', 'facebook',
+  'instagram', 'linkedin', 'youtube', 'tiktok', 'apple', 'microsoft', 'example', 'netlify', 'clerk', 'auth0', 'paypal', 'shopify',
+  'mailgun', 'postmark', 'jsdelivr', 'unpkg', 'w3', 'npmjs']);
+const TLDS = new Set(['com', 'org', 'net', 'io', 'dev', 'app', 'co', 'ai', 'so', 'sh', 'me', 'uk', 'de', 'eu', 'ro', 'fr', 'nl', 'es',
+  'it', 'ca', 'au', 'jp', 'edu', 'gov', 'info', 'cloud', 'xyz', 'local', 'test', 'internal']);
+const PACKAGES = new Set([
+  'next', 'react', 'react-dom', 'zod', 'stripe', '@supabase/supabase-js', '@supabase/ssr', '@supabase/auth-helpers-nextjs', '@vercel/og',
+  '@vercel/analytics', '@vercel/kv', '@vercel/blob', '@vercel/postgres', 'openai', '@anthropic-ai/sdk', 'resend', 'nodemailer',
+  'jsonwebtoken', 'jose', 'bcrypt', 'bcryptjs', 'uuid', 'nanoid', 'axios', 'node-fetch', 'express', 'cors', 'helmet', 'cookie',
+  'cookies-next', 'next-auth', 'lucide-react', 'clsx', 'tailwind-merge', 'date-fns', 'dayjs', 'lodash', 'pg', 'postgres', 'mysql2',
+  'mongoose', 'mongodb', '@prisma/client', 'drizzle-orm', '@upstash/redis', '@upstash/ratelimit', 'ioredis', 'redis', 'firebase',
+  'firebase-admin', 'googleapis', '@aws-sdk/client-s3', 'svix', 'twilio', '@sendgrid/mail', '@sentry/nextjs', 'posthog-js', 'posthog-node',
+  'sharp', 'formidable', 'multer', 'busboy', '@tanstack/react-query', 'swr', 'server-only', 'client-only', 'next-intl', 'sonner',
+  'framer-motion', 'motion', '@clerk/nextjs', '@trpc/server', '@trpc/client', 'superjson', 'ws', 'ai', '@ai-sdk/openai',
+  '@ai-sdk/anthropic', '@stripe/stripe-js', 'react-hook-form', '@hookform/resolvers', 'ms', 'qs', 'cheerio', 'dotenv', 'yaml',
+  'papaparse', 'pdf-lib', '@react-email/components',
+]);
+const BUILTINS = new Set(require('module').builtinModules.filter((m) => !m.startsWith('_')));
+const SHOWN_EXT = /(?:\.d)?\.(?:[cm]?[jt]sx?|sql|json|md|ya?ml|toml|css|html|txt)$/;
+/** One path segment a model may read: a vocabulary word (with an extension), a (group), a version, a known [param] or :param, * or a dot. */
+function segKnown(g) {
+  if (g === '*' || g === '.' || g === '..' || /^v\d{1,2}$/.test(g)) return true;
+  const grp = /^\(([a-z-]+)\)$/.exec(g);
+  if (grp) return SEG_VOCAB.has(grp[1]);
+  const prm = /^\[{1,2}(?:\.{3})?([A-Za-z_]+)\]{1,2}((?:\.[a-z]{1,4}){0,2})$/.exec(g);
+  if (prm) return PARAM_VOCAB.has(prm[1]) && (!prm[2] || SHOWN_EXT.test(prm[2]));
+  const col = /^:([A-Za-z_]+)$/.exec(g);
+  if (col) return PARAM_VOCAB.has(col[1]);
+  const ext = SHOWN_EXT.exec(g);
+  const stem = (ext ? g.slice(0, ext.index) : g).replace(/^_/, '');
+  return SEG_VOCAB.has(stem);
 }
-/** A path parameter name: camelCase or snake_case words of two letters or more. */
-const PARAM = '[a-z]{2,}(?:[A-Z][a-z]{2,}){0,3}|[a-z]{2,}(?:_[a-z]{2,}){0,3}';
-/** A path word: lowercase words joined by - or _. A file name may also be camelCase or PascalCase humps of three letters or more. */
-const PATH_WORD = '[a-z]+(?:[-_][a-z]+){0,3}';
-const FILE_WORD = `${PATH_WORD}|[a-z]{2,}(?:[A-Z][a-z]{2,}){1,4}|[A-Z][a-z]{2,}(?:[A-Z][a-z]{2,}){0,4}`;
-const segShape = (word) => new RegExp(`^(?:[_@]?(?:${word})(?:\\.[a-z]{1,8}){0,3}|\\((?:${word})\\)|v\\d{1,2}|\\[{1,2}(?:\\.{3})?(?:${PARAM})\\]{1,2}(?:\\.[a-z]{1,8}){0,2}|:(?:${PARAM})|\\*|\\.{1,2})$`);
-/** A segment of a route path in a string literal. */
-const PATH_SEG = segShape(PATH_WORD);
-/** A segment of a file path in a header the model reads. */
-const FILE_SEG = segShape(FILE_WORD);
-/** A name in a key position is kept only as a plain lowercase key. Never TitleCase, UPPER or mixed. */
-const keyName = (raw) => KEY_WORD.test(raw) && wordish(raw);
-const MODULE_SPEC = /^(?:(?:node:)?(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9._@-]+)*|\.{1,2}(?:\/[A-Za-z0-9._@()[\]-]+)*\/?|@\/[A-Za-z0-9._@()[\]/-]+)$/;
-const JS_KEY_METHODS = new Set(['get', 'set', 'has', 'delete', 'getAll', 'append', 'from', 'select', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'like', 'ilike', 'is', 'in', 'contains', 'containedBy', 'order', 'rpc', 'channel', 'on', 'off', 'once', 'emit', 'filter', 'not', 'textSearch', 'createHash', 'createHmac', 'getItem', 'setItem', 'removeItem', 'getHeader', 'setHeader', 'header', 'cookie', 'addEventListener', 'removeEventListener', 'table', 'bucket', 'schema', 'env', 'param', 'query']);
-const NOT_A_KEY_RECEIVER = /^(?:Buffer|Array|Uint8Array|Int8Array|Uint16Array|Uint32Array|String|Object)$/;
-const SQL_KEY_FUNCS = new Set(['current_setting', 'set_config', 'to_regclass', 'nextval', 'currval', 'setval']);
-const SQL_SET_WORDS = new Set(['default', 'local', 'on', 'off', 'true', 'false', 'null', 'public']);
-
-/** A route path whose every segment is a word, a version, a parameter or a file name: '/api/users/[id]'. */
-function isRoutePath(s) {
-  if (s.length > 120 || s[0] !== '/') return false;
+/** A segment as shown: itself when known, else <seg> keeping a known extension. */
+function shownSeg(g) {
+  if (g.length <= 64 && segKnown(g)) return g;
+  const ext = SHOWN_EXT.exec(g);
+  return ext && ext.index > 0 ? `<seg>${ext[0]}` : '<seg>';
+}
+/** A route path shown segment by segment: '/api/users/[id]' stays, '/api/<seg>' hides the rest. */
+function shownRoute(s) {
+  if (s[0] !== '/' || s.length > 200 || /[\r\n]/.test(s)) return false;
   const segs = s.slice(1).split('/');
-  if (segs.length > 10) return false;
-  return segs.every((g, k) => (g === '' ? k === segs.length - 1 : g.length <= 24 && PATH_SEG.test(g) && g.split(/[^A-Za-z]+/).every(sayable)));
+  if (segs.length > 12) return false;
+  return `/${segs.map((g) => (g === '' ? g : shownSeg(g))).join('/')}`;
 }
-/** http(s) or ws(s), a host of word labels, an optional port, a route path: no user, no query, no fragment. */
-function isPlainUrl(s) {
-  const m = /^(?:https?|wss?):\/\/([a-z0-9.-]+)(?::\d{2,5})?(\/[^\s?#@]*)?$/.exec(s);
+/** http(s) or ws(s) with no user, query or fragment. Unknown host labels show as <host>, an IP as <ip>, unknown segments as <seg>. */
+function shownUrl(s) {
+  const m = /^((?:https?|wss?):\/\/)([a-z0-9.-]+)(:\d{2,5})?(\/[^\s?#@]*)?$/.exec(s);
   if (!m || s.length > 200) return false;
-  const labels = m[1].split('.');
+  const labels = m[2].split('.');
   const ip = labels.length === 4 && labels.every((l) => /^\d{1,3}$/.test(l));
-  if (!ip && !labels.every((l) => /^[a-z]+(?:-[a-z]+)*\d{0,3}$/.test(l) && l.length <= 32 && l.replace(/\d+$/, '').split('-').every(sayable))) return false;
-  return !m[2] || isRoutePath(m[2]);
+  const host = ip ? '<ip>' : labels.map((l, k) => ((k > 0 && k === labels.length - 1 && TLDS.has(l)) || HOST_VOCAB.has(l) ? l : '<host>')).join('.');
+  const route = m[4] ? shownRoute(m[4]) : '';
+  return route === false ? false : m[1] + host + (m[3] || '') + route;
 }
-const shapeKept = (raw) => raw === '' || VOCAB.has(raw) || VOCAB.has(raw.trim()) || isRoutePath(raw) || isPlainUrl(raw);
+/** A string as a model may read it: a vocabulary value, or a path or URL with unknown parts masked. Else false. */
+function shownLiteral(raw) {
+  if (raw === '' || VOCAB.has(raw) || VOCAB.has(raw.trim())) return raw;
+  if (raw[0] === '/') return shownRoute(raw);
+  return shownUrl(raw);
+}
 const nl = (s) => s.replace(/[^\n]/g, '');
 const START = { t: 'start', v: '' };
 const tok = (sig, k) => sig[sig.length - k] || START;
+const MODULE_SPEC = /^(?:(?:node:)?(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9._@-]+)*|\.{1,2}(?:\/[A-Za-z0-9._@()[\]-]+)*\/?|@\/[A-Za-z0-9._@()[\]/-]+)$/;
+/** A module specifier as shown: a known package or builtin by name, else <pkg>, and every later segment through shownSeg. */
+function shownSpec(raw) {
+  if (raw.length > 160 || !MODULE_SPEC.test(raw)) return false;
+  if (raw[0] === '.' || raw.startsWith('@/')) return raw.split('/').map((g, k) => (k === 0 || g === '' ? g : shownSeg(g))).join('/');
+  const m = /^(node:)?((?:@[^/]+\/)?[^/]+)((?:\/.*)?)$/.exec(raw);
+  if (!m) return false;
+  const known = m[1] ? BUILTINS.has(m[2]) : PACKAGES.has(m[2]) || BUILTINS.has(m[2]);
+  return (known ? (m[1] || '') + m[2] : '<pkg>') + m[3].split('/').map((g, k) => (k === 0 ? '' : shownSeg(g))).join('/');
+}
+const SQL_SET_WORDS = new Set(['default', 'local', 'on', 'off', 'true', 'false', 'null', 'public']);
 
-/** Is this JS string literal kept? Decided by the node that holds it, never by a token window. */
+/** A JS string literal as shown: a vocabulary value, a masked path or URL, a masked module specifier, else false. */
 function keepJs(ts, node, raw) {
-  if (shapeKept(raw)) return true;
+  const lit = shownLiteral(raw);
+  if (lit !== false) return lit;
   const p = node.parent;
   if (!p) return false;
-  const spec = () => raw.length <= 160 && MODULE_SPEC.test(raw);
-  if ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === node) return spec();
-  if (ts.isExternalModuleReference(p)) return spec();
-  if (ts.isLiteralTypeNode(p) && p.parent && ts.isImportTypeNode(p.parent)) return spec();
-  if (raw.length > 160) return false;
-  if (ts.isCallExpression(p) && p.arguments[0] === node) {
-    const callee = p.expression;
-    if ((ts.isIdentifier(callee) && callee.text === 'require') || callee.kind === ts.SyntaxKind.ImportKeyword) return spec();
-    if (raw.length > 48) return false;
-    // The first argument of a keyed method: headers.get('x-cron-key'), .eq('user_id', v), .from('profiles').
-    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.name) && JS_KEY_METHODS.has(callee.name.text)) {
-      const m = callee.name.text;
-      if (m === 'from' && ts.isIdentifier(callee.expression) && NOT_A_KEY_RECEIVER.test(callee.expression.text)) return false;
-      if (m === 'select') return /^[a-z0-9_*,.()!:\s-]+$/.test(raw) && raw.split(/[^a-z0-9_]+/).every((w) => w === '' || wordish(w));
-      return keyName(raw);
-    }
-    return false;
-  }
-  if (raw.length > 48) return false;
-  // An object key: { 'x-api-key': value }. A member index: row['email'].
-  if (ts.isPropertyAssignment(p) && p.name === node) return keyName(raw);
-  if (ts.isElementAccessExpression(p) && p.argumentExpression === node) return keyName(raw);
-  return false;
+  const spec = ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === node)
+    || ts.isExternalModuleReference(p)
+    || (ts.isLiteralTypeNode(p) && p.parent && ts.isImportTypeNode(p.parent))
+    || (ts.isCallExpression(p) && p.arguments[0] === node && ((ts.isIdentifier(p.expression) && p.expression.text === 'require') || p.expression.kind === ts.SyntaxKind.ImportKeyword));
+  return spec ? shownSpec(raw) : false;
 }
 
-/** A file path as a model sees it: each segment that fails the path-literal shape is shown as <seg>. */
+/** A file path as a model sees it: each segment through shownSeg. */
 function shownPath(rel) {
-  return String(rel).split('/').map((g) => (g.length <= 40 && FILE_SEG.test(g) ? g : '<seg>')).join('/');
-}
-
-/** Is this SQL string kept? A setting name, a JSON key, a vocabulary word, a path or URL. */
-function keepSql(raw, sig) {
-  if (shapeKept(raw)) return true;
-  const t1 = tok(sig, 1);
-  const t2 = tok(sig, 2);
-  if (raw.length > 63 || !KEY_WORD.test(raw) || !wordish(raw)) return false;
-  if (t1.t === 'op' && ['->', '->>', '#>', '#>>', '?', '?|', '?&'].includes(t1.v)) return true;
-  return t1.v === '(' && t2.t === 'id' && SQL_KEY_FUNCS.has(t2.v.toLowerCase());
+  return String(rel).split('/').map(shownSeg).join('/');
 }
 
 /** A name made of fragments: from 6 characters with runs under 2 on average (nW8zB3q), from 12 under 2.5 (Tq7vR2mK9pLx4nW8). */
@@ -959,7 +989,7 @@ function lexJs(src, rel = 'file.ts') {
     const g = src.slice(at, to);
     out.push(g.replace(/\S[^\r\n]*/g, () => { counts.comments += 1; return `/* ${MARK.comment} */`; }));
   };
-  const text = (inner) => (inner === '' || shapeKept(inner) ? (inner && (counts.kept += 1), inner) : MARK.str + nl(inner));
+  const text = (inner) => { const v = shownLiteral(inner); if (v === false) return MARK.str + nl(inner); if (inner) counts.kept += 1; return v; };
   for (let k = 0; k < leaves.length; k += 1) {
     const t = leaves[k];
     const start = t.getStart(sf);
@@ -980,7 +1010,8 @@ function lexJs(src, rel = 'file.ts') {
       const q = raw[0];
       const inner = raw.slice(1, -1);
       counts.strings += 1;
-      if (keepJs(ts, t, inner)) { counts.kept += 1; out.push(raw); } else out.push(q + MARK.str + q + nl(inner));
+      const shown = keepJs(ts, t, inner);
+      if (shown !== false) { counts.kept += 1; out.push(q + shown + q + nl(inner)); } else out.push(q + MARK.str + q + nl(inner));
     } else if (t.kind === K.NoSubstitutionTemplateLiteral) {
       counts.strings += 1;
       out.push(`\`${text(raw.slice(1, -1))}\``);
@@ -1008,20 +1039,73 @@ function lexJs(src, rel = 'file.ts') {
   return { text: out.join(''), counts };
 }
 
-/** Is the next word the value of SET name TO / = in a SET or ALTER statement? */
-function setValue(stmt, t1) {
-  const head = stmt[0];
-  return (head === 'set' || head === 'alter') && stmt.includes('set') && t1.t !== 'str' && (String(t1.v).toLowerCase() === 'to' || t1.v === '=');
+/**
+ * Is the next token a value of SET name TO / = ? In SET, ALTER ... SET and the SET clause of
+ * CREATE FUNCTION or PROCEDURE, and after a comma that follows such a value. Never UPDATE ... SET.
+ */
+function setValue(stmt) {
+  if (!['set', 'alter', 'create'].includes(stmt[0])) return false;
+  const n = stmt.length;
+  const last = stmt[n - 1];
+  if (last === ',') return stmt[n - 2] === '<val>';
+  if (last !== 'to' && last !== '=') return false;
+  const name = (t) => typeof t === 'string' && /^(?:[a-z_][a-z0-9_$]*|"[^"]*")$/.test(t);
+  let k = n - 2;
+  if (!name(stmt[k])) return false;
+  k -= 1;
+  while (stmt[k] === '.' && name(stmt[k - 1])) k -= 2;
+  if (stmt[k] === 'local' || stmt[k] === 'session') k -= 1;
+  return stmt[k] === 'set';
 }
 
-/** The LANGUAGE of a function or DO body: named before the body or after it, up to the next semicolon. DO defaults to plpgsql. */
-function bodyLanguage(stmt, src, after, word) {
-  const k = stmt.indexOf('language');
-  if (k >= 0 && stmt[k + 1]) return String(stmt[k + 1]).replace(/'/g, '').toLowerCase();
-  const end = src.indexOf(';', after);
-  const m = /\blanguage\s+'?([A-Za-z0-9_]+)/i.exec(src.slice(after, end < 0 ? src.length : end));
-  if (m) return m[1].toLowerCase();
-  return /^do$/i.test(word) ? 'plpgsql' : '';
+/** The words of SQL from i to the next top-level semicolon, comments skipped. Null when the tail has a backslash or a dollar quote. */
+function sqlTail(src, i) {
+  const out = [];
+  const n = src.length;
+  while (i < n) {
+    const c = src[i];
+    if (/\s/.test(c)) { i += 1; continue; }
+    if (c === ';') break;
+    if (c === '\\' || c === '$') return null;
+    if (c === '-' && src[i + 1] === '-') { const e = src.indexOf('\n', i); i = e < 0 ? n : e; continue; }
+    if (c === '/' && src[i + 1] === '*') {
+      let d = 1;
+      i += 2;
+      while (i < n && d) {
+        if (src[i] === '/' && src[i + 1] === '*') { d += 1; i += 2; } else if (src[i] === '*' && src[i + 1] === '/') { d -= 1; i += 2; } else i += 1;
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < n && !(src[j] === c && src[j + 1] !== c)) j += src[j] === c ? 2 : 1;
+      out.push(c === "'" ? '<str>' : '<qid>');
+      i = j + 1;
+      continue;
+    }
+    const w = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(src.slice(i, i + 200));
+    if (w) { out.push(w[0].toLowerCase()); i += w[0].length; continue; }
+    out.push(c);
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Is a $$ body SQL that the lexer may read? Only when every LANGUAGE in the statement, before the
+ * body or after it, names bare sql or plpgsql, or when a DO names none. Anything else is a string.
+ */
+function bodyIsSql(stmt, src, after, word) {
+  const tail = sqlTail(src, after);
+  if (tail === null) return false;
+  const words = stmt.concat(tail);
+  let named = false;
+  for (let k = 0; k < words.length; k += 1) {
+    if (words[k] !== 'language') continue;
+    named = true;
+    if (words[k + 1] !== 'sql' && words[k + 1] !== 'plpgsql') return false;
+  }
+  return named || /^do$/i.test(word);
 }
 
 /** Lexes SQL, Postgres dialect. A $$ body after AS or DO in sql or plpgsql is code and is lexed again; any other is a string. */
@@ -1040,6 +1124,16 @@ function lexSql(src, depth = 0) {
     if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
     // psql meta-commands (\set, \copy, the \. that ends COPY data) are not SQL.
     if (c === '\\') return fail('backslash');
+    // MySQL comments and identifiers: a .sql file in another dialect is held, never read as Postgres.
+    if (c === '`' || (c === '/' && src[i + 1] === '*' && src[i + 2] === '!')) return fail('mysql syntax');
+    // Postgres uses # for XOR after an operand and for plpgsql directives at a line start; any other # opens a MySQL comment.
+    if (c === '#') {
+      const last = sig[sig.length - 1];
+      const operand = !!last && (['str', 'id', 'num'].includes(last.t) || last.v === ')' || last.v === ']');
+      const lineStart = /(?:^|\n)[ \t]*$/.test(src.slice(Math.max(0, i - 200), i));
+      const directive = /^#(?:variable_conflict|print_strict_params|option)\b/.test(src.slice(i, i + 24));
+      if (lineStart ? !directive : (!operand && /\s/.test(src[i + 1] || ''))) return fail('mysql syntax');
+    }
     if (c === '-' && src[i + 1] === '-') {
       const e = src.indexOf('\n', i);
       out.push(`-- ${MARK.comment}`);
@@ -1067,15 +1161,18 @@ function lexSql(src, depth = 0) {
       for (;;) {
         if (j >= n) return fail('unterminated string');
         if (backslash && src[j] === '\\') { j += 2; continue; }
+        // A backslash before a quote ends the string here in Postgres and not in MySQL, so the reading is ambiguous: hold.
+        if (src[j] === '\\' && src[j + 1] === "'") return fail('backslash');
         if (src[j] === "'") { if (src[j + 1] === "'") { j += 2; continue; } break; }
         j += 1;
       }
       const raw = src.slice(q + 1, j);
-      const keep = !pre && keepSql(raw, sig);
+      const value = setValue(stmt);
+      const shown = !pre && !value && shownLiteral(raw);
       counts.strings += 1;
-      if (keep) { counts.kept += 1; out.push(`'${raw}'`); } else out.push(`${pre ? pre[0] : ''}'${MARK.str}'${nl(raw)}`);
+      if (shown !== false) { counts.kept += 1; out.push(`'${shown}'`); } else out.push(`${pre ? pre[0] : ''}'${MARK.str}'${nl(raw)}`);
       push('str', raw);
-      stmt.push('<str>');
+      stmt.push(value ? '<val>' : '<str>');
       i = j + 1;
       continue;
     }
@@ -1088,10 +1185,11 @@ function lexSql(src, depth = 0) {
       }
       const raw = src.slice(i + 1, j);
       // SET x = "value" takes the identifier as the value, so it is redacted like a bare word there.
-      const keep = !setValue(stmt, tok(sig, 1)) && raw.length <= 63 && /^[a-z_][a-z0-9_]*$/.test(raw) && wordish(raw.replace(/^_+/, ''));
+      const value = setValue(stmt);
+      const keep = !value && raw.length <= 63 && /^[A-Za-z_][A-Za-z0-9_$]*$/.test(raw) && !randomName(raw);
       out.push(keep ? `"${raw}"` : `"${MARK.str}"${nl(raw)}`);
       push('id', raw);
-      stmt.push(raw.toLowerCase());
+      stmt.push(value ? '<val>' : `"${raw.toLowerCase()}"`);
       i = j + 1;
       continue;
     }
@@ -1101,7 +1199,7 @@ function lexSql(src, depth = 0) {
       if (close < 0) return fail('unterminated dollar quote');
       const body = src.slice(i + tag[0].length, close);
       const before = tok(sig, 1);
-      if (before.t === 'id' && /^(?:as|do)$/i.test(before.v) && /^(?:sql|plpgsql)$/.test(bodyLanguage(stmt, src, close + tag[0].length, before.v))) {
+      if (before.t === 'id' && /^(?:as|do)$/i.test(before.v) && bodyIsSql(stmt, src, close + tag[0].length, before.v)) {
         const inner = lexSql(body, depth + 1);
         if (inner.error) return inner;
         for (const k of Object.keys(counts)) counts[k] += inner.counts[k];
@@ -1131,10 +1229,11 @@ function lexSql(src, depth = 0) {
       // A bare value after SET name TO / = in a SET or ALTER statement is a value, not a name.
       // COPY ... FROM stdin is followed by raw data rows, which no lexer can tell from code.
       if (lw === 'stdin' && stmt[0] === 'copy') return fail('copy data');
-      const isValue = setValue(stmt, tok(sig, 1)) && !SQL_SET_WORDS.has(lw);
+      const value = setValue(stmt);
+      const isValue = value && !SQL_SET_WORDS.has(lw);
       if (isValue) { out.push(`'${MARK.str}'`); counts.strings += 1; } else out.push(randomName(word) ? '<id>' : word);
       push('id', word);
-      stmt.push(lw);
+      stmt.push(value ? '<val>' : lw);
       i += word.length;
       continue;
     }
@@ -2087,7 +2186,8 @@ function loadFinding(id) {
 
 /** What blue is allowed to know: the finding and its reproduction. Not red's model, not its reasoning. */
 function blueView(f) {
-  return { id: f.id, target: f.target, class: f.class, severity: f.severity, path: f.path, line: f.line, claim: f.claim, reproduction: f.reproduction };
+  const claim = f.source === 'static' ? `gate rule ${f.class} fires at line ${f.line}` : f.claim;
+  return { id: f.id, target: f.target, class: f.class, severity: f.severity, path: f.path, line: f.line, claim, reproduction: f.reproduction };
 }
 
 const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
