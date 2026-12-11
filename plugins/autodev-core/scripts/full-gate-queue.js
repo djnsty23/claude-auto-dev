@@ -1077,7 +1077,7 @@ A waiter queues in every lane and takes the first it reaches the head of.
 When \`npm run gate\` takes the lock itself (tooling/gate-lock.js), run it
 alone: it queues through this script. Otherwise, in ONE background script
 so the pid lives throughout:
-  node full-gate-queue.js wait --pid "$PID" --what "..."
+  node full-gate-queue.js wait --pid "$PID" --what "..." || exit $?   # 4: not needed, nothing queued
   AUTODEV_GATE_LOCK=0 npm run gate; code=$?
   node full-gate-queue.js release --pid "$PID"
 

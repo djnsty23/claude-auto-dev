@@ -105,7 +105,7 @@ generation time over the rules on disk:
 
 | variant | bytes | dated claims kept |
 |---|---|---|
-| A  full body | 126,910 | 16 of 16 |
+| A  full body | 126,921 | 16 of 16 |
 | B  description + first paragraph + dated PARAGRAPHS + Never/Always ← emitted | 21,428 | 16 of 16 |
 | B′ same, but dated LINES instead of paragraphs | 15,856 | 0 of 16 |
 | C  description only | 7,250 | 0 of 16 |
