@@ -221,19 +221,20 @@ for (const [name, text, secret, file = 'app/api/ex/route.ts'] of exemptions) {
   const r = R.redactSource(file, text);
   check(`exemption still redacts: ${name}`, r.held || !r.text.includes(secret), r.held || r.text.split(secret).join('<SECRET>'));
 }
-// And the exemptions do keep what they are for, so the code stays readable.
+// What a model still reads. Round 5 dropped the word exemption: a key in a key position is a
+// marker, and a path or URL keeps only known framework and vendor words.
 const kept = [
   ["import { createClient } from '@supabase/supabase-js';", "'@supabase/supabase-js'"],
   ["const res = await fetch('/api/users/[id]/posts');", "'/api/users/[id]/posts'"],
-  ["await fetch('https://api.stripe.com/v1/charges');", "'https://api.stripe.com/v1/charges'"],
-  ["const key = req.headers.get('x-cron-key');", "'x-cron-key'"],
-  ["const { data } = await supabase.from('profiles').select('id, email').eq('user_id', id);", "'profiles').select('id, email').eq('user_id'"],
+  ["await fetch('https://api.stripe.com/v1/charges');", "'https://api.stripe.com/v1/<seg>'"],
+  ["const key = req.headers.get('x-cron-key');", "req.headers.get('<str>')"],
+  ["const { data } = await supabase.from('profiles').select('id, email').eq('user_id', id);", "from('<str>').select('<str>').eq('<str>', id)"],
   ["if (req.method !== 'POST') return deny();", "'POST'"],
-  ["select current_setting('request.jwt.claims', true)::json ->> 'sub';", "'sub'", 'supabase/migrations/1_x.sql'],
+  ["select current_setting('request.jwt.claims', true)::json ->> 'sub';", "->> '<str>'", 'supabase/migrations/1_x.sql'],
 ];
 for (const [text, piece, file = 'app/api/ex/route.ts'] of kept) {
   const r = R.redactSource(file, text);
-  check(`exemption keeps: ${piece}`, !r.held && r.text.includes(piece), r.held || r.text);
+  check(`exemption shows: ${piece}`, !r.held && r.text.includes(piece), r.held || r.text);
 }
 
 // Lexer blind spots: each either holds the file or leaves the secret out.
@@ -313,10 +314,10 @@ const VULNS = {
   'app/api/login/route.ts': [`export async function GET(req: Request) {`, `  const next = new URL(req.url).searchParams.get('next');`, `  return Response.redirect(next);`, `}`],
 };
 const VULN_CODE = [
-  ["missing auth check: the delete runs with no session read", "await supabase.from('profiles').delete().eq('id', params.id);"],
+  ["missing auth check: the delete runs with no session read", "await supabase.from('<str>').delete().eq('<str>', params.id);"],
   ['SQL injection by concatenation', 'await db.query("<str>" + q + "<str>");'],
-  ['the injected value comes from the query string', "searchParams.get('q');"],
-  ['open redirect: the redirect takes the next parameter', "const next = new URL(req.url).searchParams.get('next');"],
+  ['the injected value comes from the query string', "searchParams.get('<str>');"],
+  ['open redirect: the redirect takes a query parameter', "const next = new URL(req.url).searchParams.get('<str>');"],
   ['open redirect: the value reaches Response.redirect', 'return Response.redirect(next);'],
 ];
 
@@ -360,7 +361,10 @@ async function e2e() {
     const red = await run(['red', 'acc', '--no-intel', '--no-deps']);
     const redBody = bodies.join(NL);
     const pop = red.j.population || { heldBy: { type: {} } };
-    const sentPaths = where.filter((rel) => redBody.includes(`=== ${R.shownPath(rel)}`));
+    // Masked headers repeat (app/api/<seg>/route.ts), so each header is counted as often as it occurs.
+    const perHeader = {};
+    for (const rel of where) { const h = `=== ${R.shownPath(rel)}`; perHeader[h] = (perHeader[h] || 0) + 1; }
+    const sentPaths = { length: Object.entries(perHeader).reduce((n, [h, k]) => n + Math.min(k, redBody.split(h).length - 1), 0) };
     check('e2e: red ran and called the provider once', red.code === 0 && bodies.length === 1, `exit ${red.code} calls ${bodies.length} ${red.err.slice(0, 200)}`);
     check('e2e: at least 45 frozen code files reached the red payload, redacted', sentPaths.length >= 45, `${sentPaths.length} sent`);
     const nonCode = frozen.filter((c) => !CODE.test(c.file)).length;

@@ -503,7 +503,7 @@ async function main() {
     const tokenText = LEAK.split("'")[1];
     const leakyPop = json(r.out).population || { excludedPaths: {} };
     check('a planted secret is redacted in its file: the run goes on and the file is sent', r.code === 0 && !((leakyPop.excludedPaths || {}).held || []).includes('lib/config.ts') && calls().length === 1 && /=== lib\/config\.ts\n1: const token = '<str>';/.test(calls()[0].prompt), `${r.code} ${r.err} ${JSON.stringify(leakyPop.excludedPaths)}`);
-    check('the secret reaches no provider call, and both files do', calls().length === 1 && calls().every((c) => !c.prompt.includes(tokenText)) && calls()[0].prompt.includes('lib/ok.ts'), read(marker));
+    check('the secret reaches no provider call, and both files do', calls().length === 1 && calls().every((c) => !c.prompt.includes(tokenText)) && calls()[0].prompt.includes('=== lib/<seg>.ts'), read(marker));
     check('the secret appears in no output', !r.out.includes(tokenText) && !r.err.includes(tokenText));
 
     // 6. --dry-run sends nothing, and still prints its population
@@ -775,12 +775,12 @@ async function main() {
     reset();
     r = run(['red', 'pemfx', '--no-deps', '--no-intel']);
     const pemIn = (t) => pemBody.some((l) => t.includes(l)) || t.includes('PRIVATE KEY');
-    check('T2: a multi-line private key reaches no provider call, and the file is sent redacted', r.code === 0 && calls().length >= 1 && calls().every((c) => !pemIn(c.prompt)) && calls()[0].prompt.includes('=== app/api/p/route.ts'), `${r.code} ${r.err}`);
+    check('T2: a multi-line private key reaches no provider call, and the file is sent redacted', r.code === 0 && calls().length >= 1 && calls().every((c) => !pemIn(c.prompt)) && calls()[0].prompt.includes('=== app/api/<seg>/route.ts'), `${r.code} ${r.err}`);
     check('T2: the key appears in no output', !pemBody.some((l) => r.out.includes(l) || r.err.includes(l)));
     const pemHit = storedFinding('pemfx', 'app/api/p/route.ts');
     reset();
     r = run(['blue', idOf(pemHit)]);
-    check('T2: blue\'s excerpt of the same file carries no key line', !!pemHit && calls().length >= 1 && calls().every((c) => !pemIn(c.prompt)) && calls().some((c) => c.prompt.includes('=== app/api/p/route.ts')), `${r.code} ${r.err} calls ${calls().length}`);
+    check('T2: blue\'s excerpt of the same file carries no key line', !!pemHit && calls().length >= 1 && calls().every((c) => !pemIn(c.prompt)) && calls().some((c) => c.prompt.includes('=== app/api/<seg>/route.ts')), `${r.code} ${r.err} calls ${calls().length}`);
 
     // D2 and D3: each secret shape blocks the send with 0 calls
     r = run(['add', 'shapes', '--repo', shapes, '--proof', 'attested', '--include', 'app']);
@@ -854,7 +854,7 @@ async function main() {
     reset();
     r = run(['red', 'junc', '--no-deps', '--no-intel', '--json']);
     const juncCall = calls().find((c) => c.role === 'red');
-    check('R3: a file reached through a junction to outside the repo is not sent', juncMade && juncCall && /app\/api\/z\/route\.ts/.test(juncCall.prompt) && !juncCall.prompt.includes(OUTSIDE), `junction made: ${juncMade}; ${r.err}`);
+    check('R3: a file reached through a junction to outside the repo is not sent', juncMade && juncCall && /app\/api\/<seg>\/route\.ts/.test(juncCall.prompt) && !juncCall.prompt.includes(OUTSIDE), `junction made: ${juncMade}; ${r.err}`);
     check('S3: a hard link to a file outside the repo is not sent', hardMade && juncCall && !juncCall.prompt.includes(HARD), `hard link made: ${hardMade}`);
     check('population: links are counted as excluded', (json(r.out).population || { excluded: {} }).excluded.link >= 2, JSON.stringify((json(r.out).population || {}).excluded));
 
@@ -862,7 +862,7 @@ async function main() {
     r = run(['add', 'stripey', '--repo', stripey, '--include', 'lib']);
     reset();
     r = run(['red', 'stripey', '--no-deps', '--no-intel']);
-    check('M3: a live-format credential reaches no provider call, and the file is sent redacted', r.code === 0 && calls().length === 1 && calls()[0].prompt.includes('=== lib/pay.ts') && !calls()[0].prompt.includes('Zq9Xw2Lm4Nb7Vc1Rt8Yp3Ks6') && exported.scanOutbound(read(path.join(stripey, 'lib', fs.readdirSync(path.join(stripey, 'lib'))[0]))).blocked.some((b) => b.rule === 'live-format-credential'), `${r.code} ${r.err}`);
+    check('M3: a live-format credential reaches no provider call, and the file is sent redacted', r.code === 0 && calls().length === 1 && calls()[0].prompt.includes('=== lib/<seg>.ts') && !calls()[0].prompt.includes('Zq9Xw2Lm4Nb7Vc1Rt8Yp3Ks6') && exported.scanOutbound(read(path.join(stripey, 'lib', fs.readdirSync(path.join(stripey, 'lib'))[0]))).blocked.some((b) => b.rule === 'live-format-credential'), `${r.code} ${r.err}`);
 
     // Condition 1: ignore files and the deny list
     r = run(['add', 'walkfx', '--repo', walkfx, '--proof', 'attested', '--include', 'app']);
@@ -898,11 +898,19 @@ async function main() {
     const ep = json(r.out).population || {};
     check('D4: a real 40-character random key is redacted in place', r.code === 0 && !eCall.prompt.includes(entropyKey) && /const PLAIN_VALUE = '<str>';/.test(eCall.prompt), `${r.code} ${r.err.slice(0, 200)}`);
     check('D4: the rest of the file is still sent', eCall.prompt.includes('ENTROPY_CODE_MARKER'));
-    // Module names and identifiers are kept; every other literal is a marker.
-    const ordinaryLost = ORDINARY.map((l) => (l.startsWith('import') ? l : l.replace(/'[^']*'/, "'<str>'"))).filter((l) => !eCall.prompt.includes(l));
-    check('D4: long import paths and long camelCase names are kept, other literals become markers', eCall.prompt.length > 0 && ordinaryLost.length === 0, ordinaryLost.join(' | '));
+    // Identifiers are kept. A module specifier or path keeps only known package and framework
+    // words, every other segment is <seg>; every other literal is a marker. Written out by hand.
+    const SHOWN = {
+      "import { DropdownMenuSubTrigger } from '@/components/ui/dropdown-menu-v2/dropdown-menu-sub-trigger';": "import { DropdownMenuSubTrigger } from '@/components/ui/<seg>/<seg>';",
+      "import { handler } from '../../../lib/handlers/es2022/webhooks/stripeWebhookHandlerV2';": "import { handler } from '../../../lib/handlers/<seg>/webhooks/<seg>';",
+      "import data from 'date-fns/locale/en-US/_lib/formatDistance/index.js';": "import data from 'date-fns/<seg>/<seg>/_lib/<seg>/index.js';",
+      "const bin = '/opt/ab/agent-browser-linux-x64';": "const bin = '/<seg>/<seg>/<seg>';",
+      "const wt = '/Users/x/autodev-frontier/wt/F-29120000-T1-V0-1/lib/a';": "const wt = '/<seg>/<seg>/<seg>/<seg>/<seg>/lib/<seg>';",
+    };
+    const ordinaryLost = ORDINARY.map((l) => SHOWN[l] || (l.startsWith('import') ? l : l.replace(/'[^']*'/, "'<str>'"))).filter((l) => !eCall.prompt.includes(l));
+    check('D4: identifiers and known package names are kept, unknown path segments and other literals become markers', eCall.prompt.length > 0 && ordinaryLost.length === 0, ordinaryLost.join(' | '));
     const gluedSent = GLUED.filter((g) => eCall.prompt.includes(g.slice(-32)));
-    check('D4: a random key glued to a path or a name is redacted', eCall.prompt.length > 0 && gluedSent.length === 0 && /const glued0 = '<str>';/.test(eCall.prompt), gluedSent.join(' | '));
+    check('D4: a random key glued to a path or a name is redacted', eCall.prompt.length > 0 && gluedSent.length === 0 && eCall.prompt.includes("const glued0 = '/api/webhooks/stripe/<seg>/<seg>';") && eCall.prompt.includes("const glued1 = '<str>';"), gluedSent.join(' | '));
     check('D4: the code around an integrity hash still reaches the payload', /const integrity = '/.test(eCall.prompt) && !eCall.prompt.includes(integrity.slice(7)));
     check('D4: the population counts the redacted file', (ep.redactedFiles || []).some((f) => f.path === 'app/api/e/route.ts' && f.count >= 2), JSON.stringify(ep.redactedFiles));
 
@@ -1135,7 +1143,7 @@ async function main() {
       r = run(['red', `r1-${i}`, '--json'], { RED_BLUE_HOME: R1H });
       const bodies = osvBodies();
       const leaked = (r.out + r.err).includes(v) || bodies.some((b) => b.includes(v)) || calls().some((c) => c.prompt.includes(v));
-      const placed = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes('=== app/api/x/route.ts') : r.code === 3 && calls().length === 0;
+      const placed = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes('=== app/api/<seg>/route.ts') : r.code === 3 && calls().length === 0;
       check(`R1: ${name} reaches no provider call and leaks nowhere, sent redacted or held`, placed && !leaked, `exit ${r.code}, ${calls().length} calls, leaked ${leaked}`);
       // The rule that fired is the one this case is about, not a neighbour.
       const rules = isFn(exported.scanOutbound) ? exported.scanOutbound(route(make(v))).blocked.map((b) => b.rule) : [];

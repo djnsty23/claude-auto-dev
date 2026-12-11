@@ -97,7 +97,7 @@ check('a regex after if() is read as a regex, the literal after it as a string',
 
 // The parser leaves code readable: names, keywords and operators survive.
 const code = R.redactSource('app/api/k/route.ts', `import { db } from '@/lib/db';${NL}export async function GET(req: Request) {${NL}  const q = new URL(req.url).searchParams.get('q');${NL}  return Response.json(await db.query("select * from t where a = '" + q + "'"));${NL}}`);
-check('code survives the parser: names, keywords, operators and a kept key', !code.held && code.text.includes("searchParams.get('q')") && code.text.includes('await db.query("<str>" + q + "<str>")') && code.text.includes("from '@/lib/db'"), String(code.text));
+check('code survives the parser: names, keywords, operators and a known module path', !code.held && code.text.includes("searchParams.get('<str>')") && code.text.includes('await db.query("<str>" + q + "<str>")') && code.text.includes("from '@/lib/db'"), String(code.text));
 check('line count is kept', !code.held && code.text.split(NL).length === 5);
 
 // Exemptions in their weakest branch still redact: none of these is a plain lowercase word.
@@ -112,8 +112,8 @@ for (const [name, text, secret] of [
   check(`exemption still redacts: ${name}`, !!r.held || !r.text.includes(secret), String(r.text));
 }
 for (const [name, text, kept] of [
-  ['a plain lowercase key', "const v = headers.get('x-cron-key');", "'x-cron-key'"],
-  ['a real host and route', "await fetch('https://api.stripe.com/v1/charges');", "'https://api.stripe.com/v1/charges'"],
+  ['a plain lowercase key becomes a marker', "const v = headers.get('x-cron-key');", "headers.get('<str>')"],
+  ['a vendor host and a version, the unknown segment masked', "await fetch('https://api.stripe.com/v1/charges');", "'https://api.stripe.com/v1/<seg>'"],
   ['a module name', "import { createClient } from '@supabase/supabase-js';", "'@supabase/supabase-js'"],
 ]) {
   const r = R.redactSource('app/api/e/route.ts', text);
@@ -144,11 +144,11 @@ for (const [abcName, abc, len, bound] of [['letters', LOWER, 8, 0.4], ['letters'
     const r = R.redactSource('app/api/e/route.ts', make(w));
     if (!r.held && r.text.includes(w)) kept += 1;
   }
-  check(`residual: random ${abcName}${len} in a kept shape is kept at most ${bound * 100}% (kept ${kept} of ${N})`, kept <= bound * N, `${kept} of ${N}`);
+  check(`residual: random ${abcName}${len} in a key, host or route position is never kept (kept ${kept} of ${N}, round 4 allowed ${bound * 100}%)`, kept === 0, `${kept} of ${N}`);
 }
 // G13: the header shows a path segment only in a path-word shape. Expected values are literals.
 check('G13: a path segment that is not a path word is shown as <seg>', shown(`app/api/hooks/${PATHSEG}/route.ts`) === 'app/api/hooks/<seg>/route.ts', shown(`app/api/hooks/${PATHSEG}/route.ts`));
-check('G13: route words, parameters, groups and file names are shown', shown('app/(auth)/api/users/[id]/route.ts') === 'app/(auth)/api/users/[id]/route.ts' && shown('src/lib/supabaseAdmin.ts') === 'src/lib/supabaseAdmin.ts');
+check('G13: framework words, known parameters and groups are shown, other names masked', shown('app/(auth)/api/users/[id]/route.ts') === 'app/(auth)/api/users/[id]/route.ts' && shown('src/lib/supabaseAdmin.ts') === 'src/lib/<seg>.ts');
 
 // No parser: every JS and TS file is held, SQL is still read. A fresh process, so nothing is cached.
 const probe = `const R = require(${JSON.stringify(SCRIPT)}); process.stdout.write(JSON.stringify([R.redactSource('app/api/a/route.ts', 'export const a = 1;\\n'), R.redactSource('supabase/migrations/1_a.sql', 'select 1;\\n')]));`;
@@ -194,8 +194,8 @@ async function e2e() {
     });
     const wire = bodies.join(NL);
     check('e2e: red ran and called the provider once', red.code === 0 && bodies.length === 1, `exit ${red.code} calls ${bodies.length} ${red.err.slice(0, 200)}`);
-    check('e2e: the control route reached the wire', wire.includes('=== app/api/control/route.ts') && wire.includes('Response.redirect(id)'));
-    const sentCases = CASES.filter(([, file]) => wire.includes(`=== ${shown(file)}`)).length;
+    check('e2e: the control route reached the wire', wire.includes('=== app/api/<seg>/route.ts') && wire.includes('Response.redirect(id)'));
+    const sentCases = (wire.match(/=== /g) || []).length - 2;
     check('e2e: at least 15 case files reached the wire, redacted, so 0 secrets is a claim about a payload', sentCases >= 15, `${sentCases} sent`);
     const onWire = CASES.filter(([, , , s]) => wire.includes(s) || (red.out + red.err).includes(s)).map(([id]) => id);
     check(`e2e: 0 of the ${CASES.length} round-3 secrets reached the wire or the output`, onWire.length === 0, onWire.join(', '));
