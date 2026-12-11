@@ -10,6 +10,7 @@
 // from parts at run time, so this file holds none.
 // Run: node tooling/test-red-blue-acceptance.js   Exits 1 on any failure.
 'use strict';
+require('./red-blue-parser').useRepoParser();
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -359,7 +360,7 @@ async function e2e() {
     const red = await run(['red', 'acc', '--no-intel', '--no-deps']);
     const redBody = bodies.join(NL);
     const pop = red.j.population || { heldBy: { type: {} } };
-    const sentPaths = where.filter((rel) => redBody.includes(`=== ${rel}`));
+    const sentPaths = where.filter((rel) => redBody.includes(`=== ${R.shownPath(rel)}`));
     check('e2e: red ran and called the provider once', red.code === 0 && bodies.length === 1, `exit ${red.code} calls ${bodies.length} ${red.err.slice(0, 200)}`);
     check('e2e: at least 45 frozen code files reached the red payload, redacted', sentPaths.length >= 45, `${sentPaths.length} sent`);
     const nonCode = frozen.filter((c) => !CODE.test(c.file)).length;
