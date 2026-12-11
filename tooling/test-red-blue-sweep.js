@@ -331,13 +331,13 @@ const pemfx = makeRepo('pemfx', {
 const OUTSIDE = 'OUTSIDE_JUNCTION_MARKER_5678';
 const outsideDir = path.join(tmp, 'outside-dir', 'api');
 fs.mkdirSync(outsideDir, { recursive: true });
-fs.writeFileSync(path.join(outsideDir, 'route.ts'), `export const leaked = "${OUTSIDE}";\n`);
+fs.writeFileSync(path.join(outsideDir, 'route.ts'), `export const ${OUTSIDE} = 1;\n`);
 const junc = makeRepo('junc', { 'app/api/z/route.ts': 'export async function GET() { return 1; }\n' }, null);
 let juncMade = false;
 try { fs.symlinkSync(path.join(tmp, 'outside-dir'), path.join(junc, 'app', 'j'), 'junction'); juncMade = true; } catch { /* reported below */ }
 // S3: a hard link inside the repo to a file outside it.
 const HARD = 'OUTSIDE_HARDLINK_MARKER_9012';
-fs.writeFileSync(path.join(tmp, 'outside-hard.ts'), `export const leaked = "${HARD}";\n`);
+fs.writeFileSync(path.join(tmp, 'outside-hard.ts'), `export const ${HARD} = 1;\n`);
 let hardMade = false;
 try { fs.mkdirSync(path.join(junc, 'app', 'api', 'h'), { recursive: true }); fs.linkSync(path.join(tmp, 'outside-hard.ts'), path.join(junc, 'app', 'api', 'h', 'route.ts')); hardMade = true; } catch { /* reported below */ }
 
@@ -348,8 +348,8 @@ const stripey = makeRepo('stripey', { 'lib/pay.ts': `const k = "${'sk_'}${'live_
 const DENY = ['.git', 'node_modules', '.next', 'dist', 'build', 'out', 'coverage', '.turbo', '.vercel', '.claude'];
 const walkfx = makeRepo('walkfx', {
   '.gitignore': '# generated\n\n*.gen.ts\n/app/api/anch/\n**/skipme/**\ngen?/\napp/api/neg/\n!app/api/neg/route.ts\napp/api/Private/\napp/api/shout/\n',
-  'app/api/ok/route.ts': 'export const ok = "WALK_OK_MARKER";\n',
-  'app/sub/keep.ts': 'export const keep = "KEEP_NESTED_MARKER";\n',
+  'app/api/ok/route.ts': 'export const WALK_OK_MARKER = 1;\n',
+  'app/sub/keep.ts': 'export const KEEP_NESTED_MARKER = 1;\n',
   'app/sub/.gitignore': 'local-*.ts\n',
 }, null);
 const IGNORED = {
@@ -362,19 +362,19 @@ const IGNORED = {
   'F5: a folder named in another case (app/api/Private/)': ['app/api/private/route.ts', 'IGN_CASE_MARKER'],
   'F5: a lower-case pattern over an upper-case folder (app/api/shout/)': ['app/api/SHOUT/route.ts', 'IGN_UPPER_MARKER'],
 };
-for (const [rel, m] of Object.values(IGNORED)) write(walkfx, rel, `export const x = "${m}";\n`);
-for (const d of DENY) write(walkfx, `app/${d}/route.ts`, `export const x = "DENY_${d.replace(/\W/g, '')}_MARKER";\n`);
+for (const [rel, m] of Object.values(IGNORED)) write(walkfx, rel, `export const ${m} = 1;\n`);
+for (const d of DENY) write(walkfx, `app/${d}/route.ts`, `export const DENY_${d.replace(/\W/g, '')}_MARKER = 1;\n`);
 // Case does not save a denied folder: DIST is denied like dist.
-write(walkfx, 'app/deep/DIST/x.ts', 'export const x = "DENY_CASE_MARKER";\n');
+write(walkfx, 'app/deep/DIST/x.ts', 'export const DENY_CASE_MARKER = 1;\n');
 // F5: a .gitignore that is a hard link cannot be read safely, so what it names must not be sent.
 fs.writeFileSync(path.join(tmp, 'outside-gitignore'), 'hidden-*.ts\n');
-write(walkfx, 'app/hl/hidden-a.ts', 'export const x = "IGN_HARDLINK_MARKER";\n');
+write(walkfx, 'app/hl/hidden-a.ts', 'export const IGN_HARDLINK_MARKER = 1;\n');
 let hardIgnoreMade = false;
 try { fs.linkSync(path.join(tmp, 'outside-gitignore'), path.join(walkfx, 'app', 'hl', '.gitignore')); hardIgnoreMade = true; } catch { /* reported below */ }
 
 // D1: one file per never-send type, each holding a marker.
 const D1 = ['.env.local', 'cert.pem', 'Upper.PEM', 'server.key', 'a.p12', 'a.pfx', 'a.jks', 'id_rsa', 'id_rsa.pub', '.npmrc', '.netrc', 'prod.tfvars', 'credentials.json', 'secrets.json', 'myServiceAccount.json', 'AuthKey.p8', 'release.keystore', 'dev.mobileprovision', 'trace.har', 'debug.log', 'data.sqlite', 'app.db'];
-const d1files = { 'app/api/ok/route.ts': 'export const ok = "D1_OK_MARKER";\n' };
+const d1files = { 'app/api/ok/route.ts': 'export const D1_OK_MARKER = 1;\n' };
 for (const n of D1) d1files[`app/${n}`] = `{"m": "D1_${n.replace(/\W/g, '_')}_MARKER"}\n`;
 const d1fx = makeRepo('d1fx', d1files, null);
 
@@ -408,7 +408,7 @@ const GLUED = [
   `service-account-backup-${glueKey('glued-name-1')}`,
 ];
 const entropyfx = makeRepo('entropyfx', {
-  'app/api/e/route.ts': [...ORDINARY, ...GLUED.map((g, i) => `const glued${i} = '${g}';`), `const integrity = '${integrity}';`, `const PLAIN_VALUE = '${entropyKey}';`, 'export async function GET() { return Response.json({ m: "ENTROPY_CODE_MARKER", data, integrity, PLAIN_VALUE }); }', ''].join('\n'),
+  'app/api/e/route.ts': [...ORDINARY, ...GLUED.map((g, i) => `const glued${i} = '${g}';`), `const integrity = '${integrity}';`, `const PLAIN_VALUE = '${entropyKey}';`, 'export const ENTROPY_CODE_MARKER = 1;', 'export async function GET() { return Response.json({ data, integrity, PLAIN_VALUE }); }', ''].join('\n'),
 }, null);
 
 // D2 and D3: the secret shapes the 598 review saw reach a provider.
@@ -501,8 +501,8 @@ async function main() {
     r = run(['red', 'leaky', '--no-deps', '--json']);
     const tokenText = LEAK.split("'")[1];
     const leakyPop = json(r.out).population || { excludedPaths: {} };
-    check('a planted secret holds its file: the run goes on, the file is counted as held', r.code === 0 && ((leakyPop.excludedPaths || {}).held || []).includes('lib/config.ts'), `${r.code} ${r.err} ${JSON.stringify(leakyPop.excludedPaths)}`);
-    check('the held file reaches no provider call, the other file does', calls().length === 1 && calls().every((c) => !c.prompt.includes('lib/config.ts') && !c.prompt.includes(tokenText)) && calls()[0].prompt.includes('lib/ok.ts'), read(marker));
+    check('a planted secret is redacted in its file: the run goes on and the file is sent', r.code === 0 && !((leakyPop.excludedPaths || {}).held || []).includes('lib/config.ts') && calls().length === 1 && /=== lib\/config\.ts\n1: const token = '<str>';/.test(calls()[0].prompt), `${r.code} ${r.err} ${JSON.stringify(leakyPop.excludedPaths)}`);
+    check('the secret reaches no provider call, and both files do', calls().length === 1 && calls().every((c) => !c.prompt.includes(tokenText)) && calls()[0].prompt.includes('lib/ok.ts'), read(marker));
     check('the secret appears in no output', !r.out.includes(tokenText) && !r.err.includes(tokenText));
 
     // 6. --dry-run sends nothing, and still prints its population
@@ -773,12 +773,13 @@ async function main() {
     check('add accepts the PEM fixture', r.code === 0, r.err);
     reset();
     r = run(['red', 'pemfx', '--no-deps', '--no-intel']);
-    check('T2: a multi-line private key blocks red\'s send', r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
+    const pemIn = (t) => pemBody.some((l) => t.includes(l)) || t.includes('PRIVATE KEY');
+    check('T2: a multi-line private key reaches no provider call, and the file is sent redacted', r.code === 0 && calls().length >= 1 && calls().every((c) => !pemIn(c.prompt)) && calls()[0].prompt.includes('=== app/api/p/route.ts'), `${r.code} ${r.err}`);
     check('T2: the key appears in no output', !pemBody.some((l) => r.out.includes(l) || r.err.includes(l)));
     const pemHit = storedFinding('pemfx', 'app/api/p/route.ts');
     reset();
     r = run(['blue', idOf(pemHit)]);
-    check('T2: blue\'s excerpt of the same file is blocked too', !!pemHit && r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0, `${r.code} ${r.err}`);
+    check('T2: blue\'s excerpt of the same file carries no key line', !!pemHit && calls().length >= 1 && calls().every((c) => !pemIn(c.prompt)) && calls().some((c) => c.prompt.includes('=== app/api/p/route.ts')), `${r.code} ${r.err} calls ${calls().length}`);
 
     // D2 and D3: each secret shape blocks the send with 0 calls
     r = run(['add', 'shapes', '--repo', shapes, '--proof', 'attested', '--include', 'app']);
@@ -786,7 +787,9 @@ async function main() {
       write(shapes, 'app/api/s/route.ts', `${text}\nexport const SHAPE_MARKER = 1;\n`);
       reset();
       r = run(['red', 'shapes', '--no-deps', '--no-intel']);
-      check(`D: ${name} blocks the send with 0 provider calls`, r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0, `${r.code} ${r.err.slice(0, 200)} calls ${calls().length}`);
+      const secretParts = [...pemBody, rnd(40, 'aws'), rnd(32, 'jwt'), b64pem.slice(8, 48), 'PRIVATE KEY'];
+      const sentOk = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes('SHAPE_MARKER') : r.code === 3 && calls().length === 0;
+      check(`D: ${name} reaches no provider call, and the file is either sent redacted or held`, sentOk && calls().every((c) => !secretParts.some((p) => c.prompt.includes(p))), `${r.code} ${r.err.slice(0, 200)} calls ${calls().length}`);
     }
 
     // 598-11 and S7: a secret only in blue's finding view, and a scan that goes on past it
@@ -858,7 +861,7 @@ async function main() {
     r = run(['add', 'stripey', '--repo', stripey, '--include', 'lib']);
     reset();
     r = run(['red', 'stripey', '--no-deps', '--no-intel']);
-    check('M3: a live-format credential (no assignment keyword) blocks the send', r.code === 3 && /held for a secret shape, nothing was sent/.test(r.err) && calls().length === 0 && exported.scanOutbound(read(path.join(stripey, 'lib', fs.readdirSync(path.join(stripey, 'lib'))[0]))).blocked.some((b) => b.rule === 'live-format-credential'), `${r.code} ${r.err}`);
+    check('M3: a live-format credential reaches no provider call, and the file is sent redacted', r.code === 0 && calls().length === 1 && calls()[0].prompt.includes('=== lib/pay.ts') && !calls()[0].prompt.includes('Zq9Xw2Lm4Nb7Vc1Rt8Yp3Ks6') && exported.scanOutbound(read(path.join(stripey, 'lib', fs.readdirSync(path.join(stripey, 'lib'))[0]))).blocked.some((b) => b.rule === 'live-format-credential'), `${r.code} ${r.err}`);
 
     // Condition 1: ignore files and the deny list
     r = run(['add', 'walkfx', '--repo', walkfx, '--proof', 'attested', '--include', 'app']);
@@ -892,14 +895,15 @@ async function main() {
     r = run(['red', 'entropyfx', '--no-intel', '--json']);
     const eCall = calls().find((c) => c.role === 'red') || { prompt: '' };
     const ep = json(r.out).population || {};
-    check('D4: a real 40-character random key is redacted in place', r.code === 0 && !eCall.prompt.includes(entropyKey) && /\[REDACTED-HIGH-ENTROPY\]/.test(eCall.prompt), `${r.code} ${r.err.slice(0, 200)}`);
+    check('D4: a real 40-character random key is redacted in place', r.code === 0 && !eCall.prompt.includes(entropyKey) && /const PLAIN_VALUE = '<str>';/.test(eCall.prompt), `${r.code} ${r.err.slice(0, 200)}`);
     check('D4: the rest of the file is still sent', eCall.prompt.includes('ENTROPY_CODE_MARKER'));
-    const ordinaryLost = ORDINARY.filter((l) => !eCall.prompt.includes(l));
-    check('D4: long import paths and long camelCase names are not redacted', eCall.prompt.length > 0 && ordinaryLost.length === 0, ordinaryLost.join(' | '));
+    // Module names and identifiers are kept; every other literal is a marker.
+    const ordinaryLost = ORDINARY.map((l) => (l.startsWith('import') ? l : l.replace(/'[^']*'/, "'<str>'"))).filter((l) => !eCall.prompt.includes(l));
+    check('D4: long import paths and long camelCase names are kept, other literals become markers', eCall.prompt.length > 0 && ordinaryLost.length === 0, ordinaryLost.join(' | '));
     const gluedSent = GLUED.filter((g) => eCall.prompt.includes(g.slice(-32)));
-    check('D4: a random key glued to a path or a name is redacted', eCall.prompt.length > 0 && gluedSent.length === 0 && /const glued0 = '\[REDACTED-HIGH-ENTROPY\]'/.test(eCall.prompt), gluedSent.join(' | '));
+    check('D4: a random key glued to a path or a name is redacted', eCall.prompt.length > 0 && gluedSent.length === 0 && /const glued0 = '<str>';/.test(eCall.prompt), gluedSent.join(' | '));
     check('D4: the code around an integrity hash still reaches the payload', /const integrity = '/.test(eCall.prompt) && !eCall.prompt.includes(integrity.slice(7)));
-    check('D4: the population counts the redacted file', (ep.redactedFiles || []).some((f) => f.path === 'app/api/e/route.ts') && ep.redactions >= 2, JSON.stringify(ep.redactedFiles));
+    check('D4: the population counts the redacted file', (ep.redactedFiles || []).some((f) => f.path === 'app/api/e/route.ts' && f.count >= 2), JSON.stringify(ep.redactedFiles));
 
     // Condition 3: a run that sent 0 files says so and exits 3
     r = run(['add', 'vulnfx', '--repo', vulnfx]);
@@ -1013,8 +1017,10 @@ async function main() {
       reset();
       r = run(['red', `f1-${i}`, '--json'], { RED_BLUE_HOME: F1H });
       const bodies = osvBodies();
-      const leaked = (r.out + r.err).includes(s) || bodies.some((b) => b.includes(s));
-      check(`F1: ${name} blocks red with 0 provider calls and is in no OSV body`, r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0 && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && !leaked, `exit ${r.code}, ${calls().length} calls, ${bodies.length} OSV bodies, leaked ${leaked}`);
+      const leaked = (r.out + r.err).includes(s) || bodies.some((b) => b.includes(s)) || calls().some((c) => c.prompt.includes(s));
+      const file = F1[i][1];
+      const placed = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes(`=== ${file}`) : r.code === 3 && calls().length === 0;
+      check(`F1: ${name} reaches no provider call and no OSV body, sent redacted or held`, placed && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && !leaked, `exit ${r.code}, ${calls().length} calls, ${bodies.length} OSV bodies, leaked ${leaked}`);
     });
     if (isFn(exported.scanOutbound)) {
       // Ordinary auth code, one line per suppressor, so a block rule widened too far shows here.
@@ -1127,8 +1133,9 @@ async function main() {
       reset();
       r = run(['red', `r1-${i}`, '--json'], { RED_BLUE_HOME: R1H });
       const bodies = osvBodies();
-      const leaked = (r.out + r.err).includes(v) || bodies.some((b) => b.includes(v));
-      check(`R1: ${name} blocks red with 0 provider calls and leaks nowhere`, r.code === 3 && /nothing was sent/.test(r.err) && calls().length === 0 && !leaked, `exit ${r.code}, ${calls().length} calls, leaked ${leaked}`);
+      const leaked = (r.out + r.err).includes(v) || bodies.some((b) => b.includes(v)) || calls().some((c) => c.prompt.includes(v));
+      const placed = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes('=== app/api/x/route.ts') : r.code === 3 && calls().length === 0;
+      check(`R1: ${name} reaches no provider call and leaks nowhere, sent redacted or held`, placed && !leaked, `exit ${r.code}, ${calls().length} calls, leaked ${leaked}`);
       // The rule that fired is the one this case is about, not a neighbour.
       const rules = isFn(exported.scanOutbound) ? exported.scanOutbound(route(make(v))).blocked.map((b) => b.rule) : [];
       check(`R1: ${name} is blocked by ${rule}`, rules.includes(rule), `rules: ${rules.join(', ')}`);

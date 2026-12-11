@@ -753,6 +753,458 @@ function scanText(text) {
   return { blocked, redacted, text: blocked.length ? '' : out };
 }
 
+// ------------------------------------------------------------ redact by default
+
+/*
+ * What leaves the machine is code with every literal taken out. A source file
+ * is lexed, and every string, template text, comment, regex body and number of
+ * six or more digits becomes a marker, unless it is one of a few shapes that
+ * cannot carry a value: a route path, a plain URL, a module name, a word from a
+ * closed vocabulary, or a lowercase key in a position that names a key (the
+ * first argument of .get, .eq, .from, an object key, a member index, a SQL
+ * setting name or JSON key). A lexer that ends in a state it cannot close holds
+ * the file. Only .js, .ts (and their c/m forms) and .sql are lexed: every other
+ * type, JSX included, is held by type and never read for a model.
+ */
+const MARK = { str: '<str>', num: '<num>', re: '<re>', comment: '<comment>' };
+const CODE_KIND = [[/\.[cm]?[jt]s$/i, 'js'], [/\.sql$/i, 'sql']];
+function codeKind(rel) {
+  for (const [re, k] of CODE_KIND) if (re.test(String(rel))) return k;
+  return null;
+}
+/** The label a non-code file is held under: its extension, env, lockfile or none. */
+function heldType(rel) {
+  const base = String(rel).split('/').pop().toLowerCase();
+  if (LOCKFILE.test(base)) return 'lockfile';
+  if (/^\.env/.test(base)) return 'env';
+  const m = /\.([a-z0-9]+)$/.exec(base);
+  return m ? m[1] : 'none';
+}
+
+const VOCAB = new Set([
+  'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS',
+  'string', 'number', 'boolean', 'object', 'function', 'undefined', 'bigint', 'symbol',
+  'admin', 'owner', 'member', 'user', 'users', 'editor', 'viewer', 'guest', 'anon', 'authenticated', 'service_role', 'moderator', 'staff', 'superadmin',
+  'true', 'false', 'null', 'none', 'all', 'any', 'public', 'private',
+  'use client', 'use server', 'use strict',
+  'utf8', 'utf-8', 'hex', 'base64', 'base64url', 'binary', 'ascii', 'latin1', 'ucs2', 'utf16le',
+  'sha1', 'sha256', 'sha384', 'sha512', 'md5', 'SHA-1', 'SHA-256', 'SHA-384', 'SHA-512', 'HMAC', 'HS256', 'HS384', 'HS512', 'RS256', 'ES256', 'EdDSA', 'aes-256-gcm', 'aes-256-cbc',
+  'application/json', 'text/plain', 'text/html', 'text/csv', 'application/x-www-form-urlencoded', 'multipart/form-data',
+  'Content-Type', 'Authorization', 'Accept', 'Cache-Control', 'Cookie', 'Set-Cookie', 'Location', 'Origin', 'Referer', 'User-Agent',
+  'Bearer', 'Basic', 'Token',
+  'ok', 'error', 'success', 'failed', 'pending', 'active', 'inactive', 'paid', 'unpaid', 'canceled', 'cancelled', 'draft', 'published',
+  'unauthorized', 'forbidden', 'not_found',
+  'no-store', 'no-cache', 'same-origin', 'include', 'omit', 'cors', 'json', 'text', 'blob', 'arraybuffer', 'asc', 'desc',
+]);
+/** A lowercase key: a header, column, table, setting or event name. */
+const KEY_WORD = /^[a-z][a-z0-9]*(?:[-_.:][a-z0-9]+)*$/;
+/** A header in its usual case, or an environment variable name, in a key position only. */
+const KEY_CASED = /^(?:(?:[A-Z]?[a-z]+|[A-Z]+)(?:-(?:[A-Z]?[a-z]+|[A-Z]+))*|[A-Z][A-Z0-9_]*)$/;
+/** Every segment is letters then at most three digits: x-cron-key, sha256, OAuth, SUPABASE_URL. Never x9kq2mz. */
+const wordish = (s) => s.split(/[-_.:]/).every((g) => g !== '' && /^[A-Z]*[a-z]*\d{0,3}$/.test(g) && /[A-Za-z]/.test(g));
+const PATH_SEG = /^(?:[a-z]+(?:[-_][a-z]+){0,3}(?:\.[a-z]{2,4})?|v\d{1,2}|\[{1,2}(?:\.{3})?[A-Za-z_]+\]{1,2}|:[A-Za-z_]+|\*|\.{1,2})$/;
+const MODULE_SPEC = /^(?:(?:node:)?(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9._@-]+)*|\.{1,2}(?:\/[A-Za-z0-9._@()[\]-]+)*\/?|@\/[A-Za-z0-9._@()[\]/-]+)$/;
+const JS_KEY_METHODS = new Set(['get', 'set', 'has', 'delete', 'getAll', 'append', 'from', 'select', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'like', 'ilike', 'is', 'in', 'contains', 'containedBy', 'order', 'rpc', 'channel', 'on', 'off', 'once', 'emit', 'filter', 'not', 'textSearch', 'createHash', 'createHmac', 'getItem', 'setItem', 'removeItem', 'getHeader', 'setHeader', 'header', 'cookie', 'addEventListener', 'removeEventListener', 'table', 'bucket', 'schema', 'env', 'param', 'query']);
+const NOT_A_KEY_RECEIVER = /^(?:Buffer|Array|Uint8Array|Int8Array|Uint16Array|Uint32Array|String|Object)$/;
+const SQL_KEY_FUNCS = new Set(['current_setting', 'set_config', 'to_regclass', 'nextval', 'currval', 'setval']);
+const SQL_SET_WORDS = new Set(['default', 'local', 'on', 'off', 'true', 'false', 'null', 'public']);
+
+/** A route path whose every segment is a word, a version, a parameter or a file name: '/api/users/[id]'. */
+function isRoutePath(s) {
+  if (s.length > 120 || s[0] !== '/') return false;
+  const segs = s.slice(1).split('/');
+  if (segs.length > 10) return false;
+  return segs.every((g, k) => (g === '' ? k === segs.length - 1 : g.length <= 24 && PATH_SEG.test(g)));
+}
+/** http(s) or ws(s), a host of word labels, an optional port, a route path: no user, no query, no fragment. */
+function isPlainUrl(s) {
+  const m = /^(?:https?|wss?):\/\/([a-z0-9.-]+)(?::\d{2,5})?(\/[^\s?#@]*)?$/.exec(s);
+  if (!m || s.length > 200) return false;
+  if (!m[1].split('.').every((l) => /^[a-z](?:[a-z-]{0,30}[a-z])?$|^[a-z0-9-]{1,10}$/.test(l))) return false;
+  return !m[2] || isRoutePath(m[2]);
+}
+const shapeKept = (raw) => raw === '' || VOCAB.has(raw) || VOCAB.has(raw.trim()) || isRoutePath(raw) || isPlainUrl(raw);
+const nl = (s) => s.replace(/[^\n]/g, '');
+const START = { t: 'start', v: '' };
+const tok = (sig, k) => sig[sig.length - k] || START;
+
+/** Is this JS literal kept? sig holds the significant tokens before it, next the character after it. */
+function keepJs(raw, sig, next) {
+  if (shapeKept(raw)) return true;
+  const t1 = tok(sig, 1);
+  const t2 = tok(sig, 2);
+  const t3 = tok(sig, 3);
+  const t4 = tok(sig, 4);
+  const spec = (t1.t === 'id' && (t1.v === 'from' || t1.v === 'import')) || (t1.v === '(' && t2.t === 'id' && (t2.v === 'require' || t2.v === 'import'));
+  if (spec) return raw.length <= 160 && MODULE_SPEC.test(raw);
+  if (raw.length > 48) return false;
+  const lower = KEY_WORD.test(raw) && wordish(raw);
+  const cased = lower || (KEY_CASED.test(raw) && wordish(raw));
+  // The first argument of a keyed method: headers.get('x-cron-key'), .eq('user_id', v), .from('profiles').
+  if (t1.v === '(' && t2.t === 'id' && JS_KEY_METHODS.has(t2.v) && t3.v === '.' && !(t2.v === 'from' && NOT_A_KEY_RECEIVER.test(t4.v))) {
+    return t2.v === 'select' ? /^[a-z0-9_*,.()!:\s-]+$/.test(raw) && raw.split(/[^a-z0-9_]+/).every((w) => w === '' || wordish(w)) : cased;
+  }
+  // An object key: { 'x-api-key': value }. A member index: row['email'].
+  if ((t1.v === '{' || t1.v === ',') && next === ':') return cased;
+  if (t1.v === '[' && t1.member && next === ']') return cased;
+  return false;
+}
+
+/** Is this SQL string kept? A setting name, a JSON key, a vocabulary word, a path or URL. */
+function keepSql(raw, sig) {
+  if (shapeKept(raw)) return true;
+  const t1 = tok(sig, 1);
+  const t2 = tok(sig, 2);
+  if (raw.length > 63 || !KEY_WORD.test(raw) || !wordish(raw)) return false;
+  if (t1.t === 'op' && ['->', '->>', '#>', '#>>', '?', '?|', '?&'].includes(t1.v)) return true;
+  return t1.v === '(' && t2.t === 'id' && SQL_KEY_FUNCS.has(t2.v.toLowerCase());
+}
+
+const REGEX_WORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await', 'export', 'default']);
+const regexOk = (t) => t.t === 'start' || (t.t === 'p' && t.v !== ')' && t.v !== ']') || (t.t === 'id' && REGEX_WORDS.has(t.v));
+const JS_NUMBER = /0[xX][0-9a-fA-F_]+n?|0[bB][01_]+n?|0[oO][0-7_]+n?|(?:\d[\d_]*)?\.?\d[\d_]*(?:[eE][+-]?\d+)?n?/y;
+const JS_IDENT = /[A-Za-z_$\u0080-￿#][\w$\u0080-￿]*/y;
+
+/** A name made of fragments: from 6 characters with runs under 2 on average (nW8zB3q), from 12 under 2.5 (Tq7vR2mK9pLx4nW8). */
+function randomName(name) {
+  const bare = name.replace(/^#/, '');
+  if (bare.length < 6) return false;
+  const runs = bare.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+/g) || [];
+  if (!runs.length) return false;
+  const avg = bare.replace(/[_$]/g, '').length / runs.length;
+  return avg < 2 || (bare.length >= 12 && avg < 2.5);
+}
+
+/** Lexes JS or TS. Returns { text, counts } or { error }. */
+function lexJs(src) {
+  const out = [];
+  const sig = [];
+  const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0 };
+  const push = (t, v, extra) => { sig.push({ t, v, ...extra }); if (sig.length > 8) sig.shift(); };
+  const stack = [];
+  const n = src.length;
+  let i = 0;
+  const fail = (why) => ({ error: why });
+  if (src.startsWith('#!')) { const e = src.indexOf('\n'); out.push(`// ${MARK.comment}`); i = e < 0 ? n : e; }
+  /** One template chunk from k: returns the index of its terminator and which one it is. */
+  const chunk = (k) => {
+    for (let j = k; j < n; j += 1) {
+      if (src[j] === '\\') { j += 1; continue; }
+      if (src[j] === '`') return { j, end: '`' };
+      if (src[j] === '$' && src[j + 1] === '{') return { j, end: '${' };
+    }
+    return null;
+  };
+  /** Emits template text from k, then its terminator. Returns the new index or null. */
+  const template = (k) => {
+    const r = chunk(k);
+    if (!r) return null;
+    const raw = src.slice(k, r.j);
+    counts.strings += raw ? 1 : 0;
+    if (raw === '' || shapeKept(raw)) { out.push(raw); if (raw) counts.kept += 1; } else out.push(MARK.str + nl(raw));
+    if (r.end === '`') { out.push('`'); push('str', raw); return r.j + 1; }
+    out.push('${');
+    stack.push(0);
+    push('p', '{');
+    return r.j + 2;
+  };
+  while (i < n) {
+    const c = src[i];
+    if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
+    if (c === '/' && src[i + 1] === '/') {
+      const e = src.indexOf('\n', i);
+      out.push(`// ${MARK.comment}`);
+      counts.comments += 1;
+      i = e < 0 ? n : e;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      const e = src.indexOf('*/', i + 2);
+      if (e < 0) return fail('unterminated comment');
+      out.push(`/* ${MARK.comment} */${nl(src.slice(i, e))}`);
+      counts.comments += 1;
+      i = e + 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (;;) {
+        if (j >= n || src[j] === '\n') return fail('unterminated string');
+        if (src[j] === '\\') { j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2; continue; }
+        if (src[j] === c) break;
+        j += 1;
+      }
+      const raw = src.slice(i + 1, j);
+      let k = j + 1;
+      while (k < n && (src[k] === ' ' || src[k] === '\t')) k += 1;
+      const keep = keepJs(raw, sig, src[k]);
+      counts.strings += 1;
+      if (keep) { counts.kept += 1; out.push(c + raw + c); } else out.push(c + MARK.str + c + nl(raw));
+      push('str', raw);
+      i = j + 1;
+      continue;
+    }
+    if (c === '`') {
+      out.push('`');
+      const next = template(i + 1);
+      if (next === null) return fail('unterminated template');
+      i = next;
+      continue;
+    }
+    if (c === '}' && stack.length && stack[stack.length - 1] === 0) {
+      stack.pop();
+      out.push('}');
+      const next = template(i + 1);
+      if (next === null) return fail('unterminated template');
+      i = next;
+      continue;
+    }
+    if (c === '/' && regexOk(tok(sig, 1))) {
+      let j = i + 1;
+      let inClass = false;
+      for (;;) {
+        if (j >= n || src[j] === '\n') return fail('unterminated regex');
+        if (src[j] === '\\') { j += 2; continue; }
+        if (src[j] === '[') inClass = true;
+        else if (src[j] === ']') inClass = false;
+        else if (src[j] === '/' && !inClass) break;
+        j += 1;
+      }
+      let k = j + 1;
+      while (k < n && /[a-z]/.test(src[k])) k += 1;
+      out.push(`/${MARK.re}/${src.slice(j + 1, k)}`);
+      counts.regex += 1;
+      push('re', '');
+      i = k;
+      continue;
+    }
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      JS_NUMBER.lastIndex = i;
+      const m = JS_NUMBER.exec(src);
+      const lit = m ? m[0] : c;
+      const digits = lit.replace(/^0[xXbBoO]/, '').replace(/[^0-9a-fA-F]/g, '').length;
+      if (digits >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
+      push('num', lit);
+      i += lit.length;
+      continue;
+    }
+    if (c === '#' && i > 0 && /[\w$]/.test(src[i - 1])) return fail('not code');
+    JS_IDENT.lastIndex = i;
+    const id = JS_IDENT.exec(src);
+    if (id) {
+      // A name made of fragments, not words, is a value pasted as code: it is renamed.
+      const shown = randomName(id[0]) ? '<id>' : id[0];
+      out.push(shown);
+      push('id', shown);
+      i += id[0].length;
+      continue;
+    }
+    if (c === '{' && stack.length) stack[stack.length - 1] += 1;
+    if (c === '}' && stack.length) stack[stack.length - 1] -= 1;
+    const prev = tok(sig, 1);
+    out.push(c);
+    push('p', c, c === '[' ? { member: prev.t === 'id' || prev.v === ')' || prev.v === ']' || prev.t === 'str' } : undefined);
+    i += 1;
+  }
+  if (stack.length) return fail('unterminated template');
+  return { text: out.join(''), counts };
+}
+
+/** Lexes SQL, Postgres dialect. A $$ body after AS or DO is code and is lexed again, any other is a string. */
+function lexSql(src, depth = 0) {
+  if (depth > 4) return { error: 'nested too deep' };
+  const out = [];
+  const sig = [];
+  const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0 };
+  const push = (t, v) => { sig.push({ t, v }); if (sig.length > 8) sig.shift(); };
+  const n = src.length;
+  let i = 0;
+  let stmt = [];
+  const fail = (why) => ({ error: why });
+  while (i < n) {
+    const c = src[i];
+    if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
+    if (c === '-' && src[i + 1] === '-') {
+      const e = src.indexOf('\n', i);
+      out.push(`-- ${MARK.comment}`);
+      counts.comments += 1;
+      i = e < 0 ? n : e;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      let d = 1;
+      let j = i + 2;
+      while (j < n && d) {
+        if (src[j] === '/' && src[j + 1] === '*') { d += 1; j += 2; } else if (src[j] === '*' && src[j + 1] === '/') { d -= 1; j += 2; } else j += 1;
+      }
+      if (d) return fail('unterminated comment');
+      out.push(`/* ${MARK.comment} */${nl(src.slice(i, j))}`);
+      counts.comments += 1;
+      i = j;
+      continue;
+    }
+    const pre = /^(?:[eE]|[bBxXnN]|[uU]&)(?=')/.exec(src.slice(i, i + 3));
+    if (c === "'" || pre) {
+      const backslash = pre && /^[eE]$/.test(pre[0]);
+      const q = i + (pre ? pre[0].length : 0);
+      let j = q + 1;
+      for (;;) {
+        if (j >= n) return fail('unterminated string');
+        if (backslash && src[j] === '\\') { j += 2; continue; }
+        if (src[j] === "'") { if (src[j + 1] === "'") { j += 2; continue; } break; }
+        j += 1;
+      }
+      const raw = src.slice(q + 1, j);
+      const keep = !pre && keepSql(raw, sig);
+      counts.strings += 1;
+      if (keep) { counts.kept += 1; out.push(`'${raw}'`); } else out.push(`${pre ? pre[0] : ''}'${MARK.str}'${nl(raw)}`);
+      push('str', raw);
+      stmt.push('<str>');
+      i = j + 1;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      for (;;) {
+        if (j >= n) return fail('unterminated identifier');
+        if (src[j] === '"') { if (src[j + 1] === '"') { j += 2; continue; } break; }
+        j += 1;
+      }
+      const raw = src.slice(i + 1, j);
+      const keep = raw.length <= 63 && /^[a-z_][a-z0-9_.$-]*$/.test(raw);
+      out.push(keep ? `"${raw}"` : `"${MARK.str}"${nl(raw)}`);
+      push('id', raw);
+      stmt.push(raw.toLowerCase());
+      i = j + 1;
+      continue;
+    }
+    const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i, i + 66));
+    if (tag && !/[\w$]/.test(src[i - 1] || '')) {
+      const close = src.indexOf(tag[0], i + tag[0].length);
+      if (close < 0) return fail('unterminated dollar quote');
+      const body = src.slice(i + tag[0].length, close);
+      const before = tok(sig, 1);
+      if (before.t === 'id' && /^(?:as|do)$/i.test(before.v)) {
+        const inner = lexSql(body, depth + 1);
+        if (inner.error) return inner;
+        for (const k of Object.keys(counts)) counts[k] += inner.counts[k];
+        out.push(tag[0] + inner.text + tag[0]);
+      } else {
+        counts.strings += 1;
+        out.push(`${tag[0]}${MARK.str}${nl(body)}${tag[0]}`);
+      }
+      push('str', '');
+      stmt.push('<str>');
+      i = close + tag[0].length;
+      continue;
+    }
+    if (/[0-9]/.test(c)) {
+      const m = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(src.slice(i, i + 80));
+      const lit = m[0];
+      if (lit.replace(/\D/g, '').length >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
+      push('num', lit);
+      stmt.push(lit);
+      i += lit.length;
+      continue;
+    }
+    const w = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(src.slice(i, i + 200));
+    if (w) {
+      const word = w[0];
+      const lw = word.toLowerCase();
+      // A bare value after SET name TO / = in a SET or ALTER statement is a value, not a name.
+      const head = stmt[0];
+      const t1 = tok(sig, 1);
+      const isValue = (head === 'set' || head === 'alter') && stmt.includes('set') && t1.t !== 'str' && (t1.v.toLowerCase() === 'to' || t1.v === '=') && !SQL_SET_WORDS.has(lw);
+      if (isValue) { out.push(`'${MARK.str}'`); counts.strings += 1; } else out.push(word);
+      push('id', word);
+      stmt.push(lw);
+      i += word.length;
+      continue;
+    }
+    const op = /^[-+*/<>=~!@#%^&|`?]+/.exec(src.slice(i, i + 8));
+    if (op) { out.push(op[0]); push(op[0] === '=' ? 'p' : 'op', op[0]); stmt.push(op[0]); i += op[0].length; continue; }
+    out.push(c);
+    push('p', c);
+    if (c === ';') stmt = []; else stmt.push(c);
+    i += 1;
+  }
+  return { text: out.join(''), counts };
+}
+
+/**
+ * The backstop over a redacted payload: key formats, credentials in a URL, a
+ * SQL password given as a bare word, a random run near a secret word. The
+ * name-based rules are not run here: after redaction no literal is left for a
+ * name to hold, only kept shapes that carry no value, and they would hold
+ * ordinary code such as token: meta.token.
+ */
+const PAYLOAD_SQL = SQL_PASSWORD.filter((re) => !/values/.test(re.source));
+function payloadHits(text) {
+  const hits = [];
+  const real = C.checkSecrets('payload', text);
+  if (real.length) hits.push(['live-format-credential', real.length]);
+  for (const [rule, re] of KEY_FORMATS) {
+    const k = [...text.matchAll(re)].length;
+    if (k) hits.push([rule, k]);
+  }
+  let sql = 0;
+  for (const re of PAYLOAD_SQL) sql += [...text.matchAll(re)].filter((m) => !/(['"]|\$\$)(?:x+|\*+|<[^<>]*>)\1$/i.test(m[0])).length;
+  if (sql) hits.push(['sql-password', sql]);
+  hits.push(...urlHits(text), ...labelledRandomHits(text), ...netrcHits(text), ...cliHits(text));
+  return hits;
+}
+
+/** Scans a payload built from redacted sources: the payload rules, then the redaction rules. Same shape as scanOutbound. */
+function scanPayload(text) {
+  try {
+    if (typeof text !== 'string') return { blocked: [{ rule: 'not-text', count: 1 }], redacted: [], text: '' };
+    const found = new Map();
+    const add = (hits) => { for (const [rule, k] of hits) found.set(rule, Math.max(found.get(rule) || 0, k)); };
+    add(payloadHits(text));
+    for (const m of text.matchAll(BASE64_RUN)) {
+      const decoded = decodeRun(m[0]);
+      if (decoded) add(payloadHits(decoded));
+    }
+    const blocked = [...found].map(([rule, count]) => ({ rule, count }));
+    const redacted = [];
+    let out = text;
+    for (const [rule, re] of REDACT_RULES) {
+      let k = 0;
+      out = out.replace(re, () => { k += 1; return `[redacted-${rule}]`; });
+      if (k) redacted.push({ rule, count: k });
+    }
+    let e = 0;
+    out = out.replace(ENTROPY_RUN, (m) => (isHighEntropy(m) ? (e += 1, HIGH_ENTROPY) : m));
+    if (e) redacted.push({ rule: 'high-entropy', count: e });
+    const after = payloadHits(out);
+    if (after.length && !blocked.length) blocked.push({ rule: 'after-redaction', count: after.reduce((k, [, c]) => k + c, 0) });
+    return { blocked, redacted, text: blocked.length ? '' : out };
+  } catch {
+    return { blocked: [{ rule: 'scan-error', count: 1 }], redacted: [], text: '' };
+  }
+}
+
+/**
+ * The one door from a source file to anything that leaves: returns
+ * { held: null, text, counts } with every literal redacted, or
+ * { held: 'type' | 'lexer' | 'shape', reason } and no text.
+ */
+function redactSource(rel, raw) {
+  try {
+    const kind = codeKind(rel);
+    if (!kind || LOCKFILE.test(String(rel))) return { held: 'type', reason: heldType(rel) };
+    if (typeof raw !== 'string') return { held: 'lexer', reason: 'not text' };
+    const lexed = kind === 'sql' ? lexSql(raw) : lexJs(raw);
+    if (lexed.error) return { held: 'lexer', reason: lexed.error };
+    if (lexed.text.split('\n').length !== raw.split('\n').length) return { held: 'lexer', reason: 'line count changed' };
+    const s = scanPayload(lexed.text);
+    if (s.blocked.length) return { held: 'shape', reason: s.blocked.map((b) => b.rule).join(',') };
+    return { held: null, text: s.text, counts: { ...lexed.counts, redacted: s.redacted.reduce((k, r) => k + r.count, 0) } };
+  } catch {
+    return { held: 'lexer', reason: 'lexer error' };
+  }
+}
+
 // ------------------------------------------------------------ egress
 
 const LOOPBACK = /^(127\.0\.0\.1|localhost)$/i;
@@ -795,8 +1247,8 @@ async function callHttp(p, req, key) {
   const anthropic = p.kind === 'anthropic';
   const url = `${p.baseUrl.replace(/\/$/, '')}${anthropic ? '/v1/messages' : '/chat/completions'}`;
   egressUrl(url, 'provider', Refused, 'provider');
-  // The prompt is checked once more at the door: it must be the scanned text, and clean.
-  if (scanOutbound(`${req.system}\n${req.prompt}`).blocked.length) throw new OutboundBlocked('refused: the provider body failed its last scan, so nothing was sent');
+  // The prompt is checked once more at the door with the payload backstop: it must be redacted text, and clean.
+  if (scanPayload(`${req.system}\n${req.prompt}`).blocked.length) throw new OutboundBlocked('refused: the provider body failed its last scan, so nothing was sent');
   const body = anthropic
     ? { model: p.model, max_tokens: req.maxTokens, system: req.system, messages: [{ role: 'user', content: req.prompt }] }
     : { model: p.model, max_tokens: req.maxTokens, messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.prompt }] };
@@ -847,12 +1299,13 @@ function weekSpentUsd(now = Date.now()) {
  *      non-finite usage is charged as the full reservation. An answer over
  *      maxOutputTokens, or a charge above the reserve, stops the run.
  */
-async function send(run, role, system, prompt, sources = [], meta = {}) {
+async function send(run, role, system, prompt, meta = {}) {
+  // The prompt is built only from redactSource() output. It is scanned once more
+  // as a whole, so a shape the per-file pass missed still stops the call.
   const blocked = [];
-  for (const raw of sources) for (const b of scanOutbound(raw).blocked) blocked.push(b);
-  const scan = scanOutbound(`${system}\n${prompt}`);
+  const scan = scanPayload(`${system}\n${prompt}`);
   blocked.push(...scan.blocked);
-  const scannedPrompt = scan.blocked.length ? '' : scanOutbound(prompt).text;
+  const scannedPrompt = scan.blocked.length ? '' : scanPayload(prompt).text;
   const reservation = priceOf(run.provider, Buffer.byteLength(`${system}\n${prompt}`, 'utf8'), run.config.maxOutputTokens);
   run.sends.push({ role, bytes: scannedPrompt.length, blocked, redacted: scan.redacted, reservedUsd: round(reservation), dryRun: run.dryRun });
   if (blocked.length) {
@@ -902,6 +1355,7 @@ const emptyPopulation = () => ({
   walked: 0,
   excluded: { ignore: 0, denyDir: 0, neverSend: 0, extension: 0, size: 0, link: 0, notSurface: 0, held: 0 },
   excludedPaths: { ignore: [], denyDir: [], neverSend: [], extension: [], size: [], link: [], notSurface: [], held: [] },
+  heldBy: { type: {}, lexer: 0, shape: 0 },
   sent: 0, bytes: 0, redactions: 0, redactedFiles: [], blockedFiles: [],
   calls: 0, reservedUsd: 0, chargedUsd: 0,
 });
@@ -939,7 +1393,8 @@ function populationOut(p) {
 
 function populationLine(p) {
   const ex = Object.entries(p.excluded).map(([k, n]) => `${n} ${k}`).join(', ');
-  return `POPULATION: ${p.walked} files walked, excluded (${ex}), ${p.sent} sent, ${p.bytes} bytes, ${p.redactions} redactions, ${p.calls} calls, $${round(p.reservedUsd)} reserved, $${round(p.chargedUsd)} charged`;
+  const types = Object.entries(p.heldBy.type).map(([k, n]) => `${n} ${k}`).join(', ') || 'none';
+  return `POPULATION: ${p.walked} files walked, excluded (${ex}), held by type (${types}), ${p.heldBy.lexer} held by the lexer, ${p.heldBy.shape} held for a secret shape, ${p.sent} sent, ${p.bytes} bytes, ${p.redactions} redactions, ${p.calls} calls, $${round(p.reservedUsd)} reserved, $${round(p.chargedUsd)} charged`;
 }
 
 /** Pulls the first JSON value out of a model answer, fenced or not. */
@@ -1154,7 +1609,6 @@ function walkTarget(root, pop) {
   return files;
 }
 
-const SURFACE_EXT = /\.(?:[cm]?[jt]sx?|sql|json|toml)$/i;
 const LOCKFILE = /lock\.(json|yaml)$|\.lock$/i;
 
 /** The files a model reads: the target's surface, never secrets, capped in bytes. */
@@ -1163,30 +1617,35 @@ function collectSurface(target, maxBytes, pop, walked) {
   const include = (target.include || []).map((s) => s.replace(/\\/g, '/').replace(/\/$/, ''));
   const out = [];
   let bytes = 0;
+  const hold = (kind, rel, type) => {
+    exclude('held', rel);
+    if (kind === 'type') pop.heldBy.type[type] = (pop.heldBy.type[type] || 0) + 1;
+    else pop.heldBy[kind] += 1;
+  };
   for (const f of walked) {
     if (f.neverSend) continue;
-    if (!SURFACE_EXT.test(f.rel) || LOCKFILE.test(f.rel)) { exclude('extension', f.rel); continue; }
     const surface = include.length
       ? include.some((p) => f.rel === p || f.rel.startsWith(`${p}/`))
       : C.isRoute(f.rel) || /(^|\/)(middleware|proxy)\.[cm]?[jt]s$/.test(f.rel) || /(^|\/)supabase\/migrations\/.+\.sql$/.test(f.rel) || /(^|\/)(vercel\.json|next\.config\.[cm]?[jt]s)$/.test(f.rel);
     if (!surface) { exclude('notSurface', f.rel); continue; }
+    // Only code is lexed and sent. Config, docs, lockfiles and JSX stay here.
+    if (!codeKind(f.rel) || LOCKFILE.test(f.rel)) { hold('type', f.rel, heldType(f.rel)); continue; }
     if (f.size > 60000 || bytes + f.size > maxBytes) { exclude('size', f.rel); continue; }
     const text = readInside(target.path, f.rel);
     if (text === null) { exclude('link', f.rel); continue; }
     if (text.length > 60000 || bytes + text.length > maxBytes) { exclude('size', f.rel); continue; }
-    const s = scanOutbound(text);
-    // A file holding a secret shape is HELD: it never enters the prompt, it is
-    // counted, and the rest of the surface is still read. send() scans the
-    // whole prompt again, so anything that only shows across files still stops the run.
-    if (s.blocked.length) {
-      pop.blockedFiles.push({ path: f.rel, rules: s.blocked.map((b) => b.rule) });
-      exclude('held', f.rel);
+    // Every literal is redacted. A file the lexer cannot close, or whose
+    // redacted text still shows a secret shape, is HELD: counted, never sent.
+    const r = redactSource(f.rel, text);
+    if (r.held) {
+      if (pop.blockedFiles.length < PATH_CAP) pop.blockedFiles.push({ path: f.rel, held: r.held, rules: [r.reason] });
+      hold(r.held, f.rel, r.reason);
       continue;
     }
-    const count = s.redacted.reduce((n, r) => n + r.count, 0);
-    if (count && pop.redactedFiles.length < PATH_CAP) pop.redactedFiles.push({ path: f.rel, count, rules: s.redacted.map((r) => r.rule) });
-    bytes += text.length;
-    out.push({ path: f.rel, text, redactedText: s.text });
+    const count = r.counts.strings - r.counts.kept + r.counts.comments + r.counts.numbers + r.counts.regex + r.counts.redacted;
+    if (count && pop.redactedFiles.length < PATH_CAP) pop.redactedFiles.push({ path: f.rel, count });
+    bytes += r.text.length;
+    out.push({ path: f.rel, text: r.text });
   }
   return { files: out, bytes, walked };
 }
@@ -1472,14 +1931,14 @@ async function modelFindings(run, target, walked) {
   const s = collectSurface(target, run.config.maxPayloadBytes, run.population, walked);
   if (!s.files.length) return { findings: [], note: 'no surface files to read' };
   const prompt = `Target: ${target.name} (${target.kind}). ${target.surface || ''}\n\n${s.files.map((f) => `=== ${f.path}\n${f.text.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n')}`).join('\n\n')}`;
-  const text = await send(run, 'red', RED_SYSTEM, prompt, s.files.map((f) => f.text), { files: s.files.length, target: target.name });
+  const text = await send(run, 'red', RED_SYSTEM, prompt, { files: s.files.length, target: target.name });
   if (text === null) return { findings: [], note: `dry run: ${s.files.length} files, ${s.bytes} bytes not sent` };
   const items = parseJsonAnswer(text);
   const known = new Set(s.files.map((f) => f.path));
   const out = [];
   const sizeCut = run.population.excluded.size;
   const held = run.population.excluded.held;
-  const unread = [sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null, held ? `${held} surface file(s) held: they hold a secret shape, so they were not sent` : null].filter(Boolean).join(', ') || null;
+  const unread = [sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null, held ? `${held} surface file(s) held (not code, not lexable, or a secret shape), so they were not sent` : null].filter(Boolean).join(', ') || null;
   if (!Array.isArray(items)) return { findings: [], note: ['model answer was not a JSON array', unread].filter(Boolean).join(', ') };
   for (const it of items) {
     if (!it || !known.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
@@ -1606,7 +2065,7 @@ const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
 /** A cited path blue may read: inside the walk's rules, never a never-send type or a denied folder. */
 const readablePath = (p) => {
   const parts = String(p).split('/');
-  return SURFACE_EXT.test(String(p)) && !LOCKFILE.test(String(p)) && !parts.some((x) => isDenyDir(x)) && !isNeverSend(parts[parts.length - 1]);
+  return Boolean(codeKind(String(p))) && !LOCKFILE.test(String(p)) && !parts.some((x) => isDenyDir(x)) && !isNeverSend(parts[parts.length - 1]);
 };
 
 /** Runs a reproduction against the target. Returns { reproduced, detail }. */
@@ -1621,7 +2080,10 @@ async function reproduce(run, target, rep, root) {
     if (!readablePath(rep.path)) return { reproduced: false, detail: 'refused to read a never-send file' };
     const body = readInside(root, rep.path);
     if (body === null) return { reproduced: false, detail: `${rep.path} does not exist inside the target` };
-    const lines = body.split('\n');
+    // Red read the redacted file, so its evidence is matched against that.
+    const r = redactSource(rep.path, body);
+    if (r.held) return { reproduced: false, detail: 'the cited file is held, so red never read it' };
+    const lines = r.text.split('\n');
     const want = norm(rep.evidence);
     const lo = Math.max(0, (rep.line || 1) - 4);
     const hi = rep.line ? Math.min(lines.length, rep.line + 3) : lines.length;
@@ -1666,17 +2128,20 @@ async function reproduce(run, target, rep, root) {
 }
 
 /**
- * The cited lines, numbered, and the whole raw file, which send() scans before
- * numbering: a key cut at the excerpt's edge is still caught in the file.
+ * The cited lines of the redacted file, numbered.
  */
 function excerpt(root, p, line, around) {
-  if (!readablePath(p)) return { numbered: '', raw: '' };
+  if (!readablePath(p)) return { numbered: '' };
   const body = readInside(root, p);
-  if (body === null) return { numbered: '', raw: '' };
-  const lines = body.split('\n');
+  if (body === null) return { numbered: '' };
+  // The whole file is redacted before the slice, so a literal cut at the
+  // excerpt's edge was already a marker. A held file gives blue no code.
+  const r = redactSource(p, body);
+  if (r.held) return { numbered: '' };
+  const lines = r.text.split('\n');
   const lo = Math.max(0, (line || 1) - 1 - around);
   const slice = lines.slice(lo, Math.min(lines.length, (line || 1) + around));
-  return { numbered: slice.map((l, i) => `${lo + i + 1}: ${l}`).join('\n'), raw: body };
+  return { numbered: slice.map((l, i) => `${lo + i + 1}: ${l}`).join('\n') };
 }
 
 const BLUE_SYSTEM = `You are the blue team in an authorized security test of software the operator owns. You receive one finding from another team and the code it cites. Decide whether an outsider can really exploit it, and reject it if the code already prevents it, the route is public by design, or the claim needs access the attacker does not have.
@@ -1699,8 +2164,8 @@ async function blue(id, opts) {
       result.verdict = 'undecided';
       result.reason = rep.detail;
     } else {
-      const code = target.kind === 'repo' && f.line ? excerpt(target.path, f.path, f.line, 40) : { numbered: '', raw: '' };
-      const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(view, null, 2)}\n\nReproduction result: ${rep.detail}\n\n${code.numbered ? `=== ${f.path}\n${code.numbered}` : ''}`, [code.raw], { files: code.numbered ? 1 : 0, target: f.target });
+      const code = target.kind === 'repo' && f.line ? excerpt(target.path, f.path, f.line, 40) : { numbered: '' };
+      const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(view, null, 2)}\n\nReproduction result: ${rep.detail}\n\n${code.numbered ? `=== ${f.path}\n${code.numbered}` : ''}`, { files: code.numbered ? 1 : 0, target: f.target });
       if (text === null) {
         result.verdict = 'undecided';
         result.reason = 'dry run: blue payload not sent';
@@ -1965,4 +2430,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { scanOutbound, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
+module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
