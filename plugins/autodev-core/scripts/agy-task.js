@@ -43,6 +43,12 @@
  *   --rules <file>     project rules inlined above the brief
  *   --mcp <a,b>        servers from <source>/mcp_servers.json, written to the
  *                      worktree's .agents/mcp_config.json for this run only
+ *   --accept <cmd>     acceptance command: named in the prompt, then run by
+ *                      agy-task in the worktree (sealed env) after agy returns.
+ *                      Its exit and log go in the receipt; non-zero fails the
+ *                      run and blocks --pr.
+ *                      agy-task commits what agy leaves in the tree with agy's
+ *                      <out>/commit-msg.txt (agy's sandbox cannot write .git).
  *   --pr               after a successful run: push the branch and open a PR
  *   --dry-run          check, seal and write the prompt, do not start agy
  * ENV
@@ -62,7 +68,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--route review|code|mechanical] [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--pr] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
+const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--route review|code|mechanical] [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--accept <cmd>] [--pr] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
 const DEFAULT_MODEL = 'gemini-4-neon-medium';
 // agy 1.5.28 lists Claude Opus/Sonnet 5.5 and Gemini models, and no GPT model (`agy models`, 2026-12-11).
 const ROUTES = { review: DEFAULT_MODEL, code: 'claude-opus-5-5-medium', mechanical: 'gemini-4-hydrogen-medium' };
@@ -94,7 +100,7 @@ function sourceDir(env = process.env) { return path.resolve(env.AGY_SYNC_SOURCE 
 function fwd(p) { return String(p).replace(/\\/g, '/'); }
 
 function parseArgs(argv) {
-    const o = { cmd: null, brief: null, cwd: null, out: null, model: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], pr: false, dryRun: false, json: false, help: false };
+    const o = { cmd: null, brief: null, cwd: null, out: null, model: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], accept: null, pr: false, dryRun: false, json: false, help: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         const next = () => { const v = argv[++i]; if (v == null || v.startsWith('--')) throw new Error(`${a} needs a value`); return v; };
@@ -109,6 +115,7 @@ function parseArgs(argv) {
         else if (a === '--reserve') o.reserve = Number(next());
         else if (a === '--rules') o.rules = next();
         else if (a === '--mcp') o.mcp = next().split(',').map((s) => s.trim()).filter(Boolean);
+        else if (a === '--accept') o.accept = next();
         else if (a === '--pr') o.pr = true;
         else if (a === '--dry-run') o.dryRun = true;
         else if (a === '--json') o.json = true;
@@ -277,12 +284,14 @@ function worktreeRefusal(cwd) {
     return null;
 }
 
-function buildPrompt({ brief, rules, cwd, branch, resultFile }) {
+function buildPrompt({ brief, rules, cwd, branch, resultFile, commitMsgFile }) {
     const parts = [
         'You are running headless for the autodev fleet. Nobody can answer a question during this run.',
         `Working directory: ${fwd(cwd)} on branch ${branch}. Stay inside it.`,
         `When you finish, write your result to ${fwd(resultFile)} in Markdown: what you did, every command you ran with what it printed, what is left. If you are blocked, make the first line "BLOCKED: <why>".`,
-        'You cannot push, open PRs, deploy, run migrations or read secrets in this run: those are refused. Commit your work on this branch with `git commit -F <file>`; the caller pushes it.',
+        'You cannot push, open PRs, deploy, run migrations or read secrets in this run: those are refused.',
+        // Measured on agy 1.5.29: the terminal sandbox denies every write under .git (index.lock), so agy cannot commit reliably.
+        `Do not run git add or git commit: the sandbox cannot write .git. Leave your changes in the working tree and write a commit message to ${fwd(commitMsgFile)} (a conventional first line, a blank line, then why the change is correct). The caller commits every change you leave, then pushes.`,
         '',
     ];
     if (rules) parts.push('Project rules:', '<<<RULES', rules.trim(), 'RULES>>>', '');
@@ -419,6 +428,41 @@ function pushAndOpenPr(cwd, branch) {
 // Commands.
 // ---------------------------------------------------------------------------
 
+/**
+ * agy's sandbox cannot write .git, so the caller commits what agy left: every changed or new path,
+ * named one by one (gitignored files stay out), with agy's message via -F. A clean tree is ok with
+ * head null. Changes with no message are a failure: nobody said what they are.
+ */
+function commitLeftChanges(cwd, msgFile) {
+    const st = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    if (!st.ok) return { ok: false, reason: `git status failed: ${st.err}` };
+    const files = [];
+    const parts = st.out.split('\0').filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+        const xy = parts[i].slice(0, 2);
+        files.push(parts[i].slice(3));
+        if (/[RC]/.test(xy)) files.push(parts[++i]); // a rename carries its old path next
+    }
+    if (!files.length) return { ok: true, head: null, files: [] };
+    let msg = '';
+    try { msg = fs.readFileSync(msgFile, 'utf8').trim(); } catch { /* none */ }
+    if (!msg) return { ok: false, reason: `${files.length} changed file(s) left but no commit message at ${fwd(msgFile)}`, files };
+    const add = git(cwd, ['add', '--', ...files]);
+    if (!add.ok) return { ok: false, reason: `git add failed: ${add.err}`, files };
+    const c = git(cwd, ['commit', '-q', '-F', msgFile]);
+    if (!c.ok) return { ok: false, reason: `git commit failed: ${c.err}`, files };
+    return { ok: true, head: git(cwd, ['rev-parse', 'HEAD']).out, files };
+}
+
+/** Run the caller's acceptance command in the worktree; the caller wrote it, agy did not. */
+function runAccept(cmd, cwd, env, out, timeoutS) {
+    const log = path.join(out, 'accept.log');
+    const r = spawnSync(cmd, { cwd, env, shell: true, encoding: 'utf8', windowsHide: true, timeout: timeoutS * 1000, maxBuffer: 32 * 1024 * 1024 });
+    const timedOut = !!(r.error && r.error.code === 'ETIMEDOUT');
+    fs.writeFileSync(log, `$ ${cmd}\n${r.stdout || ''}${r.stderr || ''}${r.error ? `\n[${r.error.code || r.error.message}]\n` : ''}exit ${r.status}\n`);
+    return { cmd, exit: typeof r.status === 'number' ? r.status : -1, timedOut, log: fwd(log), head: git(cwd, ['rev-parse', 'HEAD']).out };
+}
+
 async function cmdRun(o) {
     for (const k of ['brief', 'cwd', 'out']) if (!o[k]) { process.stderr.write(`agy-task: run needs --${k}\n${USAGE}\n`); return 2; }
     const cwd = path.resolve(o.cwd);
@@ -443,13 +487,17 @@ async function cmdRun(o) {
 
     fs.mkdirSync(out, { recursive: true });
     const resultFile = path.join(out, 'result.md');
+    const commitMsgFile = path.join(out, 'commit-msg.txt');
+    // A message left by an earlier run in the same --out must not commit this run's changes.
+    fs.rmSync(commitMsgFile, { force: true });
     const sealDir = path.join(out, 'sealed');
     const mcp = writeMcp(cwd, o.mcp);
     if (!mcp.ok) { process.stdout.write(`INDETERMINATE mcp: ${mcp.reason}\n`); return 2; }
     const env = sealEnv(process.env, sealDir, { keepDoppler: !!mcp.usesDoppler });
     const settingsFile = path.join(out, 'settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify(policySettings({ cwd, out, mcp: o.mcp }), null, 2) + '\n');
-    const prompt = buildPrompt({ brief, rules, cwd, branch, resultFile });
+    const briefText = o.accept ? `${brief.replace(/\s*$/, '')}\n\nAcceptance: after you finish, the fleet runs \`${o.accept}\` in this worktree. It must exit 0. Run it yourself before you stop.\n` : brief;
+    const prompt = buildPrompt({ brief: briefText, rules, cwd, branch, resultFile, commitMsgFile });
     fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
     if (o.dryRun) {
         if (mcp.file) fs.rmSync(mcp.file, { force: true });
@@ -469,14 +517,18 @@ async function cmdRun(o) {
     if (!fs.existsSync(resultFile) && sum.response) fs.writeFileSync(resultFile, sum.response.endsWith('\n') ? sum.response : sum.response + '\n');
     const after = readQuota(o.model);
     let pr = null;
-    const code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
+    let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
+    const commit = code === 0 ? commitLeftChanges(cwd, commitMsgFile) : null;
+    if (commit && !commit.ok) code = 1;
+    const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
+    if (accept && accept.exit !== 0) code = 1;
     if (o.pr && code === 0) pr = pushAndOpenPr(cwd, branch);
     const receipt = {
         schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
         quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
         weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
-        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, pr,
+        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept, pr,
         headAfter: git(cwd, ['rev-parse', 'HEAD']).out,
     };
     fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
@@ -485,6 +537,8 @@ async function cmdRun(o) {
         `${code === 0 ? 'DONE' : 'FAILED'} agy ${sum.status} in ${Math.round(receipt.durationMs / 1000)} s, ${sum.tools.length} tool calls (${sum.refused.length} refused), ${sum.events} events read`,
         `quota ${before.group} weekly ${before.weekly}% -> ${after.ok ? after.weekly + '%' : 'unread'}`,
         `result ${fs.existsSync(resultFile) ? fwd(resultFile) : '(none)'}`,
+        commit ? (commit.ok ? (commit.head ? `committed ${commit.files.length} file(s) as ${commit.head.slice(0, 8)}` : 'nothing left to commit') : `commit failed: ${commit.reason}`) : null,
+        accept ? `acceptance exit ${accept.exit}${accept.timedOut ? ' (timed out)' : ''}, log ${accept.log}` : null,
         `receipt ${fwd(path.join(out, 'receipt.json'))}${log ? `, logged to ${fwd(log)}` : ', run log not written'}`,
         pr ? (pr.ok ? `PR ${pr.url}` : `PR not opened: ${pr.reason}`) : null,
     ].filter(Boolean).join('\n') + '\n');

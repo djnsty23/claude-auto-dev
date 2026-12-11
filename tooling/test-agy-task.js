@@ -53,6 +53,9 @@ process.stdin.on('end', () => {
     }));
     const m = /write your result to (\S+) in Markdown/.exec(prompt);
     if (sc.writeResult && m) fs.writeFileSync(m[1], '# done\n');
+    if (sc.edit) fs.writeFileSync(sc.edit, 'edited by the stub\n');
+    const cm = /write a commit message to (\S+) \(/.exec(prompt);
+    if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
     const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
     ev({ event: 'init', session_id: 's1' });
     ev({ event: 'step_update', step_update: { conversation_id: 'c', step_index: 1, step_type: 'tool', tool_name: 'run_command', state: 'DONE', tool_info: { input: { command: 'npm test' } } } });
@@ -238,6 +241,53 @@ check('a server not started by Doppler keeps Doppler sealed', r.code === 0 && r.
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp2'), '--mcp', 'nope'], { AGY_SYNC_SOURCE: src });
 check('an unknown MCP server is indeterminate', r.code === 2 && /no server named nope/.test(r.out), r.out);
 check('the policy allows only the named MCP server', JSON.stringify(lib.policySettings({ cwd: good, out: root, mcp: ['supa'] }).permissions.allow).includes('mcp(supa/*)') && !JSON.stringify(lib.policySettings({ cwd: good, out: root }).permissions.allow).includes('mcp('));
+
+// The caller commits what agy left, because agy's sandbox cannot write .git.
+const headOf = (d) => git(d, ['rev-parse', 'HEAD']);
+let h0 = headOf(good);
+setScenario({ edit: path.join(good, 'new dir', 'b.txt'), commitMsg: 'feat: add b\n\nBecause the brief asked.\n' });
+fs.mkdirSync(path.join(good, 'new dir'), { recursive: true });
+fs.writeFileSync(path.join(good, 'ignored.log'), 'x\n');
+fs.appendFileSync(path.join(good, '.git', 'info', 'exclude'), 'ignored.log\n');
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit')]);
+const cRec = JSON.parse(fs.readFileSync(path.join(outDir('commit'), 'receipt.json'), 'utf8'));
+check('a change left with a message is committed by the caller', r.code === 0 && cRec.commit && cRec.commit.ok && cRec.commit.head === headOf(good) && headOf(good) !== h0, r.out);
+check('the caller commit uses agy\'s message', git(good, ['log', '-1', '--format=%s']) === 'feat: add b');
+check('the caller commit leaves the tree clean and keeps ignored files out', git(good, ['status', '--porcelain']) === '' && !git(good, ['show', '--name-only', '--format=', 'HEAD']).includes('ignored.log'), git(good, ['show', '--name-only', '--format=', 'HEAD']));
+check('the prompt tells agy not to commit and where the message goes', r.rec && /Do not run git add or git commit/.test(r.rec.prompt) && r.rec.prompt.includes(path.join(outDir('commit'), 'commit-msg.txt').replace(/\\/g, '/')));
+h0 = headOf(good);
+setScenario({ edit: path.join(good, 'c.txt') });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit')]);
+const nmRec = JSON.parse(fs.readFileSync(path.join(outDir('commit'), 'receipt.json'), 'utf8'));
+check('changes with no message fail with 1, and a stale message from the same --out is not reused', r.code === 1 && nmRec.commit && !nmRec.commit.ok && /no commit message/.test(nmRec.commit.reason) && headOf(good) === h0, r.out);
+fs.rmSync(path.join(good, 'c.txt'), { force: true });
+setScenario({});
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('clean')]);
+const clRec = JSON.parse(fs.readFileSync(path.join(outDir('clean'), 'receipt.json'), 'utf8'));
+check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.commit && clRec.commit.ok && clRec.commit.head === null && headOf(good) === h0, r.out);
+
+// --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit and --pr.
+const accOk = path.join(root, 'accept-ok.js');
+const accBad = path.join(root, 'accept-bad.js');
+fs.writeFileSync(accOk, "require('fs').writeFileSync('accept-ran.txt', process.cwd()); console.log('ACCEPT-OK');\n");
+fs.writeFileSync(accBad, "console.log('ACCEPT-RED'); process.exitCode = 3;\n");
+const nodeCmd = (f) => `"${process.execPath}" "${f}"`;
+setScenario({});
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('acc'), '--accept', nodeCmd(accOk)]);
+const accRec = JSON.parse(fs.readFileSync(path.join(outDir('acc'), 'receipt.json'), 'utf8'));
+check('a passing acceptance command keeps exit 0', r.code === 0 && /acceptance exit 0/.test(r.out), r.out);
+check('the acceptance command ran in the worktree', fs.existsSync(path.join(good, 'accept-ran.txt')));
+check('the receipt carries the acceptance exit, log and head', accRec.accept && accRec.accept.exit === 0 && /ACCEPT-OK/.test(fs.readFileSync(accRec.accept.log, 'utf8')) && /^[0-9a-f]{40}$/.test(accRec.accept.head), JSON.stringify(accRec.accept));
+check('the prompt names the acceptance command', r.rec && r.rec.prompt.includes(accOk), r.rec && r.rec.prompt.slice(-400));
+fs.rmSync(path.join(good, 'accept-ran.txt'), { force: true });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accred'), '--accept', nodeCmd(accBad)]);
+check('a red acceptance command fails the run with 1 (no --pr)', r.code === 1 && /acceptance exit 3/.test(r.out), r.out);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accbad'), '--accept', nodeCmd(accBad), '--pr']);
+const badRec = JSON.parse(fs.readFileSync(path.join(outDir('accbad'), 'receipt.json'), 'utf8'));
+check('a red acceptance command blocks --pr', badRec.pr === null && badRec.exit === 1, JSON.stringify({ pr: badRec.pr, exit: badRec.exit }));
+setScenario({ status: 'FAILURE' });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accskip'), '--accept', nodeCmd(accOk)]);
+check('acceptance does not run when agy itself failed', r.code === 1 && !fs.existsSync(path.join(good, 'accept-ran.txt')) && JSON.parse(fs.readFileSync(path.join(outDir('accskip'), 'receipt.json'), 'utf8')).accept === null, r.out);
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* Windows may hold a handle */ }
 const total = passed + failed;
