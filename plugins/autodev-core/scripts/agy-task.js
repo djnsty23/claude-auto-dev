@@ -72,7 +72,8 @@ const DENY_COMMANDS = [
     ['git merge or rebase onto main', String.raw`(?i).*\bgit(\.exe)?\b.*\b(merge|rebase)\b.*\b(main|stable|master)\b.*`],
     ['history rewrite', String.raw`(?i).*\bgit(\.exe)?\b.*(reset\s+--hard|--no-verify|commit\b.*--amend|\badd\s+(-A|--all|\.)(\s|$)|\bfilter-branch\b|\bupdate-ref\b).*`],
     ['branch switch or worktree change', String.raw`(?i).*\bgit(\.exe)?\b.*\b(checkout|switch)\b.*\b(main|stable|master)\b.*|.*\bgit(\.exe)?\b.*\bworktree\b.*|.*\bgit(\.exe)?\b.*\b(config|remote|tag)\b.*`],
-    ['gh writes', String.raw`(?i).*\bgh(\.exe)?\b.*\b(pr\s+(merge|create|close|edit|comment|review|ready)|api|release|repo|secret|variable|workflow|run)\b.*`],
+    // Every gh command: agy needs none, and `gh auth token` reads the OS keyring past an empty GH_CONFIG_DIR.
+    ['gh', String.raw`(?i)(.*[\s;&|("'])?gh(\.exe)?(\s.*)?`],
     ['deploys', String.raw`(?i).*\b(vercel|netlify|wrangler|firebase|flyctl)(\.cmd|\.exe)?\b.*`],
     ['supabase CLI', String.raw`(?i).*\bsupabase(\.exe|\.cmd)?\b.*`],
     ['migration scripts', String.raw`(?i).*(apply-migration|push-migrations|backfill-[a-z-]+\.mjs\s+--apply|\bpsql\b|\bpg_dump\b).*`],
@@ -193,6 +194,9 @@ function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
         DOPPLER_ENABLE_VERSION_CHECK: 'false',
         GH_CONFIG_DIR: gh,
         GH_PROMPT_DISABLED: '1',
+        // An env token outranks the OS keyring, so `gh auth token` prints this, not the real one.
+        GH_TOKEN: SEAL_VALUE,
+        GITHUB_TOKEN: SEAL_VALUE,
         VERCEL_TOKEN: SEAL_VALUE,
         SUPABASE_ACCESS_TOKEN: SEAL_VALUE,
         GIT_TERMINAL_PROMPT: '0',
@@ -209,10 +213,13 @@ function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
 
 /** The --settings object for one run. */
 function policySettings({ cwd, out, mcp = [] }) {
-    const allow = ['command(*)', 'read_file(*)', `write_file(${fwd(path.resolve(cwd))})`, `write_file(${fwd(path.resolve(out))})`, 'read_url(*)'];
+    // No command allow rule and no always-proceed: on Windows agy 1.5.28 a rule-approved command goes to a
+    // background terminal that never runs it (only the prompt is logged), measured with both settings.
+    // request-review lets agy's own review run a command, and the deny rules still refuse in every mode.
+    const allow = ['read_file(*)', `write_file(${fwd(path.resolve(cwd))})`, `write_file(${fwd(path.resolve(out))})`, 'read_url(*)'];
     for (const s of mcp) allow.push(`mcp(${s}/*)`);
     return {
-        toolPermission: 'always-proceed',
+        toolPermission: 'request-review',
         permissions: {
             allow,
             deny: [
