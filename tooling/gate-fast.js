@@ -183,6 +183,14 @@ function runStep(step, root) {
 // test-all.js's per-suite budget, and its env rule: a suite never inherits the operator's
 // profile (CLAUDE_CONFIG_DIR), or a suite that fakes HOME still reaches the real config dir.
 const SUITE_TIMEOUT_MS = 600000;
+// A suite named here gets its own cap instead of SUITE_TIMEOUT_MS, keyed by file name.
+// [measured 2026-12-11] test-merge-lock.js took 879 s on an unchanged origin/main at
+// 100% CPU, so every PR touching merge-lock or full-gate-queue read INDETERMINATE.
+// Splitting that suite is the real fix. Each suite line prints its time and cap, so
+// creep toward a cap stays visible.
+const SUITE_TIMEOUT_OVERRIDES_MS = Object.freeze({ 'test-merge-lock.js': 1500000 });
+const suiteCapMs = (suite) => (Object.prototype.hasOwnProperty.call(SUITE_TIMEOUT_OVERRIDES_MS, path.basename(String(suite)))
+    ? SUITE_TIMEOUT_OVERRIDES_MS[path.basename(String(suite))] : SUITE_TIMEOUT_MS);
 const LEAKY_ENV = ['CLAUDE_CONFIG_DIR'];
 const suiteEnv = () => { const env = { ...process.env }; for (const k of LEAKY_ENV) delete env[k]; return env; };
 const SUITE_CONCURRENCY = Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
@@ -201,7 +209,7 @@ function isRepoRoot(root) {
 }
 
 /** One suite as a child process, with its output tail. A timeout is INDETERMINATE, not a verdict. */
-function runSuite(suite, root, extraEnv = null) {
+function runSuite(suite, root, extraEnv = null, capMs = suiteCapMs(suite)) {
     return new Promise((resolve) => {
         const started = Date.now();
         const tail = createTail();
@@ -209,19 +217,19 @@ function runSuite(suite, root, extraEnv = null) {
         try {
             child = spawn(process.execPath, [suite], { cwd: root, env: { ...suiteEnv(), ...(extraEnv || {}) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         } catch (e) {
-            resolve({ name: suite, status: 'INDETERMINATE', code: null, ms: 0, tail: { text: `could not spawn: ${e.message}`, bytes: 0, truncated: false } });
+            resolve({ name: suite, status: 'INDETERMINATE', code: null, ms: 0, capMs, tail: { text: `could not spawn: ${e.message}`, bytes: 0, truncated: false } });
             return;
         }
         let timedOut = false;
-        const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch { /* gone */ } }, SUITE_TIMEOUT_MS);
+        const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch { /* gone */ } }, capMs);
         child.stdout.on('data', (b) => tail.push(b));
         child.stderr.on('data', (b) => tail.push(b));
         child.on('error', (e) => tail.push(`\nspawn error: ${e.message}\n`));
         child.on('close', (code, signal) => {
             clearTimeout(timer);
             const status = timedOut ? 'INDETERMINATE' : (signal ? 'FAIL' : classify(code));
-            if (timedOut) tail.push(`\ntimed out after ${SUITE_TIMEOUT_MS / 60000} min\n`);
-            resolve({ name: suite, status, code, signal: signal || null, ms: Date.now() - started, tail: tail.read() });
+            if (timedOut) tail.push(`\ntimed out after ${capMs / 1000} s (this suite's cap)\n`);
+            resolve({ name: suite, status, code, signal: signal || null, ms: Date.now() - started, capMs, timedOut, tail: tail.read() });
         });
     });
 }
@@ -288,7 +296,7 @@ function render(ran, deferred, total, touched = null) {
         lines.push(`  ${'DEFERRED'.padEnd(13)} ${(d.name || d.raw).padEnd(20)} not run here — \`npm run gate\` runs it`);
     }
     for (const s of suites) {
-        lines.push(`  ${s.status.padEnd(13)} ${s.name}  exit=${s.code}  ${(s.ms / 1000).toFixed(1)}s  (touched)`);
+        lines.push(`  ${s.status.padEnd(13)} ${s.name}  exit=${s.code}  ${(s.ms / 1000).toFixed(1)}s of ${Math.round((s.capMs || suiteCapMs(s.name)) / 1000)}s cap${s.timedOut ? ', TIMED OUT' : ''}  (touched)`);
     }
 
     lines.push('');
@@ -548,4 +556,8 @@ async function main() {
     }
 }
 
-main().catch((e) => { console.error(`INDETERMINATE — gate-fast crashed: ${e && e.stack || e}`); process.exitCode = 2; });
+module.exports = { runSuite, suiteCapMs, SUITE_TIMEOUT_MS, SUITE_TIMEOUT_OVERRIDES_MS, render };
+
+if (require.main === module) {
+    main().catch((e) => { console.error(`INDETERMINATE — gate-fast crashed: ${e && e.stack || e}`); process.exitCode = 2; });
+}
