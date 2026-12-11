@@ -111,6 +111,11 @@ setScenario({});
 r = run(['run', '--brief', brief, '--cwd', wrong, '--out', outDir('wrong')]);
 check('a branch outside claude/agy-* is refused with 4', r.code === 4 && /not a claude\/agy-\* branch/.test(r.out), r.out);
 check('agy never started for the wrong branch', r.rec === null);
+// A git worktree keeps its git directory in the main clone, which agy's command sandbox cannot read.
+const linked = path.join(root, 'linked');
+git(wrong, ['worktree', 'add', '-q', '-b', 'claude/agy-linked', linked]);
+r = run(['run', '--brief', brief, '--cwd', linked, '--out', outDir('linked')]);
+check('a git worktree on a claude/agy-* branch is refused with 4 (git dir outside --cwd)', r.code === 4 && /outside --cwd/.test(r.out) && r.rec === null, r.out);
 
 // Quota.
 setScenario({ weekly: 0.12 });
