@@ -169,11 +169,17 @@ const SECRET_NAME = /(TOKEN|SECRET|PASSW(OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY
 const SECRET_PREFIX = /^(DOPPLER_|GH_|GITHUB_|VERCEL_|SUPABASE_|AWS_|NPM_CONFIG__AUTH|STRIPE_|OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_API)/i;
 const SEAL_VALUE = 'sealed-by-agy-task';
 
-/** The child environment: the parent's minus every credential, plus the seals. */
-function sealEnv(env, sealDir) {
+/**
+ * The child environment: the parent's minus every credential, plus the seals.
+ * keepDoppler leaves Doppler's own config dir in place, for an MCP server that
+ * starts through `doppler run`. The doppler deny rule still refuses the CLI in
+ * agy's shell, so what it gives up is the second line of defence, not the first.
+ */
+function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
     const out = {};
     for (const [k, v] of Object.entries(env)) {
         if (typeof v !== 'string') continue;
+        if (keepDoppler && k === 'DOPPLER_CONFIG_DIR') { out[k] = v; continue; }
         if (SECRET_NAME.test(k) || SECRET_PREFIX.test(k)) continue;
         if (/^GIT_/i.test(k)) continue; // an inherited GIT_DIR or GIT_CONFIG_* would steer git elsewhere
         out[k] = v;
@@ -182,8 +188,8 @@ function sealEnv(env, sealDir) {
     const gh = path.join(sealDir, 'gh');
     fs.mkdirSync(dop, { recursive: true });
     fs.mkdirSync(gh, { recursive: true });
+    if (!keepDoppler) out.DOPPLER_CONFIG_DIR = dop;
     Object.assign(out, {
-        DOPPLER_CONFIG_DIR: dop,
         DOPPLER_ENABLE_VERSION_CHECK: 'false',
         GH_CONFIG_DIR: gh,
         GH_PROMPT_DISABLED: '1',
@@ -279,7 +285,8 @@ function writeMcp(cwd, names, env = process.env) {
         try { cur = fs.readFileSync(ex, 'utf8'); } catch { /* none yet */ }
         if (!cur.split(/\r?\n/).includes('.agents/mcp_config.json')) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, `${cur && !cur.endsWith('\n') ? '\n' : ''}.agents/mcp_config.json\n`); }
     }
-    return { ok: true, file };
+    const usesDoppler = Object.values(pick).some((srv) => srv && /^doppler(\.exe)?$/i.test(path.basename(String(srv.command || ''))));
+    return { ok: true, file, usesDoppler };
 }
 
 // ---------------------------------------------------------------------------
@@ -411,13 +418,13 @@ async function cmdRun(o) {
     fs.mkdirSync(out, { recursive: true });
     const resultFile = path.join(out, 'result.md');
     const sealDir = path.join(out, 'sealed');
-    const env = sealEnv(process.env, sealDir);
+    const mcp = writeMcp(cwd, o.mcp);
+    if (!mcp.ok) { process.stdout.write(`INDETERMINATE mcp: ${mcp.reason}\n`); return 2; }
+    const env = sealEnv(process.env, sealDir, { keepDoppler: !!mcp.usesDoppler });
     const settingsFile = path.join(out, 'settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify(policySettings({ cwd, out, mcp: o.mcp }), null, 2) + '\n');
     const prompt = buildPrompt({ brief, rules, cwd, branch, resultFile });
     fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
-    const mcp = writeMcp(cwd, o.mcp);
-    if (!mcp.ok) { process.stdout.write(`INDETERMINATE mcp: ${mcp.reason}\n`); return 2; }
     if (o.dryRun) {
         if (mcp.file) fs.rmSync(mcp.file, { force: true });
         process.stdout.write(`dry run: quota ${before.group} weekly ${before.weekly}%, prompt ${Buffer.byteLength(prompt)} bytes, settings ${fwd(settingsFile)}\n`);
@@ -443,7 +450,7 @@ async function cmdRun(o) {
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
         quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
         weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
-        toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, pr,
+        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, pr,
         headAfter: git(cwd, ['rev-parse', 'HEAD']).out,
     };
     fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
