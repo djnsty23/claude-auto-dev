@@ -149,6 +149,8 @@ const cap = require(path.join(__dirname, 'capacity.js'));
 
 const TAG = 'full-gate-queue:';
 const EXIT_QUEUED = 3;
+/** take and wait: gate-preflight.js says this gate could not be a merge receipt, or one already exists. */
+const EXIT_NOT_NEEDED = 4;
 const MAX_POLL_ERRORS = 10;
 const TICKET_RE = /^(\d{8}T\d{9}Z)-(\d{10})\.ticket$/;
 const MAX_LANES = 8;
@@ -1032,6 +1034,8 @@ one lane stays open to product gates even before one arrives. A running
 holder is never preempted.
 
   take     one attempt. Exit 0: --pid holds a lane. Exit 3: queued, place printed.
+           Exit 4 (take and wait): not queued, because HEAD does not contain
+           origin/<base>, or a green receipt for HEAD already exists (printed).
   wait     take until a lane is held. Exit 0, or 3 when --timeout-ms runs out,
            or 2 (INDETERMINATE) when capacity admission (capacity.js) keeps
            deferring past AUTODEV_CAPACITY_WAIT_MS or its crash breaker is tripped.
@@ -1058,6 +1062,12 @@ holder is never preempted.
   --token N       release only: free a lane only while its lock carries this
                   fencing token (and --run-id), so a late release from an
                   earlier admission frees nothing.
+  --base B        take and wait: the branch HEAD must contain, read from the
+                  remote first (default main).
+  --receipts DIR  take and wait, repeatable: also look here for a green receipt
+                  for HEAD, besides <checkout>/.claude and .claude/reports.
+  --allow-behind  take and wait: queue a HEAD that does not contain origin/<base>.
+  --rerun         take and wait: queue although a green receipt for HEAD exists.
   --timeout-ms N  wait only: give up after N ms and remove the tickets.
   --lanes N       this call only: use N lanes instead of the machine's count.
 
@@ -1079,11 +1089,20 @@ AUTODEV_GATE_LOCK_REPORT_MS (180000), AUTODEV_GATE_QUEUE_STALE_MS (600000).`);
 
 function parseArgs(argv) {
     const out = { cmd: null, arg: null, pid: null, what: null, cls: null, timeoutMs: null, lanes: null, json: false, help: false, bad: null,
-                  repo: null, runId: null, token: null };
+                  repo: null, runId: null, token: null, base: null, receipts: [], allowBehind: false, rerun: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--help' || a === '-h') out.help = true;
         else if (a === '--json') out.json = true;
+        else if (a === '--allow-behind') out.allowBehind = true;
+        else if (a === '--rerun') out.rerun = true;
+        else if (a === '--base' || a === '--receipts') {
+            const v = argv[++i];
+            if (v === undefined) { out.bad = `${a} needs a value`; break; }
+            if (a === '--receipts') out.receipts.push(v);
+            else if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(v)) { out.bad = `--base needs a branch name, got ${v}`; break; }
+            else out.base = v;
+        }
         else if (['--pid', '--what', '--timeout-ms', '--lanes', '--class', '--repo', '--run-id', '--token'].includes(a)) {
             const v = argv[++i];
             if (v === undefined) { out.bad = `${a} needs a value`; break; }
@@ -1267,6 +1286,15 @@ async function main() {
     const repoMeta = { worktree: repo.worktree, commonDir: repo.commonDir, origin: repo.origin, derivedClass: repo.harness ? HARNESS : PRODUCT };
     // Capacity is reserved in the pid's name for the volume the gate runs on.
     const capacity = { cls: 'gate', path: repo.worktree || path.resolve(args.repo || process.cwd()) };
+    const pre = require(path.join(__dirname, 'gate-preflight.js')).preflight({ // lazy: it loads merge-lock.js, which loads this file
+        dir: path.resolve(args.repo || process.cwd()), base: args.base || 'main', receipts: args.receipts, env,
+        allowBehind: args.allowBehind, rerun: args.rerun, full: Boolean(repo.harness) });
+    for (const n of pre.notes || []) log(`${TAG} note: ${n}`);
+    if (!pre.ok) {
+        console.error(`${TAG} not queued: ${pre.why}`);
+        process.exitCode = EXIT_NOT_NEEDED;
+        return;
+    }
     const attempt = () => { resetProbes(); return takeAnyLane({ lockPaths, pid, what, cls, staleMs, log, runId: args.runId, repo: repoMeta, capacity }); };
 
     if (args.cmd === 'take') {
