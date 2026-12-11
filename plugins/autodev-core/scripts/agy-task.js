@@ -434,10 +434,12 @@ function pushAndOpenPr(cwd, branch) {
  * head null. Changes with no message are a failure: nobody said what they are.
  */
 function commitLeftChanges(cwd, msgFile) {
-    const st = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-    if (!st.ok) return { ok: false, reason: `git status failed: ${st.err}` };
+    // Read status untrimmed: git() trims, which would eat the leading space of " M a.txt" and stage ".txt".
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)));
+    const st = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env });
+    if (st.error || st.status !== 0) return { ok: false, reason: `git status failed: ${(st.stderr || String(st.error || '')).trim()}` };
     const files = [];
-    const parts = st.out.split('\0').filter(Boolean);
+    const parts = (st.stdout || '').split('\0').filter(Boolean);
     for (let i = 0; i < parts.length; i++) {
         const xy = parts[i].slice(0, 2);
         files.push(parts[i].slice(3));
