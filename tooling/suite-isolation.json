@@ -281,8 +281,8 @@
     },
     "test-fleet-status.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-10-02: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "a6a72ba1ad55b49db2f897b84ce9f2d4a944f99ed243dcaedbf6e69bc17d124f"
+      "reason": "reviewed 2026-12-11: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; the tail-read cases add only AUTODEV_FLEET_TAIL_BYTES to the child env; no git outside temp repos; no fixed port",
+      "sha256": "efd5354dffb2926d93349a7d4f8b7cd2dd208c93058763fdc1f73101b229638e"
     },
     "test-fleet-stop-watch.js": {
       "isolation": "parallel",
