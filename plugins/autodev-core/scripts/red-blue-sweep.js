@@ -890,8 +890,6 @@ function shownLiteral(raw) {
   return shownUrl(raw);
 }
 const nl = (s) => s.replace(/[^\n]/g, '');
-const START = { t: 'start', v: '' };
-const tok = (sig, k) => sig[sig.length - k] || START;
 const MODULE_SPEC = /^(?:(?:node:)?(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9._@-]+)*|\.{1,2}(?:\/[A-Za-z0-9._@()[\]-]+)*\/?|@\/[A-Za-z0-9._@()[\]/-]+)$/;
 /** A module specifier as shown: a known package or builtin by name, else <pkg>, and every later segment through shownSeg. */
 function shownSpec(raw) {
@@ -963,6 +961,9 @@ function typescript() {
  * token kind becomes <tok>. A file that does not parse cleanly, holds JSX or an
  * HTML-style comment is held. Returns { text, counts } or { error }.
  */
+/** A run of numeric literals this long in one list may spell a key as bytes or char codes. */
+const BYTE_RUN = 8;
+
 function lexJs(src, rel = 'file.ts') {
   const ts = typescript();
   if (!ts) return { error: 'no parser' };
@@ -973,15 +974,20 @@ function lexJs(src, rel = 'file.ts') {
   if (sf.parseDiagnostics.length) return { error: 'does not parse' };
   const leaves = [];
   let jsx = false;
+  let bytes = false;
+  const numeric = (e) => e.kind === K.NumericLiteral || (e.kind === K.PrefixUnaryExpression && e.operand.kind === K.NumericLiteral);
   const walk = (n) => {
     if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return;
     if (/^Jsx/.test(K[n.kind] || '')) jsx = true;
+    const list = n.kind === K.ArrayLiteralExpression ? n.elements : (n.kind === K.CallExpression || n.kind === K.NewExpression) ? n.arguments : null;
+    if (list && list.filter(numeric).length >= BYTE_RUN) bytes = true;
     const ch = n.getChildren(sf);
     if (!ch.length) { if (n.end > n.getStart(sf)) leaves.push(n); return; }
     for (const c of ch) walk(c);
   };
   walk(sf);
   if (jsx) return { error: 'jsx' };
+  if (bytes) return { error: 'byte array' };
   const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0, other: 0 };
   const out = [];
   let at = 0;
@@ -1058,59 +1064,8 @@ function setValue(stmt) {
   return stmt[k] === 'set';
 }
 
-/** The words of SQL from i to the next top-level semicolon, comments skipped. Null when the tail has a backslash or a dollar quote. */
-function sqlTail(src, i) {
-  const out = [];
-  const n = src.length;
-  while (i < n) {
-    const c = src[i];
-    if (/\s/.test(c)) { i += 1; continue; }
-    if (c === ';') break;
-    if (c === '\\' || c === '$') return null;
-    if (c === '-' && src[i + 1] === '-') { const e = src.indexOf('\n', i); i = e < 0 ? n : e; continue; }
-    if (c === '/' && src[i + 1] === '*') {
-      let d = 1;
-      i += 2;
-      while (i < n && d) {
-        if (src[i] === '/' && src[i + 1] === '*') { d += 1; i += 2; } else if (src[i] === '*' && src[i + 1] === '/') { d -= 1; i += 2; } else i += 1;
-      }
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      while (j < n && !(src[j] === c && src[j + 1] !== c)) j += src[j] === c ? 2 : 1;
-      out.push(c === "'" ? '<str>' : '<qid>');
-      i = j + 1;
-      continue;
-    }
-    const w = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(src.slice(i, i + 200));
-    if (w) { out.push(w[0].toLowerCase()); i += w[0].length; continue; }
-    out.push(c);
-    i += 1;
-  }
-  return out;
-}
-
-/**
- * Is a $$ body SQL that the lexer may read? Only when every LANGUAGE in the statement, before the
- * body or after it, names bare sql or plpgsql, or when a DO names none. Anything else is a string.
- */
-function bodyIsSql(stmt, src, after, word) {
-  const tail = sqlTail(src, after);
-  if (tail === null) return false;
-  const words = stmt.concat(tail);
-  let named = false;
-  for (let k = 0; k < words.length; k += 1) {
-    if (words[k] !== 'language') continue;
-    named = true;
-    if (words[k + 1] !== 'sql' && words[k + 1] !== 'plpgsql') return false;
-  }
-  return named || /^do$/i.test(word);
-}
-
-/** Lexes SQL, Postgres dialect. A $$ body after AS or DO in sql or plpgsql is code and is lexed again; any other is a string. */
-function lexSql(src, depth = 0) {
-  if (depth > 4) return { error: 'nested too deep' };
+/** Lexes SQL, Postgres dialect. Every dollar-quoted body is a string, and any dialect ambiguity holds the file. */
+function lexSql(src) {
   const out = [];
   const sig = [];
   const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0 };
@@ -1119,6 +1074,9 @@ function lexSql(src, depth = 0) {
   let i = 0;
   let stmt = [];
   const fail = (why) => ({ error: why });
+  // A key spelled as bytes or char codes: 8 numbers in one group, or 8 chr() calls in one statement, hold the file.
+  const groups = [];
+  let chrs = 0;
   while (i < n) {
     const c = src[i];
     if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
@@ -1126,14 +1084,8 @@ function lexSql(src, depth = 0) {
     if (c === '\\') return fail('backslash');
     // MySQL comments and identifiers: a .sql file in another dialect is held, never read as Postgres.
     if (c === '`' || (c === '/' && src[i + 1] === '*' && src[i + 2] === '!')) return fail('mysql syntax');
-    // Postgres uses # for XOR after an operand and for plpgsql directives at a line start; any other # opens a MySQL comment.
-    if (c === '#') {
-      const last = sig[sig.length - 1];
-      const operand = !!last && (['str', 'id', 'num'].includes(last.t) || last.v === ')' || last.v === ']');
-      const lineStart = /(?:^|\n)[ \t]*$/.test(src.slice(Math.max(0, i - 200), i));
-      const directive = /^#(?:variable_conflict|print_strict_params|option)\b/.test(src.slice(i, i + 24));
-      if (lineStart ? !directive : (!operand && /\s/.test(src[i + 1] || ''))) return fail('mysql syntax');
-    }
+    // # opens a comment in MySQL and is an operator in Postgres: a file that uses it reads two ways, so it is held.
+    if (c === '#') return fail('mysql syntax');
     if (c === '-' && src[i + 1] === '-') {
       const e = src.indexOf('\n', i);
       out.push(`-- ${MARK.comment}`);
@@ -1155,14 +1107,13 @@ function lexSql(src, depth = 0) {
     }
     const pre = /^(?:[eE]|[bBxXnN]|[uU]&)(?=')/.exec(src.slice(i, i + 3));
     if (c === "'" || pre) {
-      const backslash = pre && /^[eE]$/.test(pre[0]);
+      // E'' strings and any backslash in a string read differently across dialects and settings: the file is held.
+      if (pre && /^[eE]$/.test(pre[0])) return fail('escape string');
       const q = i + (pre ? pre[0].length : 0);
       let j = q + 1;
       for (;;) {
         if (j >= n) return fail('unterminated string');
-        if (backslash && src[j] === '\\') { j += 2; continue; }
-        // A backslash before a quote ends the string here in Postgres and not in MySQL, so the reading is ambiguous: hold.
-        if (src[j] === '\\' && src[j + 1] === "'") return fail('backslash');
+        if (src[j] === '\\') return fail('backslash');
         if (src[j] === "'") { if (src[j + 1] === "'") { j += 2; continue; } break; }
         j += 1;
       }
@@ -1184,10 +1135,10 @@ function lexSql(src, depth = 0) {
         j += 1;
       }
       const raw = src.slice(i + 1, j);
-      // SET x = "value" takes the identifier as the value, so it is redacted like a bare word there.
+      // A double-quoted run is a name in Postgres and a string in MySQL, and SET x = "v" takes it as a value: never shown.
       const value = setValue(stmt);
-      const keep = !value && raw.length <= 63 && /^[A-Za-z_][A-Za-z0-9_$]*$/.test(raw) && !randomName(raw);
-      out.push(keep ? `"${raw}"` : `"${MARK.str}"${nl(raw)}`);
+      counts.strings += 1;
+      out.push(`"${MARK.str}"${nl(raw)}`);
       push('id', raw);
       stmt.push(value ? '<val>' : `"${raw.toLowerCase()}"`);
       i = j + 1;
@@ -1198,16 +1149,9 @@ function lexSql(src, depth = 0) {
       const close = src.indexOf(tag[0], i + tag[0].length);
       if (close < 0) return fail('unterminated dollar quote');
       const body = src.slice(i + tag[0].length, close);
-      const before = tok(sig, 1);
-      if (before.t === 'id' && /^(?:as|do)$/i.test(before.v) && bodyIsSql(stmt, src, close + tag[0].length, before.v)) {
-        const inner = lexSql(body, depth + 1);
-        if (inner.error) return inner;
-        for (const k of Object.keys(counts)) counts[k] += inner.counts[k];
-        out.push(tag[0] + inner.text + tag[0]);
-      } else {
-        counts.strings += 1;
-        out.push(`${tag[0]}${MARK.str}${nl(body)}${tag[0]}`);
-      }
+      // Every dollar-quoted body is opaque, whatever its language: a function or DO body never reaches a model.
+      counts.strings += 1;
+      out.push(`$${MARK.str}$${nl(body)}$${MARK.str}$`);
       push('str', '');
       stmt.push('<str>');
       i = close + tag[0].length;
@@ -1217,6 +1161,7 @@ function lexSql(src, depth = 0) {
       const m = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)/.exec(src.slice(i, i + 200));
       const lit = m[0];
       if (lit.replace(/^0[xXoObB]/, '').replace(/[^0-9a-fA-F]/g, '').length >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
+      if (groups.length && (groups[groups.length - 1] += 1) >= BYTE_RUN) return fail('byte array');
       push('num', lit);
       stmt.push(lit);
       i += lit.length;
@@ -1229,6 +1174,7 @@ function lexSql(src, depth = 0) {
       // A bare value after SET name TO / = in a SET or ALTER statement is a value, not a name.
       // COPY ... FROM stdin is followed by raw data rows, which no lexer can tell from code.
       if (lw === 'stdin' && stmt[0] === 'copy') return fail('copy data');
+      if ((lw === 'chr' || lw === 'char') && (chrs += 1) >= BYTE_RUN) return fail('byte array');
       const value = setValue(stmt);
       const isValue = value && !SQL_SET_WORDS.has(lw);
       if (isValue) { out.push(`'${MARK.str}'`); counts.strings += 1; } else out.push(randomName(word) ? '<id>' : word);
@@ -1244,7 +1190,9 @@ function lexSql(src, depth = 0) {
     if (op) { out.push(op[0]); push(op[0] === '=' ? 'p' : 'op', op[0]); stmt.push(op[0]); i += op[0].length; continue; }
     out.push(c);
     push('p', c);
-    if (c === ';') stmt = []; else stmt.push(c);
+    if (c === '(' || c === '[') groups.push(0);
+    if (c === ')' || c === ']') groups.pop();
+    if (c === ';') { stmt = []; chrs = 0; } else stmt.push(c);
     i += 1;
   }
   return { text: out.join(''), counts };

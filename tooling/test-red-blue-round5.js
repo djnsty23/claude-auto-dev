@@ -85,8 +85,9 @@ for (const [name, text] of [
   ['two LANGUAGE clauses, one not sql', `create function f() returns int language sql as $$ select 1 -- ${JSSECRET}${NL}$$ language plv8;`],
   ['a function with no LANGUAGE', `create function f() returns int as $$ ${JSSECRET} $$;`],
 ]) check(`H3: ${name} keeps the body a string`, !leaks(red('supabase/migrations/1_a.sql', text), JSSECRET), red('supabase/migrations/1_a.sql', text).text);
-check('H3: control, a DO body in plpgsql is still read as code', (() => { const r = red('supabase/migrations/1_a.sql', 'do $$ begin perform pg_sleep(0); end $$;'); return !r.held && r.text.includes('perform pg_sleep'); })());
-check('H3: control, a sql function body is still read as code', (() => { const r = red('supabase/migrations/1_a.sql', 'create function f() returns int language sql as $$ select count(*) from profiles $$;'); return !r.held && r.text.includes('select count(*) from profiles'); })());
+// Round 6: every dollar body is opaque, whatever its language. The statement around it stays readable.
+check('H3: a DO body in plpgsql is a string now', (() => { const r = red('supabase/migrations/1_a.sql', 'do $$ begin perform pg_sleep(0); end $$;'); return !r.held && r.text === 'do $<str>$$<str>$;'; })(), red('supabase/migrations/1_a.sql', 'do $$ begin perform pg_sleep(0); end $$;').text);
+check('H3: a sql function body is a string and its header stays readable', (() => { const r = red('supabase/migrations/1_a.sql', 'create function f() returns int language sql security definer as $$ select count(*) from profiles $$;'); return !r.held && r.text === 'create function f() returns int language sql security definer as $<str>$$<str>$;'; })());
 
 // H5: the value of SET in CREATE FUNCTION, and every value of a SET list.
 for (const [name, text] of [
@@ -110,10 +111,10 @@ for (const [name, text] of [
   const r = red('supabase/migrations/1_a.sql', text);
   check(`H6: ${name} holds the file`, !!r.held && !leaks(r, MYSQL), r.held || r.text);
 }
-check('H6: control, a regex backslash in a standard string is not held', !red('supabase/migrations/1_a.sql', 'alter table t add check (code ~ ' + "'^" + BS + 'd+' + '$' + "');").held);
-check('H6: control, XOR after an operand is not a comment', !red('supabase/migrations/1_a.sql', 'select (flags # 3) = 1 from t;').held);
+check('H6: round 6, a regex backslash in a standard string holds the file', red('supabase/migrations/1_a.sql', 'alter table t add check (code ~ ' + "'^" + BS + 'd+' + '$' + "');").held === 'lexer');
+check('H6: round 6, a # XOR holds the file', !!red('supabase/migrations/1_a.sql', 'select (flags # 3) = 1 from t;').held);
 check('H6: control, a plpgsql directive is not a comment', !red('supabase/migrations/1_a.sql', 'create function f() returns int language plpgsql as $$\n#variable_conflict use_column\nbegin return 1; end $$;').held);
-check('H6: control, a jsonb #> operator is not a comment', !red('supabase/migrations/1_a.sql', "select data #> '{a,b}' from t;").held);
+check('H6: round 6, a jsonb #> holds the file', !!red('supabase/migrations/1_a.sql', "select data #> '{a,b}' from t;").held);
 
 // End to end: H1 headers and specifiers, and H4 a static finding's claim at blue.
 async function e2e() {
