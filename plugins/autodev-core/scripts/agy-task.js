@@ -255,6 +255,16 @@ function worktreeRefusal(cwd) {
     const br = git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     if (!br.ok) return 'HEAD is detached: agy works on a claude/agy-* branch';
     if (!BRANCH_RE.test(br.out)) return `branch ${br.out} is not a claude/agy-* branch`;
+    // agy's command sandbox cannot read outside the workspace, so a `git worktree` (whose objects live in the
+    // main clone) fails with "not a git repository". Measured on agy 1.5.28. Use `git clone --local` instead.
+    const common = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const inside = (p) => {
+        const rel = path.relative(fs.realpathSync(path.resolve(cwd)), fs.realpathSync(p));
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    if (!common.ok || !fs.existsSync(common.out) || !inside(common.out)) {
+        return `the git directory ${common.out || '(unknown)'} is outside --cwd: agy's sandbox cannot read it. Use a clone (git clone --local <repo> <dir>), not a git worktree`;
+    }
     return null;
 }
 
