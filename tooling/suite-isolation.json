@@ -637,8 +637,8 @@
     },
     "test-quota-burn.js": {
       "isolation": "parallel",
-      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the new cases price in-process through two modules whose main is behind require.main, or run on a fixture CLAUDE_CONFIG_DIR",
-      "sha256": "d6517b78e20a84b4edb4613f8bbe98e7582af429c757163b9c198a3b74f0d00f"
+      "reason": "re-reviewed 2026-12-11: the new cache cases run on a fixture CLAUDE_CONFIG_DIR under its own mkdtemp, write the cache there, and drop QUOTA_BURN_CACHE from the child env; earlier cases price in-process through modules whose main is behind require.main",
+      "sha256": "3284117412ebbf26d4e0777a386c8b1dc49d808d84a3201e5f8ff02993749307"
     },
     "test-quota-tripwire.js": {
       "isolation": "parallel",
