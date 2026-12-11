@@ -561,4 +561,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, worktreeRefusal, buildPrompt, summarize, writeMcp, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
