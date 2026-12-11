@@ -39,7 +39,7 @@ const SLIDER_PAGES = ['drift-aria', 'drift-generic', 'fixed', 'none', 'single', 
 const SLIDER_WIDTHS = [390, 1280];
 // --panels: the panel pages, at a phone width and a desktop width.
 const PANEL_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout', 'panels');
-const PANEL_PAGES = ['clean', 'defect-chat', 'defect-crushed', 'scrollbars', 'none'];
+const PANEL_PAGES = ['clean', 'defect-chat', 'defect-crushed', 'scrollbars', 'evasions', 'none'];
 const PANEL_WIDTHS = [390, 1280];
 const LAYOUT_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout');
 const LAYOUT_PAGES = ['clean', 'defect-clip', 'defect-occlusion', 'defect-overflow'];

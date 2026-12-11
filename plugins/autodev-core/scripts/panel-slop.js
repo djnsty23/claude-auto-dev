@@ -150,12 +150,46 @@ function panelHarvest(o) {
     // ---- ::-webkit-scrollbar rules, read once
     var webkit = [];
     var unreadSheets = 0;
-    function walkRules(list) {
+    // Split a selector list at its top-level commas only, so ':is(a, b)' stays whole.
+    function splitTop(s) {
+        var parts = [];
+        var depth = 0;
+        var start = 0;
+        for (var ci = 0; ci < s.length; ci++) {
+            var ch = s.charAt(ci);
+            if (ch === '(' || ch === '[') depth++;
+            else if (ch === ')' || ch === ']') depth--;
+            else if (ch === ',' && depth === 0) { parts.push(s.slice(start, ci)); start = ci + 1; }
+        }
+        parts.push(s.slice(start));
+        return parts;
+    }
+    // A rule inside @media or @supports counts only while its condition holds:
+    // an @media print rule must not switch every scrollbar off on screen.
+    function applies(r) {
+        try {
+            if (r.media && typeof r.media.mediaText === 'string' && r.media.mediaText && !r.selectorText) return window.matchMedia(r.media.mediaText).matches;
+            if (typeof CSSSupportsRule !== 'undefined' && r instanceof CSSSupportsRule) return CSS.supports(r.conditionText);
+        } catch (e) { return true; }
+        return true;
+    }
+    // Nested rules (CSS nesting, Tailwind v4) resolve '&' against their parent.
+    function resolveNested(sel, parentSel) {
+        if (!parentSel) return sel;
+        var p = ':is(' + parentSel + ')';
+        return sel.indexOf('&') >= 0 ? sel.split('&').join(p) : p + ' ' + sel;
+    }
+    function walkRules(list, parentSel) {
         for (var k = 0; k < list.length; k++) {
             var r = list[k];
-            if (r.cssRules && !r.selectorText) { try { walkRules(r.cssRules); } catch (e) { unreadSheets++; } continue; }
-            if (!r.selectorText || r.selectorText.indexOf('::-webkit-scrollbar') < 0) continue;
-            r.selectorText.split(',').forEach(function (part) {
+            if (!r.selectorText) {
+                if (r.cssRules && applies(r)) { try { walkRules(r.cssRules, parentSel); } catch (e) { unreadSheets++; } }
+                continue;
+            }
+            var full = splitTop(r.selectorText).map(function (s) { return resolveNested(s.trim(), parentSel); }).join(', ');
+            if (r.cssRules && r.cssRules.length) { try { walkRules(r.cssRules, full); } catch (e) { unreadSheets++; } }
+            if (full.indexOf('::-webkit-scrollbar') < 0) continue;
+            splitTop(full).forEach(function (part) {
                 var p = part.trim();
                 var m = /^(.*?)::-webkit-scrollbar$/.exec(p);
                 if (!m) return;
@@ -164,7 +198,23 @@ function panelHarvest(o) {
         }
     }
     for (var si = 0; si < document.styleSheets.length; si++) {
-        try { walkRules(document.styleSheets[si].cssRules); } catch (e) { unreadSheets++; }
+        try { walkRules(document.styleSheets[si].cssRules, ''); } catch (e) { unreadSheets++; }
+    }
+    // A length in rem, em, calc() or var() resolved to px in the scroller's
+    // own context: a probe child takes it as its width.
+    function lengthPx(v, el) {
+        if (!v) return null;
+        if (/^-?[\d.]+px$/.test(v)) return parseFloat(v);
+        if (/^-?[\d.]+$/.test(v)) return parseFloat(v);
+        var probe = document.createElement('div');
+        probe.setAttribute('aria-hidden', 'true');
+        probe.style.cssText = 'position:absolute;visibility:hidden;box-sizing:content-box;padding:0;border:0;margin:0;height:0;min-width:0;max-width:none';
+        probe.style.width = v;
+        if (!probe.style.width) return null;
+        el.appendChild(probe);
+        var w = probe.getBoundingClientRect().width;
+        probe.remove();
+        return isFinite(w) ? Math.round(w * 10) / 10 : null;
     }
     function webkitFor(el) {
         var hit = null;
@@ -174,6 +224,7 @@ function panelHarvest(o) {
             else { try { ok = el.matches(w.base); } catch (e) { ok = false; } }
             if (ok) hit = { width: w.width || (hit && hit.width) || null, height: w.height || (hit && hit.height) || null, display: w.display || (hit && hit.display) || null };
         });
+        if (hit) { hit.widthPx = lengthPx(hit.width, el); hit.heightPx = lengthPx(hit.height, el); }
         return hit;
     }
 
@@ -194,19 +245,55 @@ function panelHarvest(o) {
         measure.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
         return measure.measureText(text).width;
     }
+    // Lines are told apart by vertical overlap, so a smaller inline font or a
+    // padded <code> on the same line is not a line of its own.
     function lineCount(textNodes) {
-        var tops = [];
+        var lines = [];
         textNodes.forEach(function (n) {
             var rg = document.createRange();
             rg.selectNodeContents(n);
             var rs = rg.getClientRects();
             for (var q = 0; q < rs.length; q++) {
-                if (rs[q].width < 1) continue;
-                var t = Math.round(rs[q].top);
-                if (!tops.some(function (x) { return Math.abs(x - t) <= 2; })) tops.push(t);
+                if (rs[q].width < 1 || rs[q].height < 1) continue;
+                var t = rs[q].top;
+                var bt = rs[q].bottom;
+                var same = lines.some(function (l) {
+                    var ov = Math.min(l.b, bt) - Math.max(l.t, t);
+                    return ov > 0.5 * Math.min(l.b - l.t, bt - t);
+                });
+                if (!same) lines.push({ t: t, b: bt });
             }
         });
-        return tops.length;
+        return lines.length;
+    }
+    // Every text node under el, for a block whose children are all inline.
+    function textNodesUnder(el) {
+        var acc = [];
+        var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+        for (var n = w.nextNode(); n; n = w.nextNode()) if (/\S/.test(n.nodeValue)) acc.push(n);
+        return acc;
+    }
+    function allInline(el) {
+        for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+            var d = getComputedStyle(c).display;
+            if (d !== 'none' && d !== 'inline') return false;
+        }
+        return true;
+    }
+    // Clip a rect to every ancestor up to the panel that clips its overflow,
+    // so content scrolled out of view does not count as painting.
+    function visibleRect(el, panel) {
+        var r = el.getBoundingClientRect();
+        var v = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        for (var a = el.parentElement; a && panel.contains(a); a = a.parentElement) {
+            var acs = getComputedStyle(a);
+            if (acs.overflowX === 'visible' && acs.overflowY === 'visible') continue;
+            var ar = a.getBoundingClientRect();
+            v.left = Math.max(v.left, ar.left); v.top = Math.max(v.top, ar.top);
+            v.right = Math.min(v.right, ar.right); v.bottom = Math.min(v.bottom, ar.bottom);
+            if (a === panel) break;
+        }
+        return v;
     }
     function contentBox(el) {
         var cs = getComputedStyle(el);
@@ -227,26 +314,37 @@ function panelHarvest(o) {
 
     var out = [];
     picked.forEach(function (panel) {
-        var p = { sel: selOf(panel), box: box(panel), role: panel.getAttribute('role') || (panel.tagName === 'DIALOG' ? 'dialog' : 'layer'), texts: [], inputs: [], containers: [], scrollers: [], measured: { texts: 0, inputs: 0, containers: 0, scrollers: 0 } };
+        var p = { sel: selOf(panel), box: box(panel), role: panel.getAttribute('role') || (panel.tagName === 'DIALOG' ? 'dialog' : 'layer'), texts: [], inputs: [], containers: [], scrollers: [], truncated: false, measured: { texts: 0, inputs: 0, containers: 0, scrollers: 0 } };
         var els = [panel].concat(Array.prototype.slice.call(panel.getElementsByTagName('*'))).filter(shown);
+        function keep(list, item) { if (list.length < MAX) list.push(item); else p.truncated = true; }
 
-        // texts: every element with its own text, by its rendered lines
+        // texts: every block with its own text, by its rendered lines. A block
+        // whose children are all inline (links, bold, code) is read whole; an
+        // inline element is read as part of its block, never alone.
         els.forEach(function (el) {
             if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return;
-            var nodes = [];
-            var text = '';
-            for (var c = el.firstChild; c; c = c.nextSibling) {
-                if (c.nodeType === 3 && /\S/.test(c.nodeValue)) { nodes.push(c); text += c.nodeValue; }
-            }
-            if (!nodes.length) return;
+            var own = false;
+            for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 3 && /\S/.test(c.nodeValue)) { own = true; break; }
             var cs = getComputedStyle(el);
+            if (cs.display === 'inline' && el !== panel) return;
+            var whole = !!el.firstElementChild && allInline(el);
+            if (!own && !(whole && /\S/.test(el.textContent))) return;
             if (/vertical/.test(cs.writingMode)) return;
             if (el.querySelector('br')) return;
+            var nodes;
+            var text = '';
+            if (whole) {
+                nodes = textNodesUnder(el);
+                text = el.textContent;
+            } else {
+                nodes = [];
+                for (var c2 = el.firstChild; c2; c2 = c2.nextSibling) if (c2.nodeType === 3 && /\S/.test(c2.nodeValue)) { nodes.push(c2); text += c2.nodeValue; }
+            }
             text = text.replace(/\s+/g, ' ').trim();
             p.measured.texts++;
             var lines = lineCount(nodes);
-            if (lines < 2 || p.texts.length >= MAX) return;
-            p.texts.push({ kind: 'text', sel: selOf(el), chars: text.length, lines: lines, w: box(el).w, sample: text.slice(0, 40), ok: okOf(el) });
+            if (lines < 2) return;
+            keep(p.texts, { kind: 'text', sel: selOf(el), chars: text.length, lines: lines, w: box(el).w, sample: text.slice(0, 40), ok: okOf(el) });
         });
 
         // text inputs: the content box, and the placeholder as it wraps
@@ -267,11 +365,12 @@ function panelHarvest(o) {
                 var phLines = tag === 'TEXTAREA' ? Math.max(1, Math.ceil(tw / cw)) : 1;
                 rec.placeholder = { chars: ph.length, lines: phLines, textW: Math.round(tw), sample: ph.slice(0, 40) };
             }
-            if (p.inputs.length < MAX) p.inputs.push(rec);
+            keep(p.inputs, rec);
         });
 
         // containers: a scroller, a form, a list, or a box holding a text input
-        var painted = els.filter(paints);
+        var INPUT_SEL = 'textarea, ' + Object.keys(TEXT_TYPES).map(function (t) { return t ? 'input[type="' + t + '"]' : 'input:not([type]), input[type=""]'; }).join(', ');
+        var painted = els.filter(paints).map(function (q) { return { el: q, r: visibleRect(q, panel) }; });
         els.forEach(function (el) {
             if (el === panel) return;
             var cs = getComputedStyle(el);
@@ -279,7 +378,7 @@ function panelHarvest(o) {
             if (cs.display.indexOf('inline') === 0 || cs.display === 'contents') return;
             var role = el.getAttribute('role') || '';
             var isScroller = !!(SCROLLS[cs.overflowY] || SCROLLS[cs.overflowX]) && el.tagName !== 'TEXTAREA';
-            var holdsInput = !!el.querySelector('textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"]');
+            var holdsInput = !!el.querySelector(INPUT_SEL);
             var isContainer = isScroller || el.tagName === 'FORM' || role === 'log' || role === 'list' || role === 'listbox' || (holdsInput && el.tagName !== 'LABEL');
             if (!isContainer) return;
             var parent = el.parentElement;
@@ -293,11 +392,14 @@ function panelHarvest(o) {
             if (ratio >= 0.999) return;
             var leftGap = Math.round(eb.left - pc.x);
             var rightGap = Math.round(pc.x + pc.w - eb.right);
-            // What paints in the band beside the container, over its height.
+            // What paints in the band beside the container, over its height,
+            // as far as it is visible (clipped by overflowing ancestors).
             var bandHits = 0;
-            painted.forEach(function (q) {
+            painted.forEach(function (pq) {
+                var q = pq.el;
                 if (q === el || el.contains(q) || q.contains(el)) return;
-                var qb = q.getBoundingClientRect();
+                var qb = pq.r;
+                if (qb.right - qb.left < 1 || qb.bottom - qb.top < 1) return;
                 var top = Math.max(qb.top, eb.top);
                 var bottom = Math.min(qb.bottom, eb.bottom);
                 if (bottom - top < 4) return;
@@ -305,7 +407,7 @@ function panelHarvest(o) {
                 var inRight = Math.min(qb.right, pc.x + pc.w) - Math.max(qb.left, eb.right);
                 if (inLeft >= 4 || inRight >= 4) bandHits++;
             });
-            if (p.containers.length < MAX) p.containers.push({ sel: selOf(el), w: Math.round(eb.width), h: Math.round(eb.height), parentContentW: pc.w, ratio: Math.round(ratio * 1000) / 1000, leftGap: leftGap, rightGap: rightGap, bandHits: bandHits, ok: okOf(el) });
+            keep(p.containers, { sel: selOf(el), w: Math.round(eb.width), h: Math.round(eb.height), parentContentW: pc.w, ratio: Math.round(ratio * 1000) / 1000, leftGap: leftGap, rightGap: rightGap, bandHits: bandHits, ok: okOf(el) });
         });
 
         // scrollers: the gutter where one is drawn, computed style where not
@@ -318,7 +420,7 @@ function panelHarvest(o) {
             var gutterY = y ? Math.round(el.offsetWidth - el.clientWidth - px(cs.borderLeftWidth) - px(cs.borderRightWidth)) : null;
             var gutterX = x ? Math.round(el.offsetHeight - el.clientHeight - px(cs.borderTopWidth) - px(cs.borderBottomWidth)) : null;
             var wk = webkitFor(el);
-            if (p.scrollers.length < MAX) p.scrollers.push({ sel: selOf(el), axis: (y ? 'y' : '') + (x ? 'x' : ''), gutterY: gutterY, gutterX: gutterX, scrollbarWidth: cs.scrollbarWidth || 'auto', scrollbarColor: cs.scrollbarColor || 'auto', webkit: wk, ok: okOf(el) });
+            keep(p.scrollers, { sel: selOf(el), axis: (y ? 'y' : '') + (x ? 'x' : ''), gutterY: gutterY, gutterX: gutterX, scrollbarWidth: cs.scrollbarWidth || 'auto', scrollbarColor: cs.scrollbarColor || 'auto', webkit: wk, ok: okOf(el) });
         });
         out.push(p);
     });
@@ -362,13 +464,19 @@ function thicknessOf(s, T) {
     const drawn = Math.max(s.gutterY || 0, s.gutterX || 0);
     if (drawn > 0) return { px: drawn, how: 'gutter' };
     if (s.scrollbarWidth === 'none' || s.scrollbarWidth === 'thin') return { px: 0, how: `scrollbar-width ${s.scrollbarWidth}` };
-    const wk = s.webkit;
-    if (wk && wk.display === 'none') return { px: 0, how: '::-webkit-scrollbar display none' };
     // Chrome 121+: a scrollbar-color or scrollbar-width other than auto turns
-    // the ::-webkit-scrollbar rules off, so the bar is the classic one.
+    // EVERY ::-webkit-scrollbar rule off, display:none included, so the bar is
+    // the classic one. Decided before any webkit rule is read.
     const standardSet = s.scrollbarColor && s.scrollbarColor !== 'auto';
-    if (wk && !standardSet) {
-        const w = num(s.axis.includes('y') ? wk.width : wk.height) ?? num(wk.width) ?? num(wk.height);
+    const wk = standardSet ? null : s.webkit;
+    if (wk && wk.display === 'none') return { px: 0, how: '::-webkit-scrollbar display none' };
+    if (wk) {
+        // The harvester resolves rem, em, calc() and var() to px in the page;
+        // a raw value is read only when it is already a bare px length.
+        const pxOf = (resolved, raw) => (resolved != null ? resolved : (/^-?[\d.]+(px)?$/.test(String(raw || '').trim()) ? num(raw) : null));
+        const wpx = pxOf(wk.widthPx, wk.width);
+        const hpx = pxOf(wk.heightPx, wk.height);
+        const w = (s.axis.includes('y') ? wpx : hpx) ?? wpx ?? hpx;
         if (w != null) return { px: w, how: '::-webkit-scrollbar width' };
     }
     return { px: T.classicScrollbarPx, how: standardSet ? 'scrollbar-color set, classic bar' : 'unstyled, classic bar' };
@@ -387,12 +495,17 @@ function judgePanels(rec, T, width) {
         status: 'MEASURED', reason: null, found: rec.found, controlGutter: rec.controlGutter,
         texts: 0, inputs: 0, containers: 0, scrollers: 0,
         crushed: 0, underfilled: 0, scrollbar: 0, centred: 0, markedOk: 0,
+        unreadSheets: rec.unreadSheets || 0, truncated: 0,
     };
+    const KEY = { [CODES.CRUSHED_TEXT]: 'crushed', [CODES.UNDERFILLED]: 'underfilled', [CODES.NATIVE_SCROLLBAR]: 'scrollbar' };
+    // A finding is counted only once it survives data-unslop-ok.
     const push = (code, panel, item, detail, note, threshold) => {
         if ((item.ok || []).includes(code)) { counts.markedOk++; return; }
+        counts[KEY[code]]++;
         findings.push({ check: 'panel', code, width, sel: item.sel, panel: panel.sel, detail, note, threshold });
     };
     for (const p of rec.panels) {
+        if (p.truncated) counts.truncated++;
         counts.texts += p.measured.texts;
         counts.inputs += p.measured.inputs;
         counts.containers += p.measured.containers;
@@ -401,7 +514,6 @@ function judgePanels(rec, T, width) {
         for (const t of p.texts) {
             const per = t.chars / t.lines;
             if (t.lines >= T.crushedMinLines && per < T.crushedCharsPerLine) {
-                counts.crushed++;
                 push(CODES.CRUSHED_TEXT, p, t, { chars: t.chars, lines: t.lines, perLine: Math.round(per * 10) / 10, w: t.w },
                     `"${t.sample}" wraps to ${t.lines} lines of ${Math.round(per * 10) / 10} characters in a ${t.w}px box`,
                     `${T.crushedMinLines}+ lines under ${T.crushedCharsPerLine} characters a line`);
@@ -410,7 +522,6 @@ function judgePanels(rec, T, width) {
         for (const i of p.inputs) {
             const bounded = (i.maxlength != null && i.maxlength <= 12) || (i.size != null && i.size <= 12) || i.inputmode === 'numeric' || i.inputmode === 'decimal';
             if (i.contentW < T.inputMinPx && !bounded) {
-                counts.crushed++;
                 const ph = i.placeholder ? `, its placeholder "${i.placeholder.sample}" on ${i.placeholder.lines} line(s)` : '';
                 push(CODES.CRUSHED_TEXT, p, i, { contentW: i.contentW, w: i.w, placeholder: i.placeholder || null },
                     `${i.kind} leaves ${i.contentW}px for text${ph}`,
@@ -419,7 +530,6 @@ function judgePanels(rec, T, width) {
             }
             const ph = i.placeholder;
             if (ph && ph.lines >= T.crushedMinLines && ph.chars / ph.lines < T.crushedCharsPerLine) {
-                counts.crushed++;
                 push(CODES.CRUSHED_TEXT, p, i, { contentW: i.contentW, placeholder: ph },
                     `placeholder "${ph.sample}" wraps to about ${ph.lines} lines in ${i.contentW}px`,
                     `${T.crushedMinLines}+ lines under ${T.crushedCharsPerLine} characters a line`);
@@ -429,7 +539,6 @@ function judgePanels(rec, T, width) {
             if (c.ratio >= T.underfillRatio || c.h < T.underfillMinHeightPx) continue;
             if (c.bandHits > 0) continue;
             if (Math.abs(c.leftGap - c.rightGap) <= T.underfillCentredTolPx) { counts.centred++; continue; }
-            counts.underfilled++;
             push(CODES.UNDERFILLED, p, c, { w: c.w, parentContentW: c.parentContentW, ratio: c.ratio, leftGap: c.leftGap, rightGap: c.rightGap, bandHits: c.bandHits },
                 `fills ${Math.round(c.ratio * 100)}% of its ${c.parentContentW}px parent and nothing paints in the other ${c.parentContentW - c.w}px`,
                 `under ${T.underfillRatio * 100}% of the parent's content width, the band beside it empty, not centred`);
@@ -437,7 +546,6 @@ function judgePanels(rec, T, width) {
         for (const s of p.scrollers) {
             const t = thicknessOf(s, T);
             if (t.px <= T.scrollbarMaxPx) continue;
-            counts.scrollbar++;
             push(CODES.NATIVE_SCROLLBAR, p, s, { px: t.px, how: t.how, scrollbarWidth: s.scrollbarWidth, scrollbarColor: s.scrollbarColor, webkit: s.webkit },
                 `a ${t.px}px scrollbar (${t.how}) inside the panel`,
                 `a scrollbar over ${T.scrollbarMaxPx}px inside a panel; use scrollbar-width: thin or none`);

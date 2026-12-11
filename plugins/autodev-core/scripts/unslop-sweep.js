@@ -252,6 +252,11 @@ function slugOf(route) {
  * output, plus the axe count and pixel diff when the browser leg measured
  * them (null when it did not, which reads n/a, never 0).
  */
+function legStatus(c) {
+    if (!c) return 'NOT-RUN';
+    return c.status === 'MEASURED' ? 'MEASURED' : 'UNMEASURED';
+}
+
 function scoreOf(result, extra) {
     const x = extra || {};
     if (!result || result.status !== 'MEASURED') {
@@ -265,6 +270,10 @@ function scoreOf(result, extra) {
         rules,
         ruleHits: result.findings.length,
         componentsMeasured: !!(result.counts && result.counts.components),
+        // Whether each optional leg ran. A leg that did not run reads 0 hits
+        // in `rules`, so compareScorecards() must know to set its codes aside.
+        panelsStatus: legStatus(result.counts && result.counts.panels),
+        slidersStatus: legStatus(result.counts && result.counts.sliders),
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
         ooc,
@@ -426,12 +435,29 @@ function compareScorecards(before, after, target) {
     let targetAfter = 0;
     const rises = [];
     const unmeasured = [];
+    const legsAside = [];
     for (const k of keys) {
-        const b = B.get(k);
-        const a = A.get(k);
+        let b = B.get(k);
+        let a = A.get(k);
         if (!b || !a || b.status !== 'MEASURED' || a.status !== 'MEASURED') {
             unmeasured.push({ key: k, before: b ? b.status : 'absent', after: a ? a.status : 'absent' });
             continue;
+        }
+        // A leg that did not measure on either side cannot prove a drop or
+        // hide a rise: its codes leave both sides of this pair. A scorecard
+        // older than the status fields reads as not measured.
+        const aside = [];
+        for (const leg of LEGS) {
+            const sb = b[leg.field] || 'unrecorded';
+            const sa = a[leg.field] || 'unrecorded';
+            if (sb === 'MEASURED' && sa === 'MEASURED') continue;
+            aside.push(...leg.codes);
+            legsAside.push({ key: k, leg: leg.name, before: sb, after: sa });
+        }
+        if (aside.length) {
+            const strip = (rules) => Object.fromEntries(Object.entries(rules || {}).filter(([c]) => !aside.includes(c)));
+            b = Object.assign({}, b, { rules: strip(b.rules) });
+            a = Object.assign({}, a, { rules: strip(a.rules) });
         }
         const onTarget = !t.routes || t.routes.includes(b.route);
         const tb = sumRules(b.rules, t.codes);
@@ -458,9 +484,16 @@ function compareScorecards(before, after, target) {
     const counts = dropped && rises.length === 0;
     return {
         verdict: counts ? 'COUNTS' : dropped ? 'REGRESSED-ELSEWHERE' : 'NO-DROP',
-        counts, targetBefore, targetAfter, rises, unmeasured, rows,
+        counts, targetBefore, targetAfter, rises, unmeasured, legsAside, rows,
     };
 }
+
+// The optional legs whose codes compareScorecards() sets aside when a side
+// did not measure them.
+const LEGS = [
+    { name: 'panels', field: 'panelsStatus', codes: [...CHECKS.PANEL_CODES] },
+    { name: 'sliders', field: 'slidersStatus', codes: [CHECKS.CODES.SLIDER_DRIFT] },
+];
 
 // ---------------------------------------------------------------- blind pairs
 
@@ -871,7 +904,9 @@ function sliderLine(c) {
 function panelLine(c) {
     if (!c) return 'panels not run';
     if (c.status !== 'MEASURED') return `panels UNMEASURED (${c.reason})`;
-    return `panels found ${c.found}: texts ${c.texts}, inputs ${c.inputs}, containers ${c.containers}, scrollers ${c.scrollers}; crushed ${c.crushed}, underfilled ${c.underfilled}, scrollbar ${c.scrollbar}`;
+    // Unread stylesheets and truncated panels are blind spots: say so.
+    const blind = [c.unreadSheets ? `${c.unreadSheets} stylesheet(s) unreadable, scrollbar widths there are guesses` : '', c.truncated ? `${c.truncated} panel(s) truncated at the item cap` : ''].filter(Boolean);
+    return `panels found ${c.found}: texts ${c.texts}, inputs ${c.inputs}, containers ${c.containers}, scrollers ${c.scrollers}; crushed ${c.crushed}, underfilled ${c.underfilled}, scrollbar ${c.scrollbar}${blind.length ? `; ${blind.join('; ')}` : ''}`;
 }
 
 function slimResult(r) {
@@ -1013,6 +1048,12 @@ function printCompare(cmp) {
     }
     lines.push('');
     lines.push(`target: ${cmp.targetBefore} -> ${cmp.targetAfter}; rises elsewhere: ${cmp.rises.length}; unmeasured pairs: ${cmp.unmeasured.length}`);
+    const aside = cmp.legsAside || [];
+    if (aside.length) {
+        const byLeg = {};
+        for (const x of aside) byLeg[x.leg] = (byLeg[x.leg] || 0) + 1;
+        lines.push(`set aside (a leg not measured on one side, its codes left out of both): ${Object.entries(byLeg).map(([l, n]) => `${l} on ${n} pair(s)`).join(', ')}`);
+    }
     lines.push(`verdict: ${cmp.verdict}${cmp.counts ? ' (the fix counts)' : ' (the fix does NOT count)'}`);
     for (const r of cmp.rises) lines.push(`  rose: ${r}`);
     return lines.join('\n');

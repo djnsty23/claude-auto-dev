@@ -77,11 +77,14 @@
       "webkit": {
        "width": "10px",
        "height": "10px",
-       "display": null
+       "display": null,
+       "widthPx": 10,
+       "heightPx": 10
       },
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 16,
      "inputs": 1,
@@ -90,6 +93,6 @@
     }
    }
   ],
-  "sha": "3b4741add09e"
+  "sha": "154034748eda"
  }
 }

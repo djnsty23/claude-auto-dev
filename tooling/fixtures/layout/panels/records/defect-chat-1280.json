@@ -121,7 +121,7 @@
       "ratio": 0.4,
       "leftGap": 234,
       "rightGap": 0,
-      "bandHits": 9,
+      "bandHits": 8,
       "ok": []
      }
     ],
@@ -136,7 +136,9 @@
       "webkit": {
        "width": "10px",
        "height": "10px",
-       "display": null
+       "display": null,
+       "widthPx": 10,
+       "heightPx": 10
       },
       "ok": []
      },
@@ -150,11 +152,14 @@
       "webkit": {
        "width": "10px",
        "height": "10px",
-       "display": null
+       "display": null,
+       "widthPx": 10,
+       "heightPx": 10
       },
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 16,
      "inputs": 1,
@@ -163,6 +168,6 @@
     }
    }
   ],
-  "sha": "3b4741add09e"
+  "sha": "154034748eda"
  }
 }

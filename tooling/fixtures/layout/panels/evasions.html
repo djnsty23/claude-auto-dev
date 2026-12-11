@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>panels: evasions</title>
+<style>
+  /* Eight panels, each a page shape that once slipped past the panel rules.
+     The verdict each one must get is written beside it, from what a
+     classic-scrollbar browser draws, not from the rules.
+
+     The two page-wide rules below never apply on screen. Neither may
+     switch a scrollbar off:
+       @media print       a print stylesheet hiding every bar
+       @supports (false)  a fallback for a feature this browser lacks */
+  @media print { ::-webkit-scrollbar { display: none; } }
+  @supports (display: no-such-display) { ::-webkit-scrollbar { display: none; } }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+  .p { position: fixed; left: 10px; width: 360px; height: 130px; border: 1px solid #999; padding: 8px; background: #fff; }
+  .s { overflow-y: auto; }
+  .s > div { height: 600px; }
+
+  /* rem: a 1rem bar is 16px, thick. */
+  #rem::-webkit-scrollbar { width: 1rem; }
+  /* both: hidden for old Chrome only. scrollbar-color switches every webkit
+     rule off in Chrome 121+, display:none included: a classic 15px bar. */
+  #both { scrollbar-color: green transparent; }
+  #both::-webkit-scrollbar { display: none; }
+  /* plain: unstyled, a classic 15px bar. Only the two rules above touch it. */
+  /* calc: 6px, thin. */
+  #calc::-webkit-scrollbar { width: calc(3px + 3px); }
+  /* var: 12px through a custom property, thick. */
+  #var { --sb: 12px; }
+  #var::-webkit-scrollbar { width: var(--sb); }
+  /* nest: 6px through a nested rule, as Tailwind v4 writes it, thin. */
+  .nest { &::-webkit-scrollbar { width: 6px; } }
+
+  /* clip: a log whose overflow is cut off above a list using 49% of the
+     panel. The hidden overflow paints nothing beside the list: underfilled. */
+  #clip { height: 200px; }
+  #clip .log { height: 60px; overflow-y: auto; scrollbar-width: thin; }
+  #clip .log > div { height: 300px; background: #eee; }
+  #clip .narrow { width: 49%; margin: 0; padding: 0; list-style: none; }
+
+  /* rich: ordinary prose with three inline code spans in a 268px box. It
+     wraps to a few full lines, never a few letters a line: not crushed. */
+  #rich p { width: 268px; margin: 0; }
+  #rich code { font-size: 0.85em; padding: 2px 4px; background: #eee; border-radius: 3px; }
+</style>
+</head>
+<body>
+  <section role="dialog" aria-label="rem" id="rem" class="p s" style="top:10px"><div>rem: a 1rem bar</div></section>
+  <section role="dialog" aria-label="both" id="both" class="p s" style="top:150px"><div>both: scrollbar-color and webkit display none</div></section>
+  <section role="dialog" aria-label="plain" id="plain" class="p s" style="top:290px"><div>plain: unstyled</div></section>
+  <section role="dialog" aria-label="calc" id="calc" class="p s" style="top:430px"><div>calc: 6px</div></section>
+  <section role="dialog" aria-label="var" id="var" class="p s" style="top:570px"><div>var: 12px</div></section>
+  <section role="dialog" aria-label="nest" id="nest" class="p s nest" style="top:710px"><div>nest: 6px nested</div></section>
+  <section role="dialog" aria-label="clip" id="clip" class="p" style="top:850px">
+    <div class="log"><div>An earlier message</div></div>
+    <ul role="list" class="narrow"><li>First reply</li><li>Second reply</li></ul>
+  </section>
+  <section role="dialog" aria-label="rich" id="rich" class="p" style="top:1060px">
+    <p>Use <code>capture-component-fixtures.js</code>, <code>test-unslop-panels-live.js</code>, or <code>check-no-private-names.js</code> here.</p>
+  </section>
+</body>
+</html>

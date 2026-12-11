@@ -21,6 +21,10 @@
 //   defect-crushed  a reply row whose textarea is squeezed by four buttons,
 //                   and a label squeezed into a 44px column
 //   scrollbars      five scrolling panels, one scrollbar style each
+//   evasions        eight shapes that once slipped past these rules: a bar in
+//                   rem, one hidden only for old Chrome, page-wide @media print
+//                   and @supports rules, calc(), var() and nested widths, a
+//                   clipped overflow beside a narrow list, and rich prose
 //   none            no panel: a fixed header and squeezed page text
 //
 // The expected outcomes below are literals written from the pages, not
@@ -64,7 +68,7 @@ let PANELS = null;
 try { PANELS = require(PANEL_FILE); } catch (e) { PANELS = null; }
 check('panel-slop.js loads', !!PANELS);
 
-const PAGES = ['clean', 'defect-chat', 'defect-crushed', 'scrollbars', 'none'];
+const PAGES = ['clean', 'defect-chat', 'defect-crushed', 'scrollbars', 'evasions', 'none'];
 const WIDTHS = [390, 1280];
 // Each page's findings per width, as "CODE selector-tail". Written from the
 // pages. The selector tail is the last step of the finding's selector.
@@ -81,6 +85,13 @@ const EXPECT = {
     scrollbars: {
         390: { found: 5, hits: ['NATIVE-SCROLLBAR section#a', 'NATIVE-SCROLLBAR section#c'] },
         1280: { found: 5, hits: ['NATIVE-SCROLLBAR section#a', 'NATIVE-SCROLLBAR section#c'] },
+    },
+    // From the page's own comments: rem 16px, both 15px, plain 15px and var
+    // 12px are thick; calc and nest are 6px; the list is underfilled; the
+    // prose and the thin log are fine.
+    evasions: {
+        390: { found: 8, hits: ['NATIVE-SCROLLBAR section#both', 'NATIVE-SCROLLBAR section#plain', 'NATIVE-SCROLLBAR section#rem', 'NATIVE-SCROLLBAR section#var', 'UNDERFILLED ul.narrow'] },
+        1280: { found: 8, hits: ['NATIVE-SCROLLBAR section#both', 'NATIVE-SCROLLBAR section#plain', 'NATIVE-SCROLLBAR section#rem', 'NATIVE-SCROLLBAR section#var', 'UNDERFILLED ul.narrow'] },
     },
     none: { 390: { found: 0, hits: [] }, 1280: { found: 0, hits: [] } },
 };
@@ -102,7 +113,7 @@ const firstLineOf = (e) => String((e && e.message) || e).split(/\r?\n/)[0];
 // ------------------------------------------------------------ fixtures are real
 
 const files = fs.existsSync(RECORDS) ? fs.readdirSync(RECORDS).filter((f) => f.endsWith('.json')) : [];
-check('10 panel records are committed (5 pages x 390, 1280)', files.length === 10, files);
+check('12 panel records are committed (6 pages x 390, 1280)', files.length === 12, files);
 for (const f of files) {
     const r = JSON.parse(fs.readFileSync(path.join(RECORDS, f), 'utf8'));
     check(`${f}: was taken by the CURRENT panelHarvest (re-run capture-component-fixtures.js --panels after editing it)`,
@@ -161,6 +172,31 @@ section('reasons', () => {
     check('scrollbars: scrollbar-color set voids the 6px webkit rule, so the classic bar is predicted', !!c && c.detail.px === 15 && /scrollbar-color/.test(c.detail.how), c && c.detail);
 });
 
+// ------------------------------------------------------------ the evasions, each for its own reason
+
+section('evasions', () => {
+    for (const w of WIDTHS) {
+        const r = judged(recordOf('evasions', w).panels, w);
+        const byTail = (t) => panelHits(r).find((f) => tail(f.sel) === t);
+        const rem = byTail('section#rem');
+        check(`evasions @${w}: a 1rem webkit width resolves to 16px, not 1`, !!rem && rem.detail.px === 16, rem && rem.detail);
+        const v = byTail('section#var');
+        check(`evasions @${w}: a var() webkit width resolves to 12px, not a classic guess`, !!v && v.detail.px === 12 && /webkit/.test(v.detail.how), v && v.detail);
+        const both = byTail('section#both');
+        check(`evasions @${w}: scrollbar-color voids a webkit display:none, so the classic bar is predicted`, !!both && both.detail.px === 15 && /scrollbar-color/.test(both.detail.how), both && both.detail);
+        const plain = byTail('section#plain');
+        check(`evasions @${w}: @media print and a false @supports do not switch the bar off on screen`, !!plain && plain.detail.px === 15, plain && plain.detail);
+        const rec = recordOf('evasions', w).panels;
+        const sc = (id) => rec.panels.find((p) => p.sel === `section#${id}`).scrollers[0];
+        check(`evasions @${w}: calc(3px + 3px) is read as 6px`, !!sc('calc').webkit && sc('calc').webkit.widthPx === 6, sc('calc').webkit);
+        check(`evasions @${w}: a nested &::-webkit-scrollbar rule is read (6px)`, !!sc('nest').webkit && sc('nest').webkit.widthPx === 6, sc('nest').webkit);
+        const list = rec.panels.find((p) => p.sel === 'section#clip').containers.find((c) => tail(c.sel) === 'ul.narrow');
+        check(`evasions @${w}: overflow clipped by the log does not count as painting beside the list`, !!list && list.bandHits === 0, list);
+        const prose = rec.panels.find((p) => p.sel === 'section#rich').texts.find((t) => tail(t.sel) === 'p');
+        check(`evasions @${w}: prose with inline code is read whole (97 characters, not the 16 outside the code spans)`, !!prose && prose.chars === 97 && prose.lines <= 4, prose);
+    }
+});
+
 // ------------------------------------------------------------ each exemption watched firing
 
 section('exemptions', () => {
@@ -196,11 +232,29 @@ section('exemptions', () => {
     for (const t of marked.panels[0].texts) t.ok = ['CRUSHED-TEXT'];
     const m = judged(marked, 1280);
     check('exemption: data-unslop-ok="CRUSHED-TEXT" silences the label and counts it', JSON.stringify(hitKeys(m)) === JSON.stringify(['CRUSHED-TEXT textarea[aria-label="Chat message"]']) && m.counts.panels.markedOk === 1, [hitKeys(m), m.counts.panels]);
+    check('exemption: a marked finding leaves the crushed total (1 printed finding, crushed 1)', m.counts.panels.crushed === 1, m.counts.panels);
 
     // 6. A drawn gutter is the measurement, whatever the style says.
     const drawn = clone(recordOf('scrollbars', 390).panels);
     for (const p of drawn.panels) p.scrollers[0].gutterY = 6;
     check('a drawn 6px gutter is thin on every panel', hitKeys(judged(drawn, 390)).length === 0, hitKeys(judged(drawn, 390)));
+});
+
+section('compare', () => {
+    const before = judged(recordOf('defect-crushed', 1280).panels, 1280);
+    const after = judged({ status: 'UNMEASURED', reason: 'panel leg failed: Execution context was destroyed', found: null, panels: [] }, 1280);
+    const card = (res) => ({ routes: [{ route: '/', state: 'default', widths: { 1280: SWEEP.scoreOf(res) } }] });
+    const cmp = SWEEP.compareScorecards(card(before), card(after), { codes: ['CRUSHED-TEXT'] });
+    check('compare: an UNMEASURED panel leg after the fix is NOT a proven drop', cmp.verdict !== 'COUNTS' && cmp.targetBefore === 0 && cmp.targetAfter === 0, cmp);
+    check('compare: the pair is reported as set aside for the panels leg', (cmp.legsAside || []).some((x) => x.leg === 'panels' && x.after === 'UNMEASURED'), cmp.legsAside);
+    const fixed = clone(recordOf('defect-crushed', 1280).panels);
+    fixed.panels[0].texts = []; fixed.panels[0].inputs = [];
+    const real = SWEEP.compareScorecards(card(before), card(judged(fixed, 1280)), { codes: ['CRUSHED-TEXT'] });
+    check('compare: control, a measured fix on both sides still COUNTS', real.verdict === 'COUNTS' && real.targetBefore === 2 && real.targetAfter === 0, real);
+    const old = card(before);
+    delete old.routes[0].widths[1280].panelsStatus;
+    const up = SWEEP.compareScorecards(old, card(before), {});
+    check('compare: a baseline older than the panel leg sets the panel codes aside instead of reading a rise', up.rises.length === 0 && up.legsAside.some((x) => x.before === 'unrecorded'), up);
 });
 
 section('n/a', () => {
@@ -257,7 +311,7 @@ module.exports = { chromium: { launch: async () => ({
     check('sweep --no-panels: the panel leg reads n/a, not 0', res2.captures[0].result.counts.panels === null, res2.captures[0].result.counts.panels);
     check('RULE_WEIGHT ranks the panel rules', SWEEP.RULE_WEIGHT['CRUSHED-TEXT'] === 4 && SWEEP.RULE_WEIGHT.UNDERFILLED === 3 && SWEEP.RULE_WEIGHT['NATIVE-SCROLLBAR'] === 2);
     check('panelLine prints the population and the n/a and UNMEASURED cases',
-        SWEEP.panelLine(null) === 'panels not run' && /UNMEASURED \(why\)/.test(SWEEP.panelLine({ status: 'UNMEASURED', reason: 'why' })) && /panels found 0: texts 0/.test(SWEEP.panelLine({ status: 'MEASURED', found: 0, texts: 0, inputs: 0, containers: 0, scrollers: 0, crushed: 0, underfilled: 0, scrollbar: 0 })));
+        SWEEP.panelLine(null) === 'panels not run' && /2 stylesheet\(s\) unreadable/.test(SWEEP.panelLine({ status: 'MEASURED', found: 1, texts: 0, inputs: 0, containers: 0, scrollers: 0, crushed: 0, underfilled: 0, scrollbar: 0, unreadSheets: 2, truncated: 0 })) && /UNMEASURED \(why\)/.test(SWEEP.panelLine({ status: 'UNMEASURED', reason: 'why' })) && /panels found 0: texts 0/.test(SWEEP.panelLine({ status: 'MEASURED', found: 0, texts: 0, inputs: 0, containers: 0, scrollers: 0, crushed: 0, underfilled: 0, scrollbar: 0 })));
 
     // capture(): a panel leg that throws, or returns nothing, costs only the
     // panel record, never the capture.
@@ -331,6 +385,6 @@ async function liveTests() {
         for (const f of failures) console.log('  x ' + f);
         process.exitCode = 1;
     } else {
-        console.log(`PASS  ${passed} assertions over ${files.length} real-browser panel records (3 plants, a clean panel set, 5 scrollbar styles, no panel), 6 exemptions watched firing and a fake-browser sweep.`);
+        console.log(`PASS  ${passed} assertions over ${files.length} real-browser panel records (3 plants, a clean panel set, 5 scrollbar styles, 8 evasions, no panel), 6 exemptions watched firing and a fake-browser sweep.`);
     }
 })();

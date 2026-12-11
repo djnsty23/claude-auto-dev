@@ -33,6 +33,7 @@
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 1,
      "inputs": 0,
@@ -63,11 +64,14 @@
       "webkit": {
        "width": "6px",
        "height": null,
-       "display": null
+       "display": null,
+       "widthPx": 6,
+       "heightPx": null
       },
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 1,
      "inputs": 0,
@@ -108,11 +112,14 @@
       "webkit": {
        "width": "6px",
        "height": null,
-       "display": null
+       "display": null,
+       "widthPx": 6,
+       "heightPx": null
       },
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 1,
      "inputs": 0,
@@ -144,6 +151,7 @@
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 1,
      "inputs": 0,
@@ -175,6 +183,7 @@
       "ok": []
      }
     ],
+    "truncated": false,
     "measured": {
      "texts": 1,
      "inputs": 0,
@@ -183,6 +192,6 @@
     }
    }
   ],
-  "sha": "3b4741add09e"
+  "sha": "154034748eda"
  }
 }

@@ -49,6 +49,7 @@
     ],
     "containers": [],
     "scrollers": [],
+    "truncated": false,
     "measured": {
      "texts": 6,
      "inputs": 1,
@@ -57,6 +58,6 @@
     }
    }
   ],
-  "sha": "3b4741add09e"
+  "sha": "154034748eda"
  }
 }
