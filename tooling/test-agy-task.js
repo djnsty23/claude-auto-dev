@@ -149,7 +149,8 @@ check('the brief and the rules reach the prompt', r.rec && /Change a\.txt to say
 check('the model, stream-json and settings flags are passed', r.rec && r.rec.argv.includes('--settings') && r.rec.argv.includes('stream-json') && r.rec.argv[r.rec.argv.indexOf('--model') + 1] === 'gemini-4-neon-medium', r.rec && r.rec.argv.join(' '));
 
 // The sealed environment.
-const env = r.rec ? r.rec.env : {};
+const okRec = r.rec;
+const env = okRec ? okRec.env : {};
 check('a planted *_API_KEY never reaches agy', env.PLANTED_API_KEY === null, env.PLANTED_API_KEY);
 check('GITHUB_TOKEN and DOPPLER_TOKEN never reach agy', env.GITHUB_TOKEN === null && env.DOPPLER_TOKEN === null);
 check('Vercel and Supabase tokens are placeholders', env.VERCEL_TOKEN === lib.SEAL_VALUE && env.SUPABASE_ACCESS_TOKEN === lib.SEAL_VALUE);
@@ -159,7 +160,7 @@ r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('gitdir')], { G
 check('an inherited GIT_DIR is dropped', r.rec && r.rec.env.GIT_DIR === null, r.out);
 
 // The permission policy that reached agy.
-const settings = r.rec ? r.rec.settings : null;
+const settings = okRec ? okRec.settings : null;
 check('the policy denies execute_url and download_url', settings && settings.permissions.deny.includes('execute_url(*)') && settings.permissions.deny.includes('download_url(*)'));
 check('the policy keeps writes to the worktree and --out only', settings && settings.permissions.allow.filter((a) => a.startsWith('write_file(')).length === 2);
 
@@ -211,6 +212,11 @@ check('--mcp with a known server passes the dry run', r.code === 0, r.out);
 const exclude = fs.readFileSync(path.join(good, '.git', 'info', 'exclude'), 'utf8');
 check('the MCP config is git-excluded', /^\.agents\/mcp_config\.json$/m.test(exclude));
 check('the MCP config is removed after the run', !fs.existsSync(path.join(good, '.agents', 'mcp_config.json')));
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp3'), '--mcp', 'supa'], { AGY_SYNC_SOURCE: src, DOPPLER_CONFIG_DIR: path.join(root, 'real-doppler') });
+check('a Doppler-started MCP server keeps the real Doppler config', r.code === 0 && r.rec && r.rec.env.DOPPLER_CONFIG_DIR === path.join(root, 'real-doppler'), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
+check('the receipt says Doppler was left unsealed', JSON.parse(fs.readFileSync(path.join(outDir('mcp3'), 'receipt.json'), 'utf8')).dopplerUnsealed === true);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp4'), '--mcp', 'other'], { AGY_SYNC_SOURCE: src, DOPPLER_CONFIG_DIR: path.join(root, 'real-doppler') });
+check('a server not started by Doppler keeps Doppler sealed', r.code === 0 && r.rec && r.rec.env.DOPPLER_CONFIG_DIR.startsWith(outDir('mcp4')), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp2'), '--mcp', 'nope'], { AGY_SYNC_SOURCE: src });
 check('an unknown MCP server is indeterminate', r.code === 2 && /no server named nope/.test(r.out), r.out);
 check('the policy allows only the named MCP server', JSON.stringify(lib.policySettings({ cwd: good, out: root, mcp: ['supa'] }).permissions.allow).includes('mcp(supa/*)') && !JSON.stringify(lib.policySettings({ cwd: good, out: root }).permissions.allow).includes('mcp('));
