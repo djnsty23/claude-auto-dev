@@ -17,6 +17,7 @@
  *   Q8  --rerun beside the green receipt                         -> exit 0
  *   Q9  the green receipt only in a --receipts DIR               -> exit 4, that path printed
  *   Q10 a checkout with no origin                                -> exit 0, not judged
+ *   Q12 AUTODEV_GATE_PREFLIGHT=0 on a behind head                  -> exit 0, a note says it was skipped
  *   Q11 the remote unread (AUTODEV_GATE_PREFLIGHT_REMOTE=0)      -> the local ref decides, and a note says so
  *   C1  control: merge-lock.js receiptProblem passes the green receipt and fails the red one
  *
@@ -85,6 +86,7 @@ function take(scripts, dir, more = [], extra = {}) {
     }, extra);
     delete env.AUTODEV_GATE_CLASS;
     if (!('AUTODEV_GATE_PREFLIGHT_REMOTE' in extra)) delete env.AUTODEV_GATE_PREFLIGHT_REMOTE;
+    if (!('AUTODEV_GATE_PREFLIGHT' in extra)) delete env.AUTODEV_GATE_PREFLIGHT;
     const r = spawnSync(process.execPath, [path.join(scripts, 'full-gate-queue.js'), 'take', '--pid', String(process.pid), '--what', 'preflight test', ...more],
         { cwd: dir, env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
     const out = `${r.stdout || ''}${r.stderr || ''}`;
@@ -115,6 +117,8 @@ function cases(scripts) {
     rec('Q2', 'HEAD behind a fetched origin/main: exit 4, "does not contain origin/main"', r.code === 4 && /not queued: HEAD [0-9a-f]{12} does not contain origin\/main/.test(r.out), r);
     r = take(scripts, w, ['--allow-behind']);
     rec('Q3', '--allow-behind queues it: exit 0, the lock held', r.code === 0 && /holds/.test(r.out), r);
+    r = take(scripts, w, [], { AUTODEV_GATE_PREFLIGHT: '0' });
+    rec('Q12', 'AUTODEV_GATE_PREFLIGHT=0 queues a behind head and says the preflight was skipped', r.code === 0 && /note: preflight skipped: AUTODEV_GATE_PREFLIGHT=0/.test(r.out), r);
     r = take(scripts, w, [], { AUTODEV_GATE_PREFLIGHT_REMOTE: '0' });
     rec('Q11a', 'the remote unread and a fetched local origin/main: still refused, from the local ref', r.code === 4 && /from the local origin\/main/.test(r.out), r);
 
