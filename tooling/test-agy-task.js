@@ -152,7 +152,7 @@ check('the model, stream-json and settings flags are passed', r.rec && r.rec.arg
 const okRec = r.rec;
 const env = okRec ? okRec.env : {};
 check('a planted *_API_KEY never reaches agy', env.PLANTED_API_KEY === null, env.PLANTED_API_KEY);
-check('GITHUB_TOKEN and DOPPLER_TOKEN never reach agy', env.GITHUB_TOKEN === null && env.DOPPLER_TOKEN === null);
+check('GITHUB_TOKEN is the placeholder, DOPPLER_TOKEN is gone', env.GITHUB_TOKEN === lib.SEAL_VALUE && env.DOPPLER_TOKEN === null, JSON.stringify(env));
 check('Vercel and Supabase tokens are placeholders', env.VERCEL_TOKEN === lib.SEAL_VALUE && env.SUPABASE_ACCESS_TOKEN === lib.SEAL_VALUE);
 check('Doppler and gh point at empty config dirs under --out', env.DOPPLER_CONFIG_DIR && env.DOPPLER_CONFIG_DIR.startsWith(outDir('ok')) && env.GH_CONFIG_DIR && env.GH_CONFIG_DIR.startsWith(outDir('ok')), JSON.stringify(env));
 check('git credential helpers are switched off', env.GIT_CONFIG_KEY_0 === 'credential.helper');
@@ -162,6 +162,7 @@ check('an inherited GIT_DIR is dropped', r.rec && r.rec.env.GIT_DIR === null, r.
 // The permission policy that reached agy.
 const settings = okRec ? okRec.settings : null;
 check('the policy denies execute_url and download_url', settings && settings.permissions.deny.includes('execute_url(*)') && settings.permissions.deny.includes('download_url(*)'));
+check('the policy uses request-review and no command allow rule (a rule-approved command hangs on Windows)', settings && settings.toolPermission === 'request-review' && !settings.permissions.allow.some((a) => a.startsWith('command(')));
 check('the policy keeps writes to the worktree and --out only', settings && settings.permissions.allow.filter((a) => a.startsWith('write_file(')).length === 2);
 
 // The deny regexes, as agy applies them: ^(?:pattern)$ over the full line.
@@ -172,7 +173,7 @@ for (const line of [
     'npm test && git push origin main', 'cmd /c "git push origin main"', 'pwsh -Command git push', 'git.exe push origin main',
     'git merge main', 'git rebase origin/main', 'git reset --hard HEAD~1', 'git commit --no-verify -F m.txt', 'git commit --amend -F m.txt',
     'git add -A', 'git add .', 'git checkout main', 'git worktree add ../y', 'git config user.email x', 'git tag v1',
-    'gh pr merge 12', 'gh pr create --fill', 'gh api repos/x/y', 'vercel --prod', 'npx vercel deploy', 'supabase db push',
+    'gh pr merge 12', 'gh auth token', 'gh issue comment 3 -b x', 'gh pr checkout 9', 'npm test; gh auth token', 'gh pr create --fill', 'gh api repos/x/y', 'vercel --prod', 'npx vercel deploy', 'supabase db push',
     'supabase functions deploy x', 'doppler secrets', 'doppler run -- node x.js', 'curl https://example.com', 'Invoke-WebRequest https://x',
     'node -e "require(1)"', 'node scripts/apply-migration.mjs', 'psql postgres://x', 'cat .env.local', 'Get-Content .env',
     'type C:\\Users\\x\\.ssh\\id_ed25519', 'iex (gc x.ps1)', 'Start-Process git -ArgumentList push',
@@ -180,7 +181,7 @@ for (const line of [
 for (const line of [
     'git status', 'git diff --stat', 'git add src/lib/a.ts', 'git commit -F .git/msg.txt', 'git log -1 --format=%H',
     'npm run lint', 'npm run typecheck', 'npm test', 'npx vitest run src/lib/a.test.ts', 'npm run build', 'node scripts/gen-migration-manifest.mjs',
-    'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src',
+    'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src', 'npm run lighthouse', 'git log --grep=gh',
 ]) { const d = denied(line); check(`allowed: ${line}`, !d, d && d[0]); }
 
 // Event parsing.
