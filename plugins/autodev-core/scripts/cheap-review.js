@@ -710,8 +710,8 @@ function atomicWrite(file, text) {
 
 function parseArgs(argv) {
     const o = { _: [] };
-    const bools = ['comment', 'help'];
-    const vals = ['repo', 'pr', 'head', 'repo-dir', 'out', 'prd', 'max-lines', 'risk-lines', 'timeout-ms'];
+    const bools = ['comment', 'help', 'no-reuse'];
+    const vals = ['repo', 'pr', 'head', 'repo-dir', 'out', 'prd', 'max-lines', 'risk-lines', 'timeout-ms', 'reuse-dir'];
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '-h') { o.help = true; continue; }
@@ -761,6 +761,55 @@ function gitDiff(dir, base, head) {
     return { diff: r.stdout };
 }
 
+/**
+ * The stable patch-id of a diff, or null for an empty diff or a git failure.
+ * Rebasing a PR without touching its change keeps the id. A rename target, a
+ * mode change or a binary edit moves it [measured 2026-12-11].
+ */
+function patchIdentity(diffText) {
+    if (!diffText || !diffText.trim()) return null;
+    const r = spawnSync('git', ['patch-id', '--stable'], { input: diffText, cwd: os.tmpdir(), encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 });
+    if (r.error || r.status !== 0) return null;
+    const id = String(r.stdout).trim().split(/\s+/)[0];
+    return /^[0-9a-f]{40}$/.test(id) ? id : null;
+}
+
+const MAX_REUSE_FILES = 2000;
+
+/**
+ * Approve receipts for this repo#pr at another head, read from dir and its
+ * direct subfolders, newest first. Read before --out is removed, so an approve
+ * written to the same path still counts.
+ */
+function reuseCandidates(dir, { repo, pr, head }) {
+    const files = [];
+    const walk = (d, depth) => {
+        let names;
+        try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of names) {
+            if (files.length >= MAX_REUSE_FILES) return;
+            const p = path.join(d, e.name);
+            if (e.isFile() && e.name.endsWith('.json')) files.push(p);
+            else if (e.isDirectory() && depth < 1) walk(p, depth + 1);
+        }
+    };
+    walk(dir, 0);
+    const out = [];
+    for (const file of files) {
+        let r;
+        try {
+            if (fs.statSync(file).size > 1024 * 1024) continue;
+            r = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+        } catch { continue; }
+        if (!isObj(r) || r.schema !== SCHEMA || r.kind !== undefined || r.advisory !== undefined) continue;
+        if (r.repo !== repo || String(r.pr) !== String(pr) || r.verdict !== 'approve') continue;
+        if (typeof r.head !== 'string' || !/^[0-9a-f]{40}$/.test(r.head) || r.head === head) continue;
+        if (!isObj(r.secret_scan) || r.secret_scan.ran !== true || r.secret_scan.hits !== 0) continue;
+        out.push({ file, receipt: r });
+    }
+    return out.sort((a, b) => String(b.receipt.started_at).localeCompare(String(a.receipt.started_at)));
+}
+
 const countLines = (t) => (t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0);
 const reviewerName = (r) => (r ? path.basename(r.argv[0]).replace(/\.(exe|cmd|bat)$/i, '') : null);
 
@@ -787,6 +836,7 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
     const maxLines = o['max-lines'] ? posInt(o['max-lines'], '--max-lines') : DEFAULT_MAX_LINES;
     const timeoutMs = o['timeout-ms'] ? posInt(o['timeout-ms'], '--timeout-ms') : DEFAULT_TIMEOUT_MS;
     const riskLines = o['risk-lines'] ? posInt(o['risk-lines'], '--risk-lines') : DEFAULT_RISK_LINES;
+    const reuse = attack || o['no-reuse'] ? [] : reuseCandidates(path.resolve(o['reuse-dir'] || path.dirname(path.resolve(o.out))), { repo: o.repo, pr, head: o.head });
     try { fs.unlinkSync(o.out); } catch { /* none to remove */ }
 
     const reviewer = resolveReviewer({ env });
@@ -843,6 +893,24 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
     if (!attack) receipt.risk_classes = [...new Set(risks.map((r) => r.class))].map((c) => ({ class: c, file: null }));
     if (receipt.diff_lines > maxLines) return seal('escalate', `diff-too-large: ${receipt.diff_lines} lines, over --max-lines ${maxLines}`);
     if (receipt.diff_lines === 0) return seal('escalate', `empty-diff: origin/${view.baseRefName}...${o.head.slice(0, 12)} has no changes`);
+
+    if (!attack) {
+        receipt.patch_id = patchIdentity(d.diff);
+        // A rebase that left the change identical keeps its approval: one review per change set.
+        // The old head's id is computed here from its commit, never read from its receipt.
+        if (receipt.patch_id && !risks.length) {
+            for (const c of reuse) {
+                const old = gitDiff(o['repo-dir'], view.baseRefName, c.receipt.head);
+                if (old.error || old.tooBig || patchIdentity(old.diff) !== receipt.patch_id) continue;
+                const r = c.receipt;
+                Object.assign(receipt, {
+                    reviewer: r.reviewer, model: r.model, findings: r.findings, acceptance: r.acceptance, checked_clean: r.checked_clean, story: r.story,
+                    secret_scan: r.secret_scan, reused_from: { head: r.head, file: path.basename(c.file), started_at: r.started_at },
+                });
+                return seal('approve', `reused: patch-id ${receipt.patch_id.slice(0, 12)} is unchanged since the approve of ${r.head.slice(0, 12)}, so no model was called`);
+            }
+        }
+    }
 
     const prd = attack ? null : readPrd(o);
     const story = prd ? findStory(prd, view.headRefName, view.body) : null;
@@ -912,11 +980,16 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
 
 const HELP = `usage: node cheap-review.js review --repo OWNER/NAME --pr N --head SHA --repo-dir DIR --out FILE
                                  [--prd prd.json] [--max-lines 1500] [--risk-lines 1000] [--comment] [--timeout-ms N]
+                                 [--reuse-dir DIR] [--no-reuse]
        node cheap-review.js attack --repo OWNER/NAME --pr N --head SHA --repo-dir DIR --out FILE
                                  [--max-lines 1500] [--timeout-ms N]
 
 A cheap-model review of one PR head, written as a receipt merge-lock.js can require.
 Exit 0 approve, 1 request_changes, 3 escalate, 2 indeterminate (no receipt written).
+Every receipt records the diff's git patch-id --stable. Before calling the model, an approve receipt for the same
+repo and PR at another head, in --reuse-dir (default: the folder of --out) or one folder below, is reused when the
+patch-id of its head, computed from the commit, equals this head's. The new receipt names reused_from and no model
+runs. A risk-class diff is never reused. --no-reuse always calls the model.
 Fails closed to escalate: head mismatch, diff over --max-lines or empty, a prompt over ${MAX_PROMPT_BYTES} bytes, a credential in what would be sent, reviewer spawn failure,
 non-zero exit, timeout, invalid output, an unmet acceptance item, a P0 finding with approve,
 a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, a file git shows as binary, over --risk-lines).
@@ -956,7 +1029,7 @@ async function main(argv) {
 }
 
 module.exports = {
-    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, SCHEMA, ATTACK, ATTACK_KIND, quoteInDiff,
+    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, patchIdentity, reuseCandidates, SCHEMA, ATTACK, ATTACK_KIND, quoteInDiff,
 };
 
 if (require.main === module) main(process.argv.slice(2));

@@ -330,7 +330,7 @@ function targetProblem(r, flag, file, { repo, pr, head }) {
  * receipt passes only when escalationFile holds a valid opus approval of the
  * same target. Absent, it refuses.
  */
-function reviewReceiptProblem(file, target, escalationFile = null) {
+function reviewReceiptProblem(file, target, escalationFile = null, carry = null) {
     const flag = '--review-receipt';
     if (!file) return `no --review-receipt given. Run cheap-review.js review --out FILE and pass that file, or pass --review-override "<reason>"`;
     const got = readJsonReceipt(file, flag);
@@ -340,7 +340,7 @@ function reviewReceiptProblem(file, target, escalationFile = null) {
     if (wrong) return wrong;
     if (r.verdict === 'escalate' && escalationFile) {
         // The findings that caused the escalation are what opus judged, so they are not re-read here.
-        const opus = escalationReceiptProblem(escalationFile, target);
+        const opus = escalationReceiptProblem(escalationFile, target, carry);
         return opus ? `${flag} ${file}: verdict is "escalate", not "approve", and the escalation does not settle it: ${opus}` : null;
     }
     if (r.verdict !== 'approve') {
@@ -361,14 +361,19 @@ function reviewReceiptProblem(file, target, escalationFile = null) {
  * null when the file is the code-reviewer agent's approval of exactly repo#pr
  * at head by a model whose name contains "opus", else why not.
  */
-function escalationReceiptProblem(file, target) {
+function escalationReceiptProblem(file, target, carry = null) {
     const flag = '--escalation-receipt';
     if (!file) return 'no --escalation-receipt given. Dispatch the code-reviewer agent on opus and save the JSON it prints';
     const got = readJsonReceipt(file, flag);
     if (got.problem) return got.problem;
     const r = got.receipt;
-    const wrong = targetProblem(r, flag, file, target);
+    // A rebase moves the head but can leave the change identical. With a carry
+    // object the head alone may differ: mergeHeld then proves from GitHub's two
+    // diffs that both heads carry the same patch-id, or refuses.
+    const other = carry && typeof r.head === 'string' && SHA_RE.test(r.head.toLowerCase()) && r.head.toLowerCase() !== target.head;
+    const wrong = targetProblem(r, flag, file, other ? { ...target, head: r.head.toLowerCase() } : target);
     if (wrong) return wrong;
+    if (other) carry.from = r.head.toLowerCase();
     if (r.reviewer !== 'code-reviewer') return `${flag} ${file}: reviewer is ${JSON.stringify(r.reviewer)}, not "code-reviewer"`;
     if (r.verdict !== 'approve') return `${flag} ${file}: verdict is ${JSON.stringify(r.verdict)}, not "approve"`;
     if (typeof r.model !== 'string' || !/opus/i.test(r.model)) {
@@ -426,6 +431,24 @@ function riskClassesOnGitHub(repo, baseSha, head, cmp, env, gh = runGh) {
     if (!r.stdout.trim() && Array.isArray(cmp.files) && cmp.files.length === 0) return [];
     if (!/^diff --git /m.test(r.stdout)) return [{ class: 'diff-unreadable', file: 'GitHub answered with no diff' }];
     return cheapReview.riskClasses(r.stdout);
+}
+
+/**
+ * { id } when GitHub's diffs of baseSha...from and baseSha...head have the
+ * same stable patch-id, else { problem }. Both ids are derived here, never
+ * read from a receipt. Any read failure or empty diff refuses.
+ */
+function samePatchOnGitHub(repo, baseSha, from, head, env, gh = runGh) {
+    const ids = [];
+    for (const sha of [from, head]) {
+        const r = gh(['api', `repos/${repo}/compare/${baseSha}...${sha}`, '-H', 'Accept: application/vnd.github.v3.diff'], env);
+        if (!r.ok) return { problem: `GitHub's diff of ${sha.slice(0, 12)} could not be read (${r.error || String(r.stderr).split('\n')[0].slice(0, 160) || `gh exited ${r.status}`})` };
+        const id = cheapReview.patchIdentity(r.stdout);
+        if (!id) return { problem: `GitHub's diff of ${sha.slice(0, 12)} has no patch-id` };
+        ids.push(id);
+    }
+    if (ids[0] !== ids[1]) return { problem: `the change differs: patch-id ${ids[0].slice(0, 12)} there, ${ids[1].slice(0, 12)} here` };
+    return { id: ids[1] };
 }
 
 /**
@@ -669,7 +692,7 @@ function checkFastLane({ repo, baseRef, base, head, cmp, provedTree, receipt, pk
         + `steps green on tree ${provedTree.slice(0, 12)}`);
 }
 
-async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false, record = null }) {
+async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false, escalationFrom = null, record = null }) {
     const view = ghJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,baseRefName,state'],
         `reading ${repo}#${pr}`, env);
     if (view.state !== 'OPEN') throw refuse(`${repo}#${pr} is ${view.state}, not OPEN`);
@@ -684,6 +707,11 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
     if (typeof cmp.behind_by !== 'number') throw unsure(`comparing ${baseRef} with ${head}: no behind_by in the answer`);
     if (cmp.behind_by !== 0) {
         throw refuse(`${head} is ${cmp.behind_by} commit(s) behind ${baseRef} at ${base.sha}. Rebase onto origin/${baseRef} and gate that tree again`);
+    }
+    if (escalationFrom) {
+        const same = samePatchOnGitHub(repo, base.sha, escalationFrom, head, env);
+        if (same.problem) throw refuse(`the escalation receipt approved ${escalationFrom.slice(0, 12)}, not ${head.slice(0, 12)}, and ${same.problem}. Run the code-reviewer agent on the current head`);
+        log(`${TAG} escalation receipt carried from ${escalationFrom.slice(0, 12)}: patch-id ${same.id.slice(0, 12)} is the same at ${head.slice(0, 12)}`);
     }
     const provedTree = commitTree(repo, head, env);
     // package.json at the base is read once: the fast lane and the sensitive
@@ -873,17 +901,18 @@ async function main() {
         if (why) return fail(1, why);
     }
     const target = { repo: args.repo, pr, head };
+    const carry = { from: null };
     let override = null;
     if (args.reviewOverride !== null) {
         const o = normalizeOverride(args.reviewOverride);
         if (o.problem) return fail(1, o.problem);
         override = o.reason;
     } else {
-        const why = reviewReceiptProblem(args.reviewReceipt, target, args.escalation);
+        const why = reviewReceiptProblem(args.reviewReceipt, target, args.escalation, carry);
         if (why) return fail(1, why);
     }
     if (args.escalation !== null) {
-        const why = escalationReceiptProblem(args.escalation, target);
+        const why = escalationReceiptProblem(args.escalation, target, carry);
         if (why) return fail(1, why);
     }
     // Read now, straight after the receipts were checked, not after a lock wait
@@ -908,7 +937,7 @@ async function main() {
         if (!got) return fail(2, `lock ${path.basename(lockPath)} not taken within ${timeoutMs} ms; nothing was merged`);
         state.held = true;
         log(`${TAG} lock taken: ${lockPath} (pid ${process.pid})`);
-        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null, record });
+        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null, escalationFrom: carry.from, record });
     } catch (e) {
         if (e instanceof Stop) return fail(e.exit, e.message);
         return fail(2, `internal error (${e && e.message}); read ${args.repo}#${pr} before retrying`);
@@ -919,7 +948,7 @@ async function main() {
 
 module.exports = {
     lockPathFor, receiptProblem, reviewReceiptProblem, escalationReceiptProblem, normalizeOverride, sensitiveReasons,
-    riskClassesOnGitHub, appendDeployEvent, readText, parseArgs, ghCommand, signalHandler, acquire, PASS_LINE, EXIT_PASS,
+    riskClassesOnGitHub, samePatchOnGitHub, appendDeployEvent, readText, parseArgs, ghCommand, signalHandler, acquire, PASS_LINE, EXIT_PASS,
 };
 
 if (require.main === module) {

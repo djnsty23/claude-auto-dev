@@ -87,6 +87,8 @@ if (args[0] === 'api') {
         if (st.diffSlow) { process.stderr.write('gh: The diff is taking too long to generate. (HTTP 422)\\n'); process.exitCode = 1; return; }
         if (st.diffDown) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
         if (st.diffHuge) { process.stdout.write('x'.repeat(33 * 1024 * 1024)); return; }
+        if (st.diffDownFor === m[2]) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
+        if (st.diffs && typeof st.diffs[m[2]] === 'string') { process.stdout.write(st.diffs[m[2]]); return; }
         process.stdout.write(typeof st.diff === 'string' ? st.diff : 'diff --git a/src/components/Footer.tsx b/src/components/Footer.tsx\\n--- a/src/components/Footer.tsx\\n+++ b/src/components/Footer.tsx\\n@@ -1 +1 @@\\n+export const a = 1\\n');
         return;
     }
@@ -804,9 +806,30 @@ async function main() {
         const esc = runG('rv-esc-ok', ['--review-receipt', escalated(), '--escalation-receipt', escalationOf()]);
         check('G5b. cheap escalates and opus approves the same repo, PR and head: the merge is allowed through the lock',
             esc.exit === 0 && mergedCount('rv-esc-ok') === 1 && /matches the proved tree/.test(esc.out) && lockGone(), detail(esc));
-        const escHead = runG('rv-esc-head', ['--review-receipt', escalated(), '--escalation-receipt', escalationOf({ head: sha('9') })]);
-        check('G5c. cheap escalates and the opus receipt is for another head: refused before gh or the lock',
-            refusedEarly('rv-esc-head', escHead, /verdict is "escalate".*reviewed head "9{40}", not a{40}/), detail(escHead));
+        // G5c. an opus receipt for another head carries only when GitHub's two diffs have one patch-id.
+        // The diffs are written here by hand, apart from the subject: the rebased one moves only the hunk line numbers.
+        const OLD_HEAD = sha('9');
+        const DIFF_NOW = 'diff --git a/src/lib/auth/session.ts b/src/lib/auth/session.ts\n--- a/src/lib/auth/session.ts\n+++ b/src/lib/auth/session.ts\n@@ -40,2 +40,3 @@ export function check() {\n   const a = 1;\n+  if (!token) return deny();\n   return a;\n';
+        const DIFF_REBASED = DIFF_NOW.replace('@@ -40,2 +40,3 @@', '@@ -12,2 +12,3 @@');
+        const DIFF_CHANGED = DIFF_NOW.replace('if (!token) return deny();', 'if (!token) return allow();');
+        const carried = (who, oldDiff, state = {}) => runG(who, ['--review-receipt', escalated(), '--escalation-receipt', escalationOf({ head: OLD_HEAD })],
+            { files: AUTH_FILES, diffs: { [HEAD]: DIFF_NOW, [OLD_HEAD]: oldDiff }, ...state });
+        const escSame = carried('rv-esc-same', DIFF_REBASED);
+        check('G5c. cheap escalates and the opus receipt is for an older head with the same patch-id on GitHub: carried, merged through the lock',
+            escSame.exit === 0 && mergedCount('rv-esc-same') === 1 && /escalation receipt carried from 999999999999: patch-id [0-9a-f]{12} is the same at aaaaaaaaaaaa/.test(escSame.out)
+            && calls('rv-esc-same').some((c) => c.what.includes(`compare/${BASE0}...${OLD_HEAD}`)) && lockGone(), detail(escSame));
+        const escChanged = carried('rv-esc-changed', DIFF_CHANGED);
+        check('G5c2. the opus receipt is for an older head whose change differs: refused under the lock, nothing merged',
+            escChanged.exit === 1 && mergedCount('rv-esc-changed') === 0 && /approved 999999999999, not aaaaaaaaaaaa, and the change differs/.test(escChanged.err) && lockGone(), detail(escChanged));
+        const escDown = carried('rv-esc-down', DIFF_REBASED, { diffDownFor: OLD_HEAD });
+        check('G5c3. GitHub cannot give the older head\'s diff: refused, nothing merged',
+            escDown.exit === 1 && mergedCount('rv-esc-down') === 0 && /could not be read/.test(escDown.err) && lockGone(), detail(escDown));
+        const escEmpty = carried('rv-esc-empty', '');
+        check('G5c4. the older head\'s diff on GitHub is empty: no patch-id, refused, nothing merged',
+            escEmpty.exit === 1 && mergedCount('rv-esc-empty') === 0 && /has no patch-id/.test(escEmpty.err) && lockGone(), detail(escEmpty));
+        const escBadHead = runG('rv-esc-badhead', ['--review-receipt', escalated(), '--escalation-receipt', escalationOf({ head: 'abc123' })]);
+        check('G5c5. an opus receipt whose head is not a full sha is refused before gh or the lock',
+            refusedEarly('rv-esc-badhead', escBadHead, /verdict is "escalate".*reviewed head "abc123", not a{40}/), detail(escBadHead));
         const escOther = [
             ['another PR', { pr: 9 }, /is for PR 9, not 7/],
             ['another repo', { repo: 'Acme/Other' }, /is for repo "Acme\/Other"/],
@@ -906,7 +929,8 @@ async function main() {
             ['no model', escalationOf({ model: undefined }), /does not contain "opus"/],
             ['another reviewer', escalationOf({ reviewer: 'agy' }), /not "code-reviewer"/],
             ['request_changes', escalationOf({ verdict: 'request_changes' }), /not "approve"/],
-            ['another head', escalationOf({ head: sha('9') }), /reviewed head/],
+            ['a head that is not a sha', escalationOf({ head: 'HEAD' }), /reviewed head/],
+            ['another head, with another PR', escalationOf({ head: sha('9'), pr: 9 }), /is for PR 9, not 7/],
             ['another PR', escalationOf({ pr: 9 }), /is for PR 9, not 7/],
             ['schema 2', escalationOf({ schema: 2 }), /schema is 2, not 1/],
         ].map(([label, file, re], i) => {
