@@ -362,59 +362,234 @@ function releaseLock(file) {
 
 // ------------------------------------------------------------ outbound scan
 
-// Secrets block the send outright. Personal data and high-entropy runs are
-// redacted in place, because fixture emails, seed UUIDs and hashes are common
-// in code and are not the point.
-const BLOCK_RULES = [
-  ['jwt', /\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{16,}/g],
-  // No leading word boundary, so STRIPE_SECRET and aws_secret_access_key match.
-  // A quote may close the key, so "password": "..." in JSON or a JS object matches.
-  ['assigned-secret', /(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)[\w-]*['"`]?\s*[:=]\s*['"`][^'"`\s]{16,}['"`]/gi],
-  ['bearer', /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/g],
-  ['pgp-private-key', /-----BEGIN PGP PRIVATE KEY BLOCK-----/g],
-  ['sql-password', /\bpassword\s+'[^']{6,}'/gi],
-  // A name and password before the @ of any URL, except to this machine (local dev databases use a known default).
-  ['url-password', /[a-z][\w+.-]*:\/\/[^/\s:@'"`]+:[^@\s/'"`]+@(?!(?:localhost|127\.0\.0\.1)(?:[:/'"`\s]|$))/gi],
-  ['netrc', /\blogin\s+\S+\s+password\s+[^\s'"`]{6,}/gi],
+// Fail closed. A secret-looking value blocks the send outright, and so does
+// any error while scanning. There are no waivers on a whole match: the only
+// waiver is a placeholder that IS the whole value (B1 of the PR 603 review).
+//
+// Key formats a provider issues, written out here rather than borrowed from
+// another scanner, so a change there cannot quietly narrow this list.
+const KEY_FORMATS = [
+  ['aws-access-key', /\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/g],
+  ['google-api-key', /AIza[0-9A-Za-z_-]{35}/g],
+  ['google-refresh-token', /(?<![A-Za-z0-9+/=_-])1\/\/0[A-Za-z0-9_-]{20,}/g],
+  ['google-oauth-secret', /GOCSPX-[A-Za-z0-9_-]{20,}/g],
+  ['anthropic-key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
+  ['openai-key', /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g],
+  ['github-token', /\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}/g],
+  ['github-fine-grained', /github_pat_[A-Za-z0-9_]{20,}/g],
+  ['stripe-key', /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g],
+  ['stripe-webhook-secret', /\bwhsec_[A-Za-z0-9+/=]{16,}/g],
+  ['slack-token', /\bxox[abeoprs]-[A-Za-z0-9-]{10,}/g],
+  ['slack-app-token', /\bxapp-\d-[A-Za-z0-9-]{10,}/g],
+  ['slack-webhook', /hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/g],
+  ['sendgrid-key', /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g],
+  ['vercel-token', /\bvc[a-z]_[A-Za-z0-9]{24,}/g],
+  ['npm-token', /\bnpm_[A-Za-z0-9]{30,}/g],
+  ['supabase-secret', /\bsb_secret_[A-Za-z0-9_-]{16,}/g],
+  ['doppler-token', /\bdp\.(?:st|pt|sa|ct|scim|audit)\.[A-Za-z0-9_.-]{20,}/g],
+  ['twilio-key', /\bSK[0-9a-f]{32}\b/g],
+  ['mailgun-key', /\bkey-[0-9a-f]{32}\b/g],
+  ['huggingface-token', /\bhf_[A-Za-z0-9]{30,}/g],
+  ['private-key-block', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g],
+  ['pkcs8-key-body', /\bMI[IG][A-Za-z0-9+/]{40,}/g],
+  ['jwt', /\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}/g],
+  ['bearer', /\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}/g],
+  ['basic-auth', /\bBasic\s+[A-Za-z0-9+/]{12,}={0,2}/g],
 ];
-// An unquoted secret on a line of its own: a .env line, YAML, or either inside a
-// comment or a template string. Read on the raw text only, line by line.
-const UNQUOTED_SECRET = /^[ \t]*(?:(?:\/\/+|#+|\*+|--)[ \t]*)?(?:export[ \t]+)?[\w.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)[\w.-]*[ \t]*[:=][ \t]*([^\s'"`;,(){}[\]<>$]{8,})[ \t]*$/gim;
 
-/** A value that is code or config, not a secret: a placeholder, a number, a plain URL, a member chain, a name. */
-function unquotedIsCode(v) {
-  if (PLACEHOLDER.test(v)) return true;
-  if (/^\d+(?:\.\d+)?$/.test(v)) return true;
-  if (/^https?:\/\//i.test(v) && !v.includes('@')) return true;
-  if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return true;
-  return /^[A-Za-z_$][\w$]*$/.test(v) && !/\d/.test(v);
+// Any credential part in a URL: user:password@, or a lone user part that is
+// not the one well-known non-secret, git@. Loopback is NOT waived.
+const URL_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/([^\s/?#@'"`<>]*)@/gi;
+// user:password@ where the password holds a slash or another character a URL
+// does not allow there. A host:port followed by a path is not a password.
+const URL_USER_PASS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#@'"`<>:]*:(?!\d*(?:[/?#'"`<>\s]|$))[^\s@'"`<>]*@/gi;
+
+// SQL: password '...' or identified by '...', any length, any order in the statement.
+const SQL_PASSWORD = /\b(?:password|identified\s+by)\s+(?:=\s*)?(?:E?'[^']+'|"[^"]+"|\$\$[^$]+\$\$)/gi;
+
+/**
+ * A name whose LAST word is a secret word: password, dbPass, SMTP_PASS,
+ * client_secret, x-api-key, refreshToken. tokenType, TOKEN_URL and maxTokens
+ * are not secret names, because their last word is not.
+ */
+const SECRET_LAST_WORDS = new Set(['password', 'passwd', 'passphrase', 'pwd', 'pass', 'secret', 'token', 'apikey', 'privatekey', 'secretkey', 'accesskey', 'signingkey', 'encryptionkey', 'masterkey', 'servicekey', 'credential', 'credentials', 'authkey', 'dsn', 'cookie']);
+/** The words of a name, split at camelCase, digits and any separator. */
+const nameWords = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+function isSecretName(name) {
+  const w = nameWords(name);
+  if (!w.length) return false;
+  const last = w[w.length - 1];
+  const last2 = w.length > 1 ? w[w.length - 2] + last : '';
+  // A run-together name (apikey, dbpassword) is judged by its whole lowercase form.
+  const joined = w.join('');
+  const runTogether = w.length === 1 && /(?:password|passwd|passphrase|secret|token|apikey|privatekey|secretkey|accesskey|credentials?)$/.test(joined);
+  if (last === 'pass' && w.length === 1) return false;
+  return SECRET_LAST_WORDS.has(last) || SECRET_LAST_WORDS.has(last2) || runTogether;
 }
 
-function rawHits(text) {
-  const n = [...text.matchAll(UNQUOTED_SECRET)].filter((m) => !unquotedIsCode(m[1])).length;
-  return n ? [['unquoted-secret', n]] : [];
+/** A whole value that is a stand-in, never a match that merely contains one. */
+const PLACEHOLDER_VALUE = /^(?:|<[^<>]*>|\[[^[\]]*\]|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}|\{\{[^{}]*\}\}|%\([^)]*\)s|x+|X+|\*+|•+|\.{3}|your[-_ ][\w -]*|(?:example|placeholder|redacted|changeme)[\w-]*|[\w-]{0,16}\.{3}|null|none|undefined)$/i;
+
+const CODE_WORDS = /^(?:true|false|null|undefined|none|nil|string|number|boolean|bigint|unknown|any|never|object|void|required|optional)$/i;
+
+// A declaration, an object entry, or a one-name assignment statement.
+const JS_ENTRY_LINE = /\b(?:const|let|var|return)\b|(?:^|[{,])\s*['"]?[\w$-]+['"]?\s*:|^\s*[\w$.]+\s*=\s*[\w$]+;\s*$/;
+
+/** An unquoted value that is code, not a secret. Anything not shown to be code is a secret. */
+function unquotedIsCode(v, line) {
+  const bare = v.replace(/[,;]$/, '');
+  if (PLACEHOLDER_VALUE.test(bare) || CODE_WORDS.test(bare)) return true;
+  if (/^-?\d+(?:\.\d+)?(?:ms|s|m|h|d)?$/.test(bare)) return true;
+  // A first token that is a template stand-in: --password=<value>, then prose.
+  if (/^(?:<[^<>\s]*>|\$\{[^{}]*\}|\{\{[^{}]*\}\})(?:[`'",;)\]}]|\s|$)/.test(v)) return true;
+  if (/^https?:\/\/[^\s@]*$/i.test(v)) return true;
+  if (/process\.env|import\.meta\.env|Deno\.env|^\$[A-Z_][A-Z0-9_]*$|^\$\{\{?\s*[\w.]+\s*\}?\}$|^env\(/.test(v)) return true;
+  if (/[()]|=>|\?\?|\|\||&&|\s\?\s|\s[+*/-]\s/.test(v) || /^\{/.test(v)) return true;
+  if (/^(?:await|new|typeof|yield|async)\s+[A-Za-z_$]/.test(v)) return true;
+  // A SQL bind placeholder: ?, $1, :name, %s, @name.
+  if (/^(?:\?|\$\d+|:[a-z_]\w*|%s|@[a-z_]\w*)[),;]*$/i.test(v)) return true;
+  // lowerCamelCase with no digit reads as a variable everywhere: sessionToken, newPassword.
+  if (/^[a-z]+(?:[A-Z][a-z]+)+[;,]?$/.test(v)) return true;
+  if (/^[A-Za-z_$][\w$]*(?:(?:\?\.|\.|!\.)[A-Za-z_$][\w$]*|\[[^\]]*\])+[;,]?$/.test(v)) return true;
+  // A bare identifier is code only on a line that reads as JS/TS, and only as a
+  // camelCase or snake name, never a lowercase word or one with digits.
+  const id = /^([A-Za-z_$][\w$]*)[;,]?$/.exec(v);
+  if (id) {
+    const jsLine = /[,;{}]\s*$|\b(?:const|let|var|this|return|function|export|import)\b|=>/.test(line);
+    const shaped = /[a-z][A-Z]|_[a-z]|^[a-z]+_|^[A-Z][a-z]+[A-Z]/.test(id[1]) && !/\d/.test(id[1]);
+    // A lowercase identifier closed by , or ; on a JS line is a variable: { password: pw },
+    // because an unquoted word there is not a literal in JS.
+    const jsEntry = /[;,]$/.test(v) && !/\d/.test(id[1]) && JS_ENTRY_LINE.test(line);
+    return (jsLine && shaped) || jsEntry;
+  }
+  return false;
 }
+
+/** Reads the value that starts at i: a quoted literal, or the rest of the line. */
+function readValue(text, i) {
+  const q = text[i];
+  if (q === '"' || q === "'" || q === '`') {
+    let j = i + 1;
+    let v = '';
+    const cap = Math.min(text.length, i + 4000);
+    while (j < cap && text[j] !== q) {
+      if (q !== '`' && text[j] === '\n') return { quoted: true, value: v, open: true };
+      if (text[j] === '\\' && j + 1 < cap) { v += text[j + 1]; j += 2; continue; }
+      v += text[j];
+      j += 1;
+    }
+    return { quoted: true, template: q === '`', value: v, open: j >= cap };
+  }
+  const end = text.indexOf('\n', i);
+  let v = text.slice(i, end < 0 ? text.length : end);
+  v = v.replace(/\s+(?:#|\/\/|--).*$/, '').replace(/\s*\*\/\s*$/, '').trim();
+  return { quoted: false, value: v };
+}
+
+/** Whether a template literal is only interpolations around a short fixed word, like `Bearer ${t}`. */
+function templateIsCode(v) {
+  if (!v.includes('${')) return false;
+  const rest = v.replace(/\$\{[^{}]*\}/g, '').trim();
+  return rest.length <= 7 && !/\d/.test(rest);
+}
+
+// The name, an optional closing quote, an optional ?, then : or = that is not
+// ==, => or a type arrow. The name is not preceded by a word character.
+const ASSIGN = /(?<![\w$])(["'`]?)([A-Za-z_$][\w$.-]*)\1[ \t]*\??[ \t]*(?:=(?![=>])|:(?![:=]))[ \t]*/g;
+
+const PROSE_BEFORE = /[A-Za-z]\s+$/;
+
+function assignmentHits(text) {
+  let n = 0;
+  for (const m of text.matchAll(ASSIGN)) {
+    if (!isSecretName(m[2])) continue;
+    const at = m.index + m[0].length;
+    const lineStart = text.lastIndexOf('\n', m.index) + 1;
+    const lineEnd = text.indexOf('\n', at);
+    const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+    const r = readValue(text, at);
+    if (r.quoted) {
+      if (PLACEHOLDER_VALUE.test(r.value.trim())) continue;
+      if (/^\$\([^()]*\)$/.test(r.value.trim()) || /^(?:true|false)$/i.test(r.value)) continue;
+      if (r.template && !m[1] && /^\s*(?:\/\/|\/?\*|#)/.test(line) && PROSE_BEFORE.test(text.slice(lineStart, m.index)) && /\s/.test(r.value)) continue;
+      if (/^credentials$/i.test(m[2].split('.').pop()) && /^(?:same-origin|include|omit)$/.test(r.value)) continue;
+      if (r.template && templateIsCode(r.value)) continue;
+      n += 1;
+    } else {
+      if (!r.value) continue;
+      // Prose: a word, then the name and a colon, then a sentence of three or more words.
+      const before = text.slice(lineStart, m.index);
+      if (!m[1] && m[0].includes(':') && PROSE_BEFORE.test(before) && /^\S+\s+\S+\s+\S+/.test(r.value)) continue;
+      if (unquotedIsCode(r.value, line)) continue;
+      // An inline object on one line: { token: meta.token, runId: x }. Judge the first entry.
+      const head = /^[^,;}]*[,;}]/.exec(r.value);
+      if (head && head[0].length < r.value.length && unquotedIsCode(head[0].replace(/\s*}$/, ',').trim(), line)) continue;
+      n += 1;
+    }
+  }
+  return n ? [['assigned-secret', n]] : [];
+}
+
+function urlHits(text) {
+  let n = 0;
+  for (const m of text.matchAll(URL_USERINFO)) {
+    if (m[1].toLowerCase() === 'git') continue;
+    n += 1;
+  }
+  if (!n) for (const _ of text.matchAll(URL_USER_PASS)) n += 1;
+  return n ? [['url-credentials', n]] : [];
+}
+
+/** A netrc password, whatever order login, machine and password come in on the line. */
+function netrcHits(text) {
+  let n = 0;
+  for (const line of text.split('\n')) {
+    // A sentence (a comma or full stop, then a space and a word) is prose, not a netrc entry.
+    if (/[,;.]\s+[a-z]/.test(line)) continue;
+    if (/\b(?:machine|login|default)\s+\S/.test(line) && /\bpassword\s+\S/.test(line)) n += 1;
+  }
+  return n ? [['netrc', n]] : [];
+}
+
+function blockHits(text, flat = false) {
+  const hits = [];
+  const real = C.checkSecrets('payload', text);
+  if (real.length) hits.push(['live-format-credential', real.length]);
+  for (const [rule, re] of KEY_FORMATS) {
+    const n = [...text.matchAll(re)].length;
+    if (n) hits.push([rule, n]);
+  }
+  const sql = [...text.matchAll(SQL_PASSWORD)].filter((m) => !/'(?:x+|\*+|<[^>]*>)'$/i.test(m[0])).length;
+  if (sql) hits.push(['sql-password', sql]);
+  if (!flat) hits.push(...assignmentHits(text));
+  if (!flat) hits.push(...netrcHits(text));
+  hits.push(...urlHits(text), ...labelledRandomHits(text));
+  return hits;
+}
+
+// A secret word, then within 60 characters a run that looks random: prose such
+// as "the deploy token is <key>" carries no assignment and no known prefix.
+const SECRET_WORD = /token|secret|passw|pwd|api[\s_-]?key|private[\s_-]?key|access[\s_-]?key|credential|bearer|\bpat\b|\bauth\b/i;
+
+function labelledRandomHits(text) {
+  let n = 0;
+  for (const m of text.matchAll(ENTROPY_RUN)) {
+    if (!isHighEntropy(m[0])) continue;
+    const before = text.slice(Math.max(0, m.index - 60), m.index);
+    if (SECRET_WORD.test(before) || SECRET_WORD.test(m[0])) n += 1;
+  }
+  return n ? [['labelled-random', n]] : [];
+}
+
 const REDACT_RULES = [
   ['email', /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g],
   ['ipv4', /\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g],
   ['phone', /(?<![\w.])\+\d{1,3}[\s-]?\(?\d{2,4}\)?(?:[\s-]?\d{2,4}){2,4}(?![\w.])/g],
   ['uuid', /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi],
 ];
-const PLACEHOLDER = /EXAMPLE|(?:x|X|0|\*){6}|123456|abcdef|your[_-]|<[^>]+>|process\.env/;
 const HIGH_ENTROPY = '[REDACTED-HIGH-ENTROPY]';
 const ENTROPY_RUN = /[A-Za-z0-9+/_=-]{24,}/g;
 const BASE64_RUN = /[A-Za-z0-9+/]{40,}={0,2}/g;
-
-function blockHits(text) {
-  const hits = [];
-  const real = C.checkSecrets('payload', text);
-  if (real.length) hits.push(['live-format-credential', real.length]);
-  for (const [rule, re] of BLOCK_RULES) {
-    const n = [...text.matchAll(re)].filter((m) => !PLACEHOLDER.test(m[0])).length;
-    if (n) hits.push([rule, n]);
-  }
-  return hits;
-}
 
 /** Each line without a leading comment mark, then without quotes, commas and brackets: joins a key cut into commented or quoted lines. */
 function flatten(text) {
@@ -490,14 +665,23 @@ function isHighEntropy(run) {
  * long base64 run decoded, all before any redaction.
  */
 function scanOutbound(text) {
+  // Fail closed: a scan that throws, or input that is not a string, blocks.
+  try {
+    if (typeof text !== 'string') return { blocked: [{ rule: 'not-text', count: 1 }], redacted: [], text: '' };
+    return scanText(text);
+  } catch {
+    return { blocked: [{ rule: 'scan-error', count: 1 }], redacted: [], text: '' };
+  }
+}
+
+function scanText(text) {
   const found = new Map();
   const add = (hits) => { for (const [rule, n] of hits) found.set(rule, Math.max(found.get(rule) || 0, n)); };
   add(blockHits(text));
-  add(rawHits(text));
-  add(blockHits(flatten(text)));
+  add(blockHits(flatten(text), true));
   for (const m of text.matchAll(BASE64_RUN)) {
     const decoded = decodeRun(m[0]);
-    if (decoded) { add(blockHits(decoded)); add(blockHits(flatten(decoded))); }
+    if (decoded) { add(blockHits(decoded)); add(blockHits(flatten(decoded), true)); }
   }
   const blocked = [...found].map(([rule, count]) => ({ rule, count }));
   const redacted = [];
@@ -510,7 +694,11 @@ function scanOutbound(text) {
   let e = 0;
   out = out.replace(ENTROPY_RUN, (m) => (isHighEntropy(m) ? (e += 1, HIGH_ENTROPY) : m));
   if (e) redacted.push({ rule: 'high-entropy', count: e });
-  return { blocked, redacted, text: out };
+  // The text that would leave is scanned again after every transform. Redaction
+  // can join two halves of a key, so a hit here blocks like any other.
+  const after = blockHits(out);
+  if (after.length && !blocked.length) blocked.push({ rule: 'after-redaction', count: after.reduce((n, [, c]) => n + c, 0) });
+  return { blocked, redacted, text: blocked.length ? '' : out };
 }
 
 // ------------------------------------------------------------ egress
@@ -518,9 +706,20 @@ function scanOutbound(text) {
 const LOOPBACK = /^(127\.0\.0\.1|localhost)$/i;
 
 /** https, or plain http to this machine only. Returns the URL or throws the given error type. */
-function egressUrl(raw, what, Err = Error) {
+// The only hosts anything leaves this machine for, apart from a target's own
+// hosts in probe(). A host not listed here is refused, whatever config.json says.
+const EGRESS_HOSTS = {
+  provider: new Set(['api.z.ai', 'open.bigmodel.cn', 'api.anthropic.com']),
+  intel: new Set(['api.osv.dev', 'www.cisa.gov', 'api.first.org', 'hn.algolia.com']),
+};
+
+function egressUrl(raw, what, Err = Error, kind = 'intel') {
   let u;
   try { u = new URL(raw); } catch { throw new Err(`refused: the ${what} URL is not a URL`); }
+  if (u.username || u.password) throw new Err(`refused: the ${what} URL carries credentials`);
+  if (u.protocol === 'https:' && !LOOPBACK.test(u.hostname) && !(EGRESS_HOSTS[kind] || new Set()).has(u.hostname.toLowerCase())) {
+    throw new Err(`refused: ${u.hostname} is not on the ${kind} egress allowlist`);
+  }
   if (u.protocol === 'https:') return u;
   if (u.protocol === 'http:' && LOOPBACK.test(u.hostname)) return u;
   throw new Err(`refused: the ${what} URL must be https (plain http only to 127.0.0.1 or localhost), not ${u.protocol}//${u.host}`);
@@ -543,6 +742,9 @@ function isPriced(p) {
 async function callHttp(p, req, key) {
   const anthropic = p.kind === 'anthropic';
   const url = `${p.baseUrl.replace(/\/$/, '')}${anthropic ? '/v1/messages' : '/chat/completions'}`;
+  egressUrl(url, 'provider', Refused, 'provider');
+  // The prompt is checked once more at the door: it must be the scanned text, and clean.
+  if (scanOutbound(`${req.system}\n${req.prompt}`).blocked.length) throw new OutboundBlocked('refused: the provider body failed its last scan, so nothing was sent');
   const body = anthropic
     ? { model: p.model, max_tokens: req.maxTokens, system: req.system, messages: [{ role: 'user', content: req.prompt }] }
     : { model: p.model, max_tokens: req.maxTokens, messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.prompt }] };
@@ -661,7 +863,7 @@ function newRun(opts) {
   if ('free' in provider) throw new Refused(`refused: provider "${name}" sets "free", but every provider bills dollars and needs priceIn and priceOut`);
   if ('apiKey' in provider || 'key' in provider) throw new Refused(`refused: provider "${name}" holds a key in config.json, but the key comes only from the env variable keyEnv names`);
   if (typeof provider.keyEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(provider.keyEnv)) throw new Refused(`refused: provider "${name}" needs keyEnv, the name of the env variable that holds its key`);
-  egressUrl(provider.baseUrl, `provider "${name}" base`, Refused);
+  egressUrl(provider.baseUrl, `provider "${name}" base`, Refused, 'provider');
   if (!isPriced(provider)) throw new Refused(`refused: provider "${name}" has no price: set priceIn and priceOut in dollars per million tokens`);
   const budgetUsd = opts.budgetUsd !== undefined ? opts.budgetUsd : config.budgetUsd;
   if (!finiteAtLeastZero(budgetUsd)) throw new Refused(`refused: the budget must be a finite number of dollars, 0 or more, not ${JSON.stringify(budgetUsd)}`);
@@ -1010,7 +1212,10 @@ function lockPackages(dir) {
   const seen = new Map();
   if (lock.packages) {
     for (const [k, v] of Object.entries(lock.packages)) {
-      if (!k || !v || !v.version || v.link) continue;
+      // Only installed registry packages. A workspace, a link, a local path or a
+      // package from another registry is the project's own name and stays home.
+      if (!k || !v || !v.version || v.link || !k.includes('node_modules/')) continue;
+      if (typeof v.resolved === 'string' && !v.resolved.startsWith('https://registry.npmjs.org/')) continue;
       const name = v.name || k.slice(k.lastIndexOf('node_modules/') + 13);
       seen.set(`${name}@${v.version}`, { name, version: v.version, dev: !!v.dev });
     }
@@ -1024,8 +1229,12 @@ function lockPackages(dir) {
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /** A package OSV may see: a semver version, and nothing the outbound scan would block or redact. A git URL, a token or a random name stays home. */
+// npm's own name grammar: an optional @scope/, lower case, at most 214 characters.
+const NPM_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+
 function osvSafe(p) {
-  if (!SEMVER.test(String(p.version))) return false;
+  if (typeof p.name !== 'string' || p.name.length > 214 || !NPM_NAME.test(p.name)) return false;
+  if (typeof p.version !== 'string' || p.version.length > 64 || !SEMVER.test(p.version)) return false;
   const s = scanOutbound(`${p.name} ${p.version}`);
   return !s.blocked.length && !s.redacted.length;
 }
@@ -1229,7 +1438,12 @@ function saveFinding(f) {
   const prior = readJson(file, null);
   if (prior && prior.status !== 'rejected') return { finding: prior, isNew: false };
   // A finding is written to disk too, so it gets the same scan as a payload.
-  const clean = JSON.parse(scanOutbound(JSON.stringify(f)).text);
+  const s = scanOutbound(JSON.stringify(f));
+  // A finding whose text holds a secret shape keeps only its structure, never the text.
+  const clean = s.blocked.length
+    ? { ...f, claim: `[withheld: the finding text held ${s.blocked.map((b) => b.rule).join(', ')}]`, reproduction: f.reproduction && f.reproduction.kind === 'gate-rule' ? f.reproduction : { kind: 'withheld' } }
+    : JSON.parse(s.text);
+  if (s.blocked.length && scanOutbound(JSON.stringify(clean)).blocked.length) throw new OutboundBlocked('refused: a finding still holds a secret shape after its text was withheld, so it was not written');
   writeJson(file, clean);
   return { finding: clean, isNew: true };
 }
@@ -1312,7 +1526,7 @@ const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
 /** A cited path blue may read: inside the walk's rules, never a never-send type or a denied folder. */
 const readablePath = (p) => {
   const parts = String(p).split('/');
-  return !parts.some((x) => isDenyDir(x)) && !isNeverSend(parts[parts.length - 1]);
+  return SURFACE_EXT.test(String(p)) && !LOCKFILE.test(String(p)) && !parts.some((x) => isDenyDir(x)) && !isNeverSend(parts[parts.length - 1]);
 };
 
 /** Runs a reproduction against the target. Returns { reproduced, detail }. */
@@ -1671,4 +1885,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { scanOutbound, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
+module.exports = { scanOutbound, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
