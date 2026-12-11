@@ -50,7 +50,8 @@
  *   node fleet-notify.js --test         # fire one sample toast and exit
  *
  * Always exits 0 in normal operation. Prints the population every pass, so a
- * quiet run is distinguishable from a broken one.
+ * quiet run is distinguishable from a broken one. The one silent exit is a
+ * pass that finds another pass holding the lock (see LOCK below).
  */
 'use strict';
 const fs = require('fs');
@@ -83,6 +84,29 @@ const RUNTIME = process.env.AUTODEV_RUNTIME_DIR || path.join(AUTODEV, 'runtime')
 const MARKER = path.join(path.dirname(STATE), '.notify-last-run.json');
 // brain-clock.js's own health limit: three of its five-minute passes.
 const CLOCK_LIMIT_MIN = 15;
+
+// ONE PASS AT A TIME, AND NONE PAST THE NEXT SLOT. The scheduled task starts
+// wscript, which launches node hidden and exits at once, so Task Scheduler's
+// IgnoreNew never sees a running instance. `[measured 2026-12-11]` six passes
+// were alive at once, started about 10 minutes apart, each holding 1.1 to
+// 1.55 GB, about 9 GB of commit between them. So the pass guards itself:
+//   - a lock file holding pid and start time. A live holder younger than
+//     LOCK_STALE_MS means this pass exits 0 with no output. A dead holder, or
+//     one older than that, is taken over: an old live pid is a reused pid or a
+//     pass that outlived its deadline, and neither should block the notifier.
+//   - a deadline checked between transcripts and before each later step. A
+//     pass cut short sends nothing and prunes nothing, because its view of the
+//     fleet is a subset.
+// The task repeats every 10 minutes (PT10M). The deadline leaves room for the
+// toasts (15 s each) before the next slot, and the stale limit sits above both.
+const LOCK = process.env.AUTODEV_FLEET_NOTIFY_LOCK || path.join(AUTODEV, 'locks', 'fleet-notify.lock');
+const envMs = (k, d) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
+const DEADLINE_MS = envMs('AUTODEV_FLEET_NOTIFY_DEADLINE_MS', 6 * 60000);
+const LOCK_STALE_MS = 15 * 60000;
+// Above the tripwire's own 180 s source timeout, so a slow source is reported
+// by the tripwire as source-failed rather than killed here. Killing the
+// tripwire would orphan its quota-burn child, which has no timer of its own.
+const TRIPWIRE_TIMEOUT_MS = 200000;
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
@@ -228,14 +252,15 @@ const localWeek = (d = new Date()) =>
  * decides whether it reaches a human. Not run under --dry, because a tripwire run advances its
  * own state and would disarm on an alert that --dry then never shows.
  */
-function quotaItems() {
+function quotaItems(deadline = Infinity) {
     if (/^(0|off)$/i.test(TRIPWIRE)) return { items: [], status: 'off' };
     if (DRY) return { items: [], status: 'not run under --dry' };
+    // Not started at all when its full timeout no longer fits the deadline: a
+    // shorter timeout would kill the tripwire mid-run and orphan quota-burn.
+    if (deadline - Date.now() < TRIPWIRE_TIMEOUT_MS) return { items: [], status: 'skipped: deadline' };
     const r = spawnSync(process.execPath,
         [TRIPWIRE, '--once', '--diag-repeat-minutes', '0', '--state', QUOTA_STATE],
-        // Above the tripwire's own 180 s source timeout, so a slow source is
-        // reported by the tripwire as source-failed rather than killed here.
-        { encoding: 'utf8', timeout: 200000, windowsHide: true });
+        { encoding: 'utf8', timeout: TRIPWIRE_TIMEOUT_MS, windowsHide: true });
     const lines = String(r.stdout || '').split('\n').map((l) => l.trimEnd());
     const alert = lines.find((l) => l.startsWith('QUOTA TRIPWIRE  PREP HANDOVER'));
     let diag = null;
@@ -307,12 +332,37 @@ function clockItems() {
         : 'A release is active and no pass is on record.');
 }
 
+/**
+ * A pass past its deadline stops here: no toast, no prune, no state write, so
+ * a blocked session the scan never reached keeps its key and does not toast
+ * again next pass. The marker still records that the pass ran and where it
+ * stopped, and keeps awakeSince, so the clock check does not read a sleep.
+ */
+function cutShort(step, transcripts) {
+    console.log(`${new Date().toISOString()}  cut short at the ${DEADLINE_MS / 1000}s deadline during the ${step} `
+        + `after ${transcripts} transcripts. Nothing sent, nothing pruned`);
+    if (DRY) return 0;
+    const last = readJson(MARKER) || {};
+    try {
+        fs.mkdirSync(path.dirname(MARKER), { recursive: true });
+        fs.writeFileSync(MARKER, JSON.stringify({
+            at: new Date().toISOString(), cutShort: step, transcripts,
+            awakeSince: last.awakeSince || new Date().toISOString(),
+        }) + '\n');
+    } catch { /* an unwritable marker must not stop the next pass */ }
+    return 0;
+}
+
 /** One scan-and-notify pass. Returns how many notifications fired. */
 function pass() {
-    const fleet = scanFleet(DAYS);
+    const deadline = Date.now() + DEADLINE_MS;
+    const fleet = scanFleet(DAYS, { deadline });
+    if (fleet.cutShort) return cutShort('fleet scan', fleet.population.transcripts);
     const blocked = fleet.sessions.filter((s) => s.pending);
     const asks = askItems();
-    const quota = quotaItems();
+    if (Date.now() > deadline) return cutShort('worker asks', fleet.population.transcripts);
+    const quota = quotaItems(deadline);
+    if (Date.now() > deadline) return cutShort('quota tripwire', fleet.population.transcripts);
     const clock = clockItems();
     const items = [...blocked.map(panelItem), ...asks.items, ...quota.items, ...clock.items];
     const state = readState();
@@ -461,13 +511,66 @@ function main() {
     }
 
     const watch = Number(val('--watch', 0));
-    if (!watch) { pass(); return; }
+    if (!watch) { guarded(); return; }
 
     console.log(`watching every ${watch}s — ctrl-c to stop`);
-    pass();
+    guarded();
     setInterval(() => {
-        try { pass(); } catch (e) { console.error('pass failed: ' + e.message); }
+        try { guarded(); } catch (e) { console.error('pass failed: ' + e.message); }
     }, watch * 1000);
+}
+
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+/**
+ * Take the single-instance lock. Returns { ok: true } when this process holds
+ * it (or cannot write it at all, see below), or { ok: false, holder } when a
+ * live pass younger than LOCK_STALE_MS holds it or won a takeover race.
+ */
+function acquireLock() {
+    const me = { pid: process.pid, startedAt: new Date().toISOString() };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            fs.mkdirSync(path.dirname(LOCK), { recursive: true });
+            fs.writeFileSync(LOCK, JSON.stringify(me) + '\n', { flag: 'wx' });
+            return { ok: true, me };
+        } catch (e) {
+            // A lock that cannot be written at all must not silence the
+            // notifier: a missed block is worse than an overlapping pass.
+            if (e.code !== 'EEXIST') return { ok: true, me: null, unguarded: e.code || e.message };
+        }
+        let raw = null, holder = null;
+        try { raw = fs.readFileSync(LOCK, 'utf8'); holder = JSON.parse(raw); } catch { /* unreadable reads as stale */ }
+        const age = Date.now() - Date.parse(holder && holder.startedAt);
+        if (holder && Number.isInteger(holder.pid) && Number.isFinite(age) && age < LOCK_STALE_MS && pidAlive(holder.pid)) {
+            return { ok: false, holder };
+        }
+        // Dead or stale: remove it, but only if it is still the file judged
+        // stale. A pass that took it over meanwhile keeps its lock.
+        try { if (raw === null || fs.readFileSync(LOCK, 'utf8') === raw) fs.unlinkSync(LOCK); } catch { /* gone already */ }
+    }
+    return { ok: false, holder: null };
+}
+
+function releaseLock(me) {
+    if (!me) return;
+    try {
+        const h = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+        if (h.pid === me.pid && h.startedAt === me.startedAt) fs.unlinkSync(LOCK);
+    } catch { /* already gone, or a successor's */ }
+}
+
+/** One pass under the lock. A live holder means exit 0 with no output, except under --dry. */
+function guarded() {
+    const lock = acquireLock();
+    if (!lock.ok) {
+        if (DRY) console.log(`another pass holds ${LOCK}${lock.holder ? ` (pid ${lock.holder.pid} since ${lock.holder.startedAt})` : ''}. Nothing scanned`);
+        return 0;
+    }
+    if (lock.unguarded) console.error(`  lock not taken (${lock.unguarded}): this pass runs unguarded`);
+    const release = () => releaseLock(lock.me);
+    process.once('exit', release);
+    try { return pass(); } finally { release(); process.removeListener('exit', release); }
 }
 
 if (require.main === module) main();
