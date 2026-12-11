@@ -38,9 +38,6 @@
  *                      (gemini-4-hydrogen-medium). Code draws on the separate
  *                      Claude and GPT quota group.
  *   --model <id>       overrides --route (see `agy models`)
- *   --executor <id>    the model an orchestrator --model hands steps to, set
- *                      for this run only (`executorModel` in --settings). Its
- *                      quota group is read and reserve-checked too.
  *   --timeout <s>      default 1800
  *   --reserve <pct>    weekly percent that must stay untouched, default 15
  *   --rules <file>     project rules inlined above the brief
@@ -97,7 +94,7 @@ function sourceDir(env = process.env) { return path.resolve(env.AGY_SYNC_SOURCE 
 function fwd(p) { return String(p).replace(/\\/g, '/'); }
 
 function parseArgs(argv) {
-    const o = { cmd: null, brief: null, cwd: null, out: null, model: null, executor: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], pr: false, dryRun: false, json: false, help: false };
+    const o = { cmd: null, brief: null, cwd: null, out: null, model: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], pr: false, dryRun: false, json: false, help: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         const next = () => { const v = argv[++i]; if (v == null || v.startsWith('--')) throw new Error(`${a} needs a value`); return v; };
@@ -107,7 +104,6 @@ function parseArgs(argv) {
         else if (a === '--cwd') o.cwd = next();
         else if (a === '--out') o.out = next();
         else if (a === '--model') o.model = next();
-        else if (a === '--executor') o.executor = next();
         else if (a === '--route') o.route = next();
         else if (a === '--timeout') o.timeout = Number(next());
         else if (a === '--reserve') o.reserve = Number(next());
@@ -123,7 +119,6 @@ function parseArgs(argv) {
     if (!Object.prototype.hasOwnProperty.call(ROUTES, o.route)) throw new Error(`--route must be one of ${Object.keys(ROUTES).join(', ')}`);
     if (o.model == null) o.model = ROUTES[o.route];
     if (!/^[A-Za-z0-9._-]+$/.test(o.model)) throw new Error('--model holds characters a model id never has');
-    if (o.executor != null && !/^[A-Za-z0-9._-]+$/.test(o.executor)) throw new Error('--executor holds characters a model id never has');
     return o;
 }
 
@@ -226,15 +221,13 @@ function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
 }
 
 /** The --settings object for one run. */
-function policySettings({ cwd, out, mcp = [], executor = null }) {
+function policySettings({ cwd, out, mcp = [] }) {
     // No command allow rule and no always-proceed: on Windows agy 1.5.28 a rule-approved command goes to a
     // background terminal that never runs it (only the prompt is logged), measured with both settings.
     // request-review lets agy's own review run a command, and the deny rules still refuse in every mode.
     const allow = ['read_file(*)', `write_file(${fwd(path.resolve(cwd))})`, `write_file(${fwd(path.resolve(out))})`, 'read_url(*)'];
     for (const s of mcp) allow.push(`mcp(${s}/*)`);
     return {
-        // agy 1.5.29 accepts executorModel in --settings and refuses orchestratorExecutorModel (the IDE's key).
-        ...(executor ? { executorModel: executor } : {}),
         toolPermission: 'request-review',
         permissions: {
             allow,
@@ -447,14 +440,6 @@ async function cmdRun(o) {
         process.stdout.write(`REFUSED quota: ${low}\n`);
         return 3;
     }
-    // An executor in the other quota group spends that group: read and reserve-check it too.
-    const execOther = o.executor && groupFor(o.executor) !== groupFor(o.model);
-    const execBefore = execOther ? readQuota(o.executor) : null;
-    if (execOther) {
-        if (!execBefore.ok) { process.stdout.write(`INDETERMINATE quota: ${execBefore.reason}\n`); return 2; }
-        const lowExec = quotaRefusal(execBefore, o.reserve);
-        if (lowExec) { process.stdout.write(`REFUSED quota: ${lowExec}\n`); return 3; }
-    }
 
     fs.mkdirSync(out, { recursive: true });
     const resultFile = path.join(out, 'result.md');
@@ -463,7 +448,7 @@ async function cmdRun(o) {
     if (!mcp.ok) { process.stdout.write(`INDETERMINATE mcp: ${mcp.reason}\n`); return 2; }
     const env = sealEnv(process.env, sealDir, { keepDoppler: !!mcp.usesDoppler });
     const settingsFile = path.join(out, 'settings.json');
-    fs.writeFileSync(settingsFile, JSON.stringify(policySettings({ cwd, out, mcp: o.mcp, executor: o.executor }), null, 2) + '\n');
+    fs.writeFileSync(settingsFile, JSON.stringify(policySettings({ cwd, out, mcp: o.mcp }), null, 2) + '\n');
     const prompt = buildPrompt({ brief, rules, cwd, branch, resultFile });
     fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
     if (o.dryRun) {
@@ -483,7 +468,6 @@ async function cmdRun(o) {
     const sum = summarize(text);
     if (!fs.existsSync(resultFile) && sum.response) fs.writeFileSync(resultFile, sum.response.endsWith('\n') ? sum.response : sum.response + '\n');
     const after = readQuota(o.model);
-    const execAfter = execOther ? readQuota(o.executor) : null;
     let pr = null;
     const code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
     if (o.pr && code === 0) pr = pushAndOpenPr(cwd, branch);
@@ -492,8 +476,6 @@ async function cmdRun(o) {
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
         quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
         weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
-        executor: o.executor,
-        executorQuota: execOther ? { before: execBefore, after: execAfter.ok ? execAfter : { ok: false, reason: execAfter.reason }, weeklyUsed: execAfter.ok ? Math.round((execBefore.weekly - execAfter.weekly) * 10) / 10 : null } : null,
         mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, pr,
         headAfter: git(cwd, ['rev-parse', 'HEAD']).out,
     };
