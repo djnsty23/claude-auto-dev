@@ -22,6 +22,19 @@
  *   node quota-burn.js --json            machine-readable, this window
  *   node quota-burn.js --json --days 0   same; --days narrows the FILE scan only
  *   node quota-burn.js                   human summary, per model
+ *   node quota-burn.js --json --no-cache read every transcript from byte 0
+ *
+ * IT READS ONLY WHAT WAS APPENDED SINCE ITS LAST RUN. `[measured 2026-12-11]`
+ * the window held 651 transcripts and 8.7 GB, and a whole-file read of each one
+ * took 42 to 65 s and about 3 GB on every fleet-notify pass. Four files over
+ * Node's string limit (730 MB to 1.3 GB) threw ERR_STRING_TOO_LONG and were
+ * counted unreadable, so their spend was missing from the total. A transcript
+ * is append-only, so each file is now read in chunks from the byte offset the
+ * last run stopped at, and its best row per response is kept in a cache
+ * (quota-burn-cache.json beside the tripwire state). A file that shrank, or
+ * whose bytes before that offset changed, is read again from 0. A tail read
+ * like fleet-status's would be wrong here: a row anywhere in the file can be
+ * inside the window.
  */
 const fs = require('fs');
 const path = require('path');
@@ -33,6 +46,15 @@ const val = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[
 
 const CFG = claudePaths.configDir();
 const PROJECTS = path.join(CFG, 'projects');
+const CACHE = process.env.QUOTA_BURN_CACHE || path.join(CFG, 'quota-burn-cache.json');
+// Bump when a cached row's shape or meaning changes: an old cache is then read as none.
+const CACHE_VERSION = 1;
+const CHUNK = 8 * 1024 * 1024;
+// Bytes kept from just before a file's cached offset, compared on the next run.
+const FINGERPRINT = 64;
+// A first run reads every byte, so it saves progress this often: a run the
+// tripwire's timeout kills still leaves the next run less to read.
+const CHECKPOINT_MS = 15000;
 
 // Published per-MTok rates. Cache multipliers are applied to the INPUT rate:
 // read 0.1x, write 1.25x at the 5-minute TTL and 2x at the 1-hour TTL.
@@ -162,6 +184,26 @@ function advisorIterationsOf(u) {
         : [];
 }
 
+/**
+ * A usage block cut down to the fields priceUsage reads, for the cache. Advisor
+ * iterations keep their model; every other iteration is dropped, as the
+ * pricing loop never reads it. Every field priceUsage reads must be listed here.
+ */
+const PRICED = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'speed'];
+function slimUsage(u) {
+    const s = {};
+    for (const k of PRICED) if (u[k] !== undefined) s[k] = u[k];
+    const cc = u.cache_creation;
+    if (cc && (cc.ephemeral_1h_input_tokens !== undefined || cc.ephemeral_5m_input_tokens !== undefined)) {
+        s.cache_creation = {};
+        if (cc.ephemeral_1h_input_tokens !== undefined) s.cache_creation.ephemeral_1h_input_tokens = cc.ephemeral_1h_input_tokens;
+        if (cc.ephemeral_5m_input_tokens !== undefined) s.cache_creation.ephemeral_5m_input_tokens = cc.ephemeral_5m_input_tokens;
+    }
+    const adv = advisorIterationsOf(u);
+    if (adv.length) s.iterations = adv.map((it) => Object.assign(slimUsage(it), { type: it.type, model: it.model }));
+    return s;
+}
+
 function* transcripts(dir) {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -170,6 +212,123 @@ function* transcripts(dir) {
         if (e.isDirectory()) yield* transcripts(p);
         else if (e.isFile() && e.name.endsWith('.jsonl')) yield p;
     }
+}
+
+/**
+ * Fold one transcript line into a file's entry. One entry per API response,
+ * and the row kept is the one with the most output, the later on a tie. Every
+ * row repeats the same input and cache usage, but an early row is a streaming
+ * partial: [measured 2026-09-30] 8 output tokens where the final row of the
+ * same response said 549. "Keep the last row" is not enough, because a resumed
+ * or subagent transcript copies rows into another file, and 2,773 times in 7
+ * days the partial copy was read after the final.
+ */
+function foldLine(entry, line, wsMs) {
+    let j; try { j = JSON.parse(line); } catch { return; }
+    const u = j && j.message && j.message.usage;
+    if (!u) return;
+    // Only rows inside the window count. The file-level mtime filter is a
+    // speed optimisation; THIS is the correctness filter.
+    const t = Date.parse(j.timestamp || j.message.timestamp || '');
+    if (!t || t < wsMs) return;
+    entry.rows++;
+    const key = responseKey(j);
+    if (!key) entry.unkeyed++;
+    const kept = key && entry.best.get(key);
+    if (kept && (u.output_tokens || 0) < (kept.u.output_tokens || 0)) return;
+    // A row with no response id is its own response, keyed apart from every other.
+    // --no-cache prices the usage block as written, so it stays a reference
+    // that a field missing from slimUsage cannot move.
+    entry.best.set(key || '\u0000' + entry.rows, { u: has('no-cache') ? u : slimUsage(u), model: j.message.model || null });
+}
+
+/**
+ * Read a file from byte `from` in chunks, folding each complete line into
+ * `entry`. Returns the offset after the last newline, and the bytes after it:
+ * an unfinished line, which the next run reads again once it is complete. A
+ * newline byte never occurs inside a UTF-8 sequence, so splitting on it is safe.
+ */
+function readFrom(f, from, entry, wsMs) {
+    const fd = fs.openSync(f, 'r');
+    const buf = Buffer.allocUnsafe(CHUNK);
+    let pos = from, done = from, pending = [];
+    const take = (b) => { if (b.indexOf('"usage"') >= 0) foldLine(entry, b.toString('utf8'), wsMs); };
+    try {
+        for (;;) {
+            const n = fs.readSync(fd, buf, 0, CHUNK, pos);
+            if (n <= 0) break;
+            let start = 0, nl;
+            while ((nl = buf.indexOf(10, start)) >= 0 && nl < n) {
+                const piece = buf.subarray(start, nl);
+                take(pending.length ? Buffer.concat([...pending, piece]) : piece);
+                pending = [];
+                start = nl + 1;
+                done = pos + start;
+            }
+            if (start < n) pending.push(Buffer.from(buf.subarray(start, n)));
+            pos += n;
+        }
+    } finally { fs.closeSync(fd); }
+    return { done, rest: pending.length ? Buffer.concat(pending) : null };
+}
+
+/** The FINGERPRINT bytes ending at `end`, base64, or '' at offset 0. */
+function fingerprint(f, end) {
+    const len = Math.min(FINGERPRINT, end);
+    if (!len) return '';
+    const fd = fs.openSync(f, 'r');
+    try {
+        const b = Buffer.alloc(len);
+        fs.readSync(fd, b, 0, len, end - len);
+        return b.toString('base64');
+    } finally { fs.closeSync(fd); }
+}
+
+const freshEntry = () => ({ offset: 0, fp: '', rows: 0, unkeyed: 0, best: new Map() });
+
+function readCache(wsMs) {
+    try {
+        const c = JSON.parse(fs.readFileSync(CACHE, 'utf8'));
+        // A cache from another window, layout or projects dir is read as none.
+        if (c.version !== CACHE_VERSION || c.windowStart !== wsMs || c.projects !== PROJECTS) return new Map();
+        return new Map(Object.entries(c.files).map(([f, e]) => [f, Object.assign(e, { best: new Map(e.best) })]));
+    } catch { return new Map(); }
+}
+
+function writeCache(wsMs, files) {
+    const out = { version: CACHE_VERSION, windowStart: wsMs, projects: PROJECTS, files: {} };
+    for (const [f, e] of files) out.files[f] = { offset: e.offset, fp: e.fp, rows: e.rows, unkeyed: e.unkeyed, best: [...e.best] };
+    const tmp = CACHE + '.' + process.pid + '.tmp';
+    try {
+        fs.mkdirSync(path.dirname(CACHE), { recursive: true });
+        fs.writeFileSync(tmp, JSON.stringify(out));
+        fs.renameSync(tmp, CACHE);
+    } catch { try { fs.unlinkSync(tmp); } catch { /* never written */ } }
+}
+
+/**
+ * One file's entry, reusing the cached one when the file only grew since it:
+ * not shorter than the cached offset, and the bytes just before that offset
+ * unchanged. Returns the entry to cache and the view to price, which differ
+ * only when the file ends in a line with no newline yet. That line is priced
+ * this run, as a whole-file read would, and never cached.
+ */
+function scanFile(f, size, cached, wsMs, stats) {
+    let entry = freshEntry();
+    if (cached && cached.offset <= size && fingerprint(f, cached.offset) === cached.fp) {
+        entry = { offset: cached.offset, fp: cached.fp, rows: cached.rows, unkeyed: cached.unkeyed, best: new Map(cached.best) };
+        stats.cacheHits++;
+    }
+    stats.bytesRead += size - entry.offset;
+    const { done, rest } = readFrom(f, entry.offset, entry, wsMs);
+    entry.offset = done;
+    entry.fp = fingerprint(f, done);
+    let view = entry;
+    if (rest && rest.indexOf('"usage"') >= 0) {
+        view = { rows: entry.rows, unkeyed: entry.unkeyed, best: new Map(entry.best) };
+        foldLine(view, rest.toString('utf8'), wsMs);
+    }
+    return { entry, view };
 }
 
 function main() {
@@ -181,13 +340,13 @@ function main() {
     const mtimeFloor = Number.isFinite(days) && days >= 0
         ? Math.min(wsMs, Date.now() - days * 86400000) : wsMs;
 
+    const useCache = !has('no-cache');
+    const cache = useCache ? readCache(wsMs) : new Map();
+    const next = new Map();
+    const stats = { cacheHits: 0, bytesRead: 0 };
+    let lastSave = Date.now();
+
     let files = 0, skipped = 0, rows = 0, unreadable = 0, unknownModel = 0, unkeyed = 0;
-    // One entry per API response, and the row kept is the one with the most
-    // output. Every row repeats the same input and cache usage, but an early
-    // row is a streaming partial: [measured 2026-09-30] 8 output tokens where
-    // the final row of the same response said 549. "Keep the last row" is not
-    // enough, because a resumed or subagent transcript copies rows into another
-    // file, and 2,773 times in 7 days the partial copy was read after the final.
     const responses = new Map();
 
     for (const f of transcripts(PROJECTS)) {
@@ -195,26 +354,27 @@ function main() {
         try { st = fs.statSync(f); } catch { unreadable++; continue; }
         if (st.mtimeMs < mtimeFloor) { skipped++; continue; }
         files++;
-        let text;
-        try { text = fs.readFileSync(f, 'utf8'); } catch { unreadable++; continue; }
-        for (const line of text.split('\n')) {
-            if (!line.trim()) continue;
-            let j; try { j = JSON.parse(line); } catch { continue; }
-            const u = j.message && j.message.usage;
-            if (!u) continue;
-            // Only rows inside the window count. The file-level mtime filter is a
-            // speed optimisation; THIS is the correctness filter.
-            const t = Date.parse(j.timestamp || j.message.timestamp || '');
-            if (!t || t < wsMs) continue;
-
-            rows++;
-            const key = responseKey(j);
-            if (!key) unkeyed++;
-            const kept = key && responses.get(key);
-            if (kept && (u.output_tokens || 0) < (kept.u.output_tokens || 0)) continue;
-            responses.set(key || f + ':' + rows, { u, model: j.message.model || null });
+        let view;
+        try {
+            const r = scanFile(f, st.size, cache.get(f), wsMs, stats);
+            next.set(f, r.entry);
+            view = r.view;
+        } catch { unreadable++; continue; }
+        rows += view.rows;
+        unkeyed += view.unkeyed;
+        // The same rule across files as within one: most output wins, the later on a tie.
+        for (const [k, v] of view.best) {
+            const key = k.charCodeAt(0) === 0 ? f + k : k;
+            const kept = responses.get(key);
+            if (kept && (v.u.output_tokens || 0) < (kept.u.output_tokens || 0)) continue;
+            responses.set(key, v);
+        }
+        if (useCache && Date.now() - lastSave > CHECKPOINT_MS) {
+            writeCache(wsMs, new Map([...cache, ...next]));
+            lastSave = Date.now();
         }
     }
+    if (useCache) writeCache(wsMs, next);
 
     const byModel = new Map();
     let cost = 0, advisorIterations = 0, advisorUnknownModel = 0;
@@ -247,6 +407,10 @@ function main() {
         rowsWithoutResponseId: unkeyed,
         unreadable, responsesPricedAtFallbackRate: unknownModel,
         advisorIterations, advisorIterationsPricedAtFallbackRate: advisorUnknownModel,
+        // How much this run read: a file continued from the cache reads only
+        // what was appended. bytesRead near the window's total means a cold run.
+        transcriptsContinuedFromCache: stats.cacheHits, bytesRead: stats.bytesRead,
+        cache: useCache ? CACHE : 'off (--no-cache)',
     };
 
     if (has('json')) {
