@@ -100,8 +100,11 @@ const CLOCK_LIMIT_MIN = 15;
 // The task repeats every 10 minutes (PT10M). The deadline leaves room for the
 // toasts (15 s each) before the next slot, and the stale limit sits above both.
 const LOCK = process.env.AUTODEV_FLEET_NOTIFY_LOCK || path.join(AUTODEV, 'locks', 'fleet-notify.lock');
-const envMs = (k, d) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
-const DEADLINE_MS = envMs('AUTODEV_FLEET_NOTIFY_DEADLINE_MS', 6 * 60000);
+// 0 is accepted so a test can start a pass already at its deadline.
+const DEADLINE_MS = (() => {
+    const v = process.env.AUTODEV_FLEET_NOTIFY_DEADLINE_MS;
+    return v !== undefined && v !== '' && Number(v) >= 0 ? Number(v) : 6 * 60000;
+})();
 const LOCK_STALE_MS = 15 * 60000;
 // Above the tripwire's own 180 s source timeout, so a slow source is reported
 // by the tripwire as source-failed rather than killed here. Killing the
@@ -360,9 +363,11 @@ function pass() {
     if (fleet.cutShort) return cutShort('fleet scan', fleet.population.transcripts);
     const blocked = fleet.sessions.filter((s) => s.pending);
     const asks = askItems();
-    if (Date.now() > deadline) return cutShort('worker asks', fleet.population.transcripts);
+    if (Date.now() >= deadline) return cutShort('worker asks', fleet.population.transcripts);
+    // No check after it: the tripwire starts only when its whole timeout fits,
+    // so it ends by the deadline, and a run it already made (which advances
+    // its own state) is never thrown away.
     const quota = quotaItems(deadline);
-    if (Date.now() > deadline) return cutShort('quota tripwire', fleet.population.transcripts);
     const clock = clockItems();
     const items = [...blocked.map(panelItem), ...asks.items, ...quota.items, ...clock.items];
     const state = readState();
@@ -539,15 +544,18 @@ function acquireLock() {
             // notifier: a missed block is worse than an overlapping pass.
             if (e.code !== 'EEXIST') return { ok: true, me: null, unguarded: e.code || e.message };
         }
-        let raw = null, holder = null;
-        try { raw = fs.readFileSync(LOCK, 'utf8'); holder = JSON.parse(raw); } catch { /* unreadable reads as stale */ }
+        let raw, holder = null;
+        // A read that fails is not a verdict on the holder: the file is gone
+        // (try wx again) or busy mid-write (never delete what was not read).
+        try { raw = fs.readFileSync(LOCK, 'utf8'); } catch { continue; }
+        try { holder = JSON.parse(raw); } catch { /* unparseable reads as stale */ }
         const age = Date.now() - Date.parse(holder && holder.startedAt);
-        if (holder && Number.isInteger(holder.pid) && Number.isFinite(age) && age < LOCK_STALE_MS && pidAlive(holder.pid)) {
+        if (holder && Number.isInteger(holder.pid) && holder.pid > 0 && Number.isFinite(age) && age < LOCK_STALE_MS && pidAlive(holder.pid)) {
             return { ok: false, holder };
         }
         // Dead or stale: remove it, but only if it is still the file judged
         // stale. A pass that took it over meanwhile keeps its lock.
-        try { if (raw === null || fs.readFileSync(LOCK, 'utf8') === raw) fs.unlinkSync(LOCK); } catch { /* gone already */ }
+        try { if (fs.readFileSync(LOCK, 'utf8') === raw) fs.unlinkSync(LOCK); } catch { /* gone already */ }
     }
     return { ok: false, holder: null };
 }

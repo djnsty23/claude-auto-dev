@@ -125,6 +125,14 @@ try {
         check('a live holder older than 15 minutes is taken over and the pass runs', ran(r, home), why(r, home));
     }
 
+    // ---- pid 0 is no holder: process.kill(0, 0) signals the caller's own group ----
+    {
+        const home = makeHome('pid0');
+        plant(home, { pid: 0, startedAt: new Date().toISOString() });
+        const r = run(home);
+        check('a lock naming pid 0 is taken over and the pass runs', ran(r, home), why(r, home));
+    }
+
     // ---- an unreadable lock is taken over, not obeyed forever ----
     {
         const home = makeHome('garbage');
@@ -149,15 +157,13 @@ try {
         fs.mkdirSync(path.dirname(stateFile(home)), { recursive: true });
         const before = JSON.stringify({ 'unscanned-session': '2026-12-11T00:00:00.000Z' }) + '\n';
         fs.writeFileSync(stateFile(home), before);
-        const r = run(home, [], { AUTODEV_FLEET_NOTIFY_DEADLINE_MS: '1' });
+        const r = run(home, [], { AUTODEV_FLEET_NOTIFY_DEADLINE_MS: '0' });
         check('a pass past its deadline exits 0 and says it was cut short', r.status === 0 && /cut short .* Nothing sent, nothing pruned/.test(r.stdout), why(r, home));
         check('...leaves the dedup state byte for byte', fs.readFileSync(stateFile(home), 'utf8') === before, fs.readFileSync(stateFile(home), 'utf8'));
         let m = null;
         try { m = JSON.parse(fs.readFileSync(marker(home), 'utf8')); } catch { /* asserted below */ }
-        // Which check catches a 1 ms deadline depends on how fast the scan of
-        // one file is, so only the fact of stopping is asserted here. That
-        // scanFleet itself stops is pinned in tooling/test-fleet-status.js.
-        check('...and its run marker records that it stopped', m && /^(fleet scan|worker asks|quota tripwire)$/.test(m.cutShort), JSON.stringify(m));
+        // A 0 ms deadline is already reached before the first transcript.
+        check('...and its run marker records that the scan stopped', m && m.cutShort === 'fleet scan', JSON.stringify(m));
     }
 
     // ---- the tripwire is not started when its timeout no longer fits ----
