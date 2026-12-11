@@ -404,64 +404,54 @@ const URL_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/([^\s/?#@'"`<>]*)@/gi;
 // does not allow there. A host:port followed by a path is not a password.
 const URL_USER_PASS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#@'"`<>:]*:(?!\d*(?:[/?#'"`<>\s]|$))[^\s@'"`<>]*@/gi;
 
-// SQL: password '...' or identified by '...', any length, any order in the statement.
-const SQL_PASSWORD = /\b(?:password|identified\s+by)\s+(?:=\s*)?(?:E?'[^']+'|"[^"]+"|\$\$[^$]+\$\$)/gi;
+// SQL that sets a password, at any length: password '...', identified [with
+// <plugin>] by '...' or by a bare word, set password ... = '...', an insert
+// whose column list names a password, and crypt('...').
+const SQL_PASSWORD = [
+  /\bpassword\s+(?:=\s*)?(?:E?'[^']+'|"[^"]+"|\$\$[^$]+\$\$)/gi,
+  /\bidentified\s+(?:with\s+\w+\s+)?(?:by|as)\s+(?:password\s+)?(?:E?'[^']+'|"[^"]+"|[^\s;'"(]+)/gi,
+  /\bset\s+password\b[^;\n]*?=\s*(?:password\s*\(\s*)?(?:'[^']+'|"[^"]+")/gi,
+  /\(\s*[^()]*\b(?:password|passwd|pwd|secret|token)\w*\b[^()]*\)\s*values\s*\(/gi,
+  /\bcrypt\s*\(\s*'[^']+'/gi,
+];
 
 /**
- * A name whose LAST word is a secret word: password, dbPass, SMTP_PASS,
- * client_secret, x-api-key, refreshToken. tokenType, TOKEN_URL and maxTokens
- * are not secret names, because their last word is not.
+ * A name is secret when any of its words is a secret word, wherever it sits:
+ * ADMIN_PASSWORD_PROD, pw, auth, dbPass, x-api-key, tokenTtl. Strict on
+ * purpose: a wrong hold costs one file, a wrong pass leaks a credential.
  */
-const SECRET_LAST_WORDS = new Set(['password', 'passwd', 'passphrase', 'pwd', 'pass', 'secret', 'token', 'apikey', 'privatekey', 'secretkey', 'accesskey', 'signingkey', 'encryptionkey', 'masterkey', 'servicekey', 'credential', 'credentials', 'authkey', 'dsn', 'cookie']);
+const SECRET_WORDS = new Set(['password', 'passwords', 'passwd', 'passphrase', 'pwd', 'pw', 'pass', 'secret', 'secrets', 'token', 'credential', 'credentials', 'auth', 'dsn', 'cookie', 'cookies', 'jwt', 'apikey', 'privatekey', 'secretkey', 'accesskey', 'signingkey', 'encryptionkey', 'masterkey', 'servicekey', 'authkey']);
+const SECRET_PAIRS = new Set(['apikey', 'privatekey', 'secretkey', 'accesskey', 'signingkey', 'encryptionkey', 'masterkey', 'servicekey', 'authkey', 'clientsecret']);
+const RUN_TOGETHER = /password|passwd|passphrase|secret|token|apikey|privatekey|secretkey|accesskey|credential/;
 /** The words of a name, split at camelCase, digits and any separator. */
 const nameWords = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
 function isSecretName(name) {
   const w = nameWords(name);
-  if (!w.length) return false;
-  const last = w[w.length - 1];
-  const last2 = w.length > 1 ? w[w.length - 2] + last : '';
-  // A run-together name (apikey, dbpassword) is judged by its whole lowercase form.
-  const joined = w.join('');
-  const runTogether = w.length === 1 && /(?:password|passwd|passphrase|secret|token|apikey|privatekey|secretkey|accesskey|credentials?)$/.test(joined);
-  if (last === 'pass' && w.length === 1) return false;
-  return SECRET_LAST_WORDS.has(last) || SECRET_LAST_WORDS.has(last2) || runTogether;
-}
-
-/** A whole value that is a stand-in, never a match that merely contains one. */
-const PLACEHOLDER_VALUE = /^(?:|<[^<>]*>|\[[^[\]]*\]|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}|\{\{[^{}]*\}\}|%\([^)]*\)s|x+|X+|\*+|•+|\.{3}|your[-_ ][\w -]*|(?:example|placeholder|redacted|changeme)[\w-]*|[\w-]{0,16}\.{3}|null|none|undefined)$/i;
-
-const CODE_WORDS = /^(?:true|false|null|undefined|none|nil|string|number|boolean|bigint|unknown|any|never|object|void|required|optional)$/i;
-
-// A declaration, an object entry, or a one-name assignment statement.
-const JS_ENTRY_LINE = /\b(?:const|let|var|return)\b|(?:^|[{,])\s*['"]?[\w$-]+['"]?\s*:|^\s*[\w$.]+\s*=\s*[\w$]+;\s*$/;
-
-/** An unquoted value that is code, not a secret. Anything not shown to be code is a secret. */
-function unquotedIsCode(v, line) {
-  const bare = v.replace(/[,;]$/, '');
-  if (PLACEHOLDER_VALUE.test(bare) || CODE_WORDS.test(bare)) return true;
-  if (/^-?\d+(?:\.\d+)?(?:ms|s|m|h|d)?$/.test(bare)) return true;
-  // A first token that is a template stand-in: --password=<value>, then prose.
-  if (/^(?:<[^<>\s]*>|\$\{[^{}]*\}|\{\{[^{}]*\}\})(?:[`'",;)\]}]|\s|$)/.test(v)) return true;
-  if (/^https?:\/\/[^\s@]*$/i.test(v)) return true;
-  if (/process\.env|import\.meta\.env|Deno\.env|^\$[A-Z_][A-Z0-9_]*$|^\$\{\{?\s*[\w.]+\s*\}?\}$|^env\(/.test(v)) return true;
-  if (/[()]|=>|\?\?|\|\||&&|\s\?\s|\s[+*/-]\s/.test(v) || /^\{/.test(v)) return true;
-  if (/^(?:await|new|typeof|yield|async)\s+[A-Za-z_$]/.test(v)) return true;
-  // A SQL bind placeholder: ?, $1, :name, %s, @name.
-  if (/^(?:\?|\$\d+|:[a-z_]\w*|%s|@[a-z_]\w*)[),;]*$/i.test(v)) return true;
-  // lowerCamelCase with no digit reads as a variable everywhere: sessionToken, newPassword.
-  if (/^[a-z]+(?:[A-Z][a-z]+)+[;,]?$/.test(v)) return true;
-  if (/^[A-Za-z_$][\w$]*(?:(?:\?\.|\.|!\.)[A-Za-z_$][\w$]*|\[[^\]]*\])+[;,]?$/.test(v)) return true;
-  // A bare identifier is code only on a line that reads as JS/TS, and only as a
-  // camelCase or snake name, never a lowercase word or one with digits.
-  const id = /^([A-Za-z_$][\w$]*)[;,]?$/.exec(v);
-  if (id) {
-    const jsLine = /[,;{}]\s*$|\b(?:const|let|var|this|return|function|export|import)\b|=>/.test(line);
-    const shaped = /[a-z][A-Z]|_[a-z]|^[a-z]+_|^[A-Z][a-z]+[A-Z]/.test(id[1]) && !/\d/.test(id[1]);
-    // A lowercase identifier closed by , or ; on a JS line is a variable: { password: pw },
-    // because an unquoted word there is not a literal in JS.
-    const jsEntry = /[;,]$/.test(v) && !/\d/.test(id[1]) && JS_ENTRY_LINE.test(line);
-    return (jsLine && shaped) || jsEntry;
+  for (let i = 0; i < w.length; i += 1) {
+    if (SECRET_WORDS.has(w[i])) return true;
+    if (i && SECRET_PAIRS.has(w[i - 1] + w[i])) return true;
   }
+  return RUN_TOGETHER.test(w.join(''));
+}
+/** A name whose secret word is a password: a number there is a PIN, not a count. */
+const isPasswordName = (name) => nameWords(name).some((x) => /^(?:password|passwd|passphrase|pwd|pw|pass|secret)$/.test(x));
+
+/**
+ * The ONLY values a secret name may hold, each as the WHOLE value: empty, a
+ * stand-in, a number, true/false/null, a type keyword, or one bare reference
+ * to the environment. Anything else, including code around a literal, holds.
+ */
+const PLACEHOLDER_VALUE = /^(?:|<[^<>]*>|\[[^[\]]*\]|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}|\{\{[^{}]*\}\}|%\([^)]*\)s|x+|X+|\*+|•+|\.{3}|your[-_ ][\w -]*|(?:example|placeholder|redacted|changeme)[\w-]*|[\w-]{0,16}\.{3})$/i;
+const LITERAL_WORD = /^(?:true|false|null|undefined|none|nil)$/i;
+const TYPE_VALUE = /^(?:string|number|boolean|bigint|unknown|any|never|object|void|null|undefined)(?:\[\])?(?:\s*\|\s*(?:string|number|boolean|bigint|unknown|any|never|object|void|null|undefined)(?:\[\])?)*$/;
+const ENV_REF = /^(?:process\.env\.[A-Z_][A-Z0-9_]*|process\.env\[\s*['"][A-Z_][A-Z0-9_]*['"]\s*\]|import\.meta\.env\.[A-Z_][A-Z0-9_]*|Deno\.env\.get\(\s*['"][A-Z_][A-Z0-9_]*['"]\s*\)|os\.environ\[\s*['"][A-Z_][A-Z0-9_]*['"]\s*\]|os\.getenv\(\s*['"][A-Z_][A-Z0-9_]*['"]\s*\)|env\(\s*['"][A-Z_][A-Z0-9_]*['"]\s*\)|\$[A-Z_][A-Z0-9_]*|\$\{[A-Z_][A-Z0-9_]*\})$/;
+
+function valueIsWaived(name, raw, quoted) {
+  const v = quoted ? raw.trim() : raw.trim().replace(/[,;]$/, '').trim();
+  if (PLACEHOLDER_VALUE.test(v)) return true;
+  if (quoted) return /^\$\(\s*doppler\s+secrets\s+get\s+[A-Z_][A-Z0-9_]*(?:\s+--plain)?\s*\)$/.test(v);
+  if (LITERAL_WORD.test(v) || TYPE_VALUE.test(v) || ENV_REF.test(v)) return true;
+  if (/^-?\d+(?:\.\d+)?$/.test(v)) return !isPasswordName(name);
   return false;
 }
 
@@ -482,52 +472,106 @@ function readValue(text, i) {
   }
   const end = text.indexOf('\n', i);
   let v = text.slice(i, end < 0 ? text.length : end);
-  v = v.replace(/\s+(?:#|\/\/|--).*$/, '').replace(/\s*\*\/\s*$/, '').trim();
-  return { quoted: false, value: v };
+  v = v.replace(/\s+(?:#|\/\/|--)\s.*$/, '').trim();
+  if (v) return { quoted: false, value: v };
+  // Nothing after the binder: the value is on the next line that has one.
+  const rest = end < 0 ? '' : text.slice(end + 1);
+  const m = /^[ \t]*\S/m.exec(rest);
+  if (!m) return { quoted: false, value: '' };
+  const at = end + 1 + m.index + m[0].length - 1;
+  const next = readValue(text, at);
+  return { ...next, nextLine: true };
 }
 
-/** Whether a template literal is only interpolations around a short fixed word, like `Bearer ${t}`. */
-function templateIsCode(v) {
-  if (!v.includes('${')) return false;
-  const rest = v.replace(/\$\{[^{}]*\}/g, '').trim();
-  return rest.length <= 7 && !/\d/.test(rest);
-}
-
-// The name, an optional closing quote, an optional ?, then : or = that is not
-// ==, => or a type arrow. The name is not preceded by a word character.
-const ASSIGN = /(?<![\w$])(["'`]?)([A-Za-z_$][\w$.-]*)\1[ \t]*\??[ \t]*(?:=(?![=>])|:(?![:=]))[ \t]*/g;
-
-const PROSE_BEFORE = /[A-Za-z]\s+$/;
+// A name, an optional closing quote, an optional ?, then a binder: =, :, :=,
+// or => when a quoted literal follows (Postgres named notation, not an arrow).
+const ASSIGN = /(?<![\w$])(["'`]?)([A-Za-z_$][\w$.-]*)\1[ \t]*\??[ \t]*(?:=>(?=[ \t]*['"])|:=|=(?![=>])|:(?![:=]))[ \t]*/g;
 
 function assignmentHits(text) {
   let n = 0;
   for (const m of text.matchAll(ASSIGN)) {
     if (!isSecretName(m[2])) continue;
-    const at = m.index + m[0].length;
-    const lineStart = text.lastIndexOf('\n', m.index) + 1;
-    const lineEnd = text.indexOf('\n', at);
-    const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+    const r = readValue(text, m.index + m[0].length);
+    // A declaration whose whole right side is one identifier or member chain is a
+    // reference to another binding, never a literal: const authHandler = createClient;
+    if (!r.quoted && !r.nextLine) {
+      const ls = text.lastIndexOf('\n', m.index) + 1;
+      const le = text.indexOf('\n', m.index);
+      const line = text.slice(ls, le < 0 ? text.length : le);
+      if (/^\s*(?:\d+: )?\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|[\w$]+(?:\.[\w$]+)+)\s*=\s*[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*;\s*$/.test(line)) continue;
+    }
+    if (!r.quoted && !r.nextLine && r.value === '') continue;
+    if (valueIsWaived(m[2], r.value, r.quoted)) continue;
+    n += 1;
+  }
+  return n ? [['assigned-secret', n]] : [];
+}
+
+/**
+ * A secret name carried as data, then its value: {"name": "DB_PASSWORD",
+ * "value": "..."}, k8s `- name: X` / `value: ...`, terraform `variable "x" {
+ * default = "..." }`, setdefault("X", "..."), Dockerfile `ENV X value`.
+ */
+const NAMED = /(?:(["'])([A-Za-z_][\w.-]{1,80})\1|\bname:[ \t]*([A-Za-z_][\w.-]{1,80})[ \t]*$)/gm;
+const VALUE_KEY = /^[\s\S]{0,200}?\b(?:value|default|defaultValue|val)\b["']?[ \t]*(?:=(?![=>])|:(?![:=]))[ \t]*/;
+function namedValueHits(text) {
+  let n = 0;
+  for (const m of text.matchAll(NAMED)) {
+    const name = m[2] || m[3];
+    if (!isSecretName(name) || !/[A-Za-z]/.test(name)) continue;
+    const after = m.index + m[0].length;
+    const tail = text.slice(after, after + 260);
+    // A call's first two arguments: setdefault('X', '...'), headers.set('x-api-key', '...').
+    const firstArg = /\(\s*$/.test(text.slice(Math.max(0, m.index - 40), m.index));
+    const pair = firstArg ? /^[ \t]*,[ \t]*(?=['"])/.exec(tail) : null;
+    let at = -1;
+    if (pair) at = after + pair[0].length;
+    else {
+      const vk = VALUE_KEY.exec(tail);
+      if (vk && !/[}\]]/.test(vk[0].slice(0, -1).replace(/\$\{[^}]*\}/g, ''))) at = after + vk[0].length;
+    }
+    if (at < 0) continue;
     const r = readValue(text, at);
-    if (r.quoted) {
-      if (PLACEHOLDER_VALUE.test(r.value.trim())) continue;
-      if (/^\$\([^()]*\)$/.test(r.value.trim()) || /^(?:true|false)$/i.test(r.value)) continue;
-      if (r.template && !m[1] && /^\s*(?:\/\/|\/?\*|#)/.test(line) && PROSE_BEFORE.test(text.slice(lineStart, m.index)) && /\s/.test(r.value)) continue;
-      if (/^credentials$/i.test(m[2].split('.').pop()) && /^(?:same-origin|include|omit)$/.test(r.value)) continue;
-      if (r.template && templateIsCode(r.value)) continue;
-      n += 1;
-    } else {
-      if (!r.value) continue;
-      // Prose: a word, then the name and a colon, then a sentence of three or more words.
-      const before = text.slice(lineStart, m.index);
-      if (!m[1] && m[0].includes(':') && PROSE_BEFORE.test(before) && /^\S+\s+\S+\s+\S+/.test(r.value)) continue;
-      if (unquotedIsCode(r.value, line)) continue;
-      // An inline object on one line: { token: meta.token, runId: x }. Judge the first entry.
-      const head = /^[^,;}]*[,;}]/.exec(r.value);
-      if (head && head[0].length < r.value.length && unquotedIsCode(head[0].replace(/\s*}$/, ',').trim(), line)) continue;
+    if (!r.value && !r.quoted) continue;
+    if (valueIsWaived(name, r.value, r.quoted)) continue;
+    n += 1;
+  }
+  for (const m of text.matchAll(/^(?:\d+: )?[ \t]*(?:ENV|ARG|setx|set)[ \t]+([A-Za-z_]\w*)[ \t]+(\S[^\n]*)$/gim)) {
+    if (isSecretName(m[1]) && !valueIsWaived(m[1], m[2], false)) n += 1;
+  }
+  return n ? [['named-secret', n]] : [];
+}
+
+/** Command-line credentials: curl -u user:pass, mysql -p<pass>, sshpass -p, jwt.sign(x, '...'). */
+const CLI_CREDENTIAL = [
+  /(?:^|[\s'"])(?:-u|--user)[ \t=]*['"]?[^\s:'"$]+:(?!\$\{?[A-Z_])[^\s'"]+/g,
+  /\b(?:mysql|mysqldump|mysqladmin|sshpass)\b[^\n]*?\s-p(?!\s|\$)\S+/g,
+  /\bsign\s*\(\s*[^,()]+(?:\([^()]*\))?\s*,\s*['"`][^'"`]{4,}['"`]/g,
+];
+function cliHits(text) {
+  let n = 0;
+  for (const re of CLI_CREDENTIAL) n += [...text.matchAll(re)].length;
+  return n ? [['cli-credential', n]] : [];
+}
+
+/**
+ * A literal compared against something on a line that names a secret:
+ * `if (req.headers.get('x-cron-key') !== '...')`. A plain lowercase word or
+ * kebab value ('bearer', 'same-origin') is a mode, not a key.
+ */
+const COMPARED = /(?:[!=]==?\s*(['"`])([^'"`\n]{8,})\1|(['"`])([^'"`\n]{8,})\3\s*[!=]==?)/g;
+const COMPARE_LINE_WORD = /key|token|secret|passw|pwd|auth|credential|signature|cookie/i;
+function comparedHits(text) {
+  let n = 0;
+  for (const line of text.split('\n')) {
+    if (!COMPARE_LINE_WORD.test(line)) continue;
+    for (const m of line.matchAll(COMPARED)) {
+      const v = m[2] || m[4];
+      if (/^[a-z]+(?:[-_ ][a-z]+)*$/.test(v) || PLACEHOLDER_VALUE.test(v)) continue;
       n += 1;
     }
   }
-  return n ? [['assigned-secret', n]] : [];
+  return n ? [['compared-secret', n]] : [];
 }
 
 function urlHits(text) {
@@ -540,14 +584,19 @@ function urlHits(text) {
   return n ? [['url-credentials', n]] : [];
 }
 
-/** A netrc password, whatever order login, machine and password come in on the line. */
+/**
+ * A netrc password: a line holding `password <word>` with machine, login or
+ * default on the same line or one of the two lines before it. Prose is not
+ * waived: a sentence near a login word holds the file.
+ */
 function netrcHits(text) {
   let n = 0;
-  for (const line of text.split('\n')) {
-    // A sentence (a comma or full stop, then a space and a word) is prose, not a netrc entry.
-    if (/[,;.]\s+[a-z]/.test(line)) continue;
-    if (/\b(?:machine|login|default)\s+\S/.test(line) && /\bpassword\s+\S/.test(line)) n += 1;
-  }
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    if (!/\bpassword[ \t]+(?![=:(])\S/.test(line)) return;
+    const near = lines.slice(Math.max(0, i - 2), i + 1).join('\n');
+    if (/\b(?:machine|login|default)[ \t]+\S/.test(near)) n += 1;
+  });
   return n ? [['netrc', n]] : [];
 }
 
@@ -559,11 +608,14 @@ function blockHits(text, flat = false) {
     const n = [...text.matchAll(re)].length;
     if (n) hits.push([rule, n]);
   }
-  const sql = [...text.matchAll(SQL_PASSWORD)].filter((m) => !/'(?:x+|\*+|<[^>]*>)'$/i.test(m[0])).length;
+  let sql = 0;
+  for (const re of SQL_PASSWORD) sql += [...text.matchAll(re)].filter((m) => !/'(?:x+|\*+|<[^>]*>)'$/i.test(m[0])).length;
   if (sql) hits.push(['sql-password', sql]);
-  if (!flat) hits.push(...assignmentHits(text));
-  if (!flat) hits.push(...netrcHits(text));
-  hits.push(...urlHits(text), ...labelledRandomHits(text));
+  // The flattened copy strips quotes and brackets to join a key cut across
+  // lines, so only the rules that do not read quoting run on it.
+  if (!flat) hits.push(...assignmentHits(text), ...namedValueHits(text), ...netrcHits(text));
+  if (!flat) hits.push(...comparedHits(text));
+  hits.push(...cliHits(text), ...urlHits(text), ...labelledRandomHits(text));
   return hits;
 }
 
@@ -848,8 +900,8 @@ async function send(run, role, system, prompt, sources = [], meta = {}) {
 
 const emptyPopulation = () => ({
   walked: 0,
-  excluded: { ignore: 0, denyDir: 0, neverSend: 0, extension: 0, size: 0, link: 0, notSurface: 0 },
-  excludedPaths: { ignore: [], denyDir: [], neverSend: [], extension: [], size: [], link: [], notSurface: [] },
+  excluded: { ignore: 0, denyDir: 0, neverSend: 0, extension: 0, size: 0, link: 0, notSurface: 0, held: 0 },
+  excludedPaths: { ignore: [], denyDir: [], neverSend: [], extension: [], size: [], link: [], notSurface: [], held: [] },
   sent: 0, bytes: 0, redactions: 0, redactedFiles: [], blockedFiles: [],
   calls: 0, reservedUsd: 0, chargedUsd: 0,
 });
@@ -1123,7 +1175,14 @@ function collectSurface(target, maxBytes, pop, walked) {
     if (text === null) { exclude('link', f.rel); continue; }
     if (text.length > 60000 || bytes + text.length > maxBytes) { exclude('size', f.rel); continue; }
     const s = scanOutbound(text);
-    if (s.blocked.length) pop.blockedFiles.push({ path: f.rel, rules: s.blocked.map((b) => b.rule) });
+    // A file holding a secret shape is HELD: it never enters the prompt, it is
+    // counted, and the rest of the surface is still read. send() scans the
+    // whole prompt again, so anything that only shows across files still stops the run.
+    if (s.blocked.length) {
+      pop.blockedFiles.push({ path: f.rel, rules: s.blocked.map((b) => b.rule) });
+      exclude('held', f.rel);
+      continue;
+    }
     const count = s.redacted.reduce((n, r) => n + r.count, 0);
     if (count && pop.redactedFiles.length < PATH_CAP) pop.redactedFiles.push({ path: f.rel, count, rules: s.redacted.map((r) => r.rule) });
     bytes += text.length;
@@ -1215,12 +1274,18 @@ function lockPackages(dir) {
       // Only installed registry packages. A workspace, a link, a local path or a
       // package from another registry is the project's own name and stays home.
       if (!k || !v || !v.version || v.link || !k.includes('node_modules/')) continue;
-      if (typeof v.resolved === 'string' && !v.resolved.startsWith('https://registry.npmjs.org/')) continue;
+      if (typeof v.resolved !== 'string' || !v.resolved.startsWith('https://registry.npmjs.org/')) continue;
       const name = v.name || k.slice(k.lastIndexOf('node_modules/') + 13);
       seen.set(`${name}@${v.version}`, { name, version: v.version, dev: !!v.dev });
     }
   } else if (lock.dependencies) {
-    const walk = (deps) => { for (const [name, v] of Object.entries(deps || {})) { if (v.version) seen.set(`${name}@${v.version}`, { name, version: v.version, dev: !!v.dev }); walk(v.dependencies); } };
+    const walk = (deps) => {
+      for (const [name, v] of Object.entries(deps || {})) {
+        if (!v || typeof v !== 'object') continue;
+        if (v.version && typeof v.resolved === 'string' && v.resolved.startsWith('https://registry.npmjs.org/')) seen.set(`${name}@${v.version}`, { name, version: v.version, dev: !!v.dev });
+        walk(v.dependencies);
+      }
+    };
     walk(lock.dependencies);
   }
   return [...seen.values()];
@@ -1232,8 +1297,11 @@ const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 // npm's own name grammar: an optional @scope/, lower case, at most 214 characters.
 const NPM_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
 
+const PUBLIC_SCOPES = new Set(['types', 'babel', 'next', 'vercel', 'supabase', 'radix-ui', 'tanstack', 'aws-sdk', 'smithy', 'google-cloud', 'angular', 'vue', 'nestjs', 'prisma', 'sentry', 'emotion', 'mui', 'testing-library', 'eslint', 'typescript-eslint', 'rollup', 'esbuild', 'swc', 'floating-ui', 'hookform', 'anthropic-ai', 'octokit', 'opentelemetry', 'napi-rs', 'img', 'tailwindcss', 'headlessui', 'heroicons', 'stripe', 'upstash', 'react-email', 'trpc', 'auth', 'apollo', 'jest', 'vitest', 'playwright', 'storybook', 'nodelib', 'jridgewell', 'isaacs', 'pkgjs', 'sinclair', 'humanwhocodes', 'ungap', 'modelcontextprotocol', 'fastify', 'grpc', 'protobufjs', 'azure', 'firebase', 'react-native', 'expo', 'svelte', 'sveltejs', 'astrojs', 'remix-run', 'reduxjs', 'commitlint', 'changesets', 'manypkg', 'polka', 'hapi', 'sideway', 'colors', 'csstools', 'pnpm', 'npmcli', 'tootallnate', 'webassemblyjs', 'xtuc', 'webpack-cli', 'vitejs', 'parcel', 'unrs', 'rtsao', 'pkgr', 'nicolo-ribaudo', 'ampproject', 'bcoe', 'istanbuljs', 'cspotcode', 'tsconfig', 'fastify', 'mapbox', 'ljharb', 'radix-ui', 'internationalized', 'react-aria', 'react-types', 'react-stately', 'shikijs', 'mdx-js', 'docsearch', 'algolia', 'resvg', 'neondatabase', 'planetscale', 'libsql', 'clerk', 'hono', 'aws-crypto', 'aws-cdk', 'cloudflare', 'pinia', 'nuxt', 'vueuse', 'unocss', 'iconify', 'lit', 'lit-labs', 'open-draft', 'mswjs', 'bundled-es-modules', 'inquirer', 'oclif', 'sindresorhus', 'zeit', 'edge-runtime', 'panva', 'peculiar', 'noble', 'scure', 'ethersproject', 'solana', 'graphql-tools', 'graphql-codegen', 'whatwg-node', 'envelop', 'repeaterjs', 'urql', 'tiptap', 'lexical', 'dnd-kit', 'react-spring', 'use-gesture', 'react-three', 'motionone', 'formatjs', 'date-fns', 'js-joda', 'lukeed', 'cypress', 'puppeteer', 'wdio', 'appium', 'kwsites', 'szmarczak', 'sec-ant', 'pnpm', 'yarnpkg', 'zkochan', 'socket.io', 'paralleldrive', 'hapi', 'graphql-typed-document-node', 'dabh', 'so-ric', 'jsdevtools', 'apidevtools', 'redocly', 'stoplight', 'asyncapi', 'oxc-project', 'oxc-resolver', 'biomejs', 'rspack', 'module-federation', 'turbo', 'nrwl', 'nx', 'lerna', 'commander-js', 'bufbuild', 'connectrpc', 'microsoft', 'fluentui', 'azure-rest', 'typespec', 'protobuf-ts', 'jsonjoy.com', 'leichtgewicht', 'pmmmwh', 'surma', 'trysound', 'polka', 'kurkle', 'popperjs', 'fortawesome', 'fontsource', 'icons-pack', 'tabler', 'phosphor-icons', 'lucide', 'react-icons', 'heroicons', 'remixicon']);
 function osvSafe(p) {
   if (typeof p.name !== 'string' || p.name.length > 214 || !NPM_NAME.test(p.name)) return false;
+  const scope = /^@([^/]+)\//.exec(p.name);
+  if (scope && !PUBLIC_SCOPES.has(scope[1])) return false;
   if (typeof p.version !== 'string' || p.version.length > 64 || !SEMVER.test(p.version)) return false;
   const s = scanOutbound(`${p.name} ${p.version}`);
   return !s.blocked.length && !s.redacted.length;
@@ -1410,7 +1478,8 @@ async function modelFindings(run, target, walked) {
   const known = new Set(s.files.map((f) => f.path));
   const out = [];
   const sizeCut = run.population.excluded.size;
-  const unread = sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null;
+  const held = run.population.excluded.held;
+  const unread = [sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null, held ? `${held} surface file(s) held: they hold a secret shape, so they were not sent` : null].filter(Boolean).join(', ') || null;
   if (!Array.isArray(items)) return { findings: [], note: ['model answer was not a JSON array', unread].filter(Boolean).join(', ') };
   for (const it of items) {
     if (!it || !known.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
@@ -1438,12 +1507,23 @@ function saveFinding(f) {
   const prior = readJson(file, null);
   if (prior && prior.status !== 'rejected') return { finding: prior, isNew: false };
   // A finding is written to disk too, so it gets the same scan as a payload.
-  const s = scanOutbound(JSON.stringify(f));
+  const leaves = [];
+  const collect = (x) => { if (typeof x === 'string') leaves.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(collect); };
+  collect(f);
+  const raw = scanOutbound(leaves.join('\n'));
+  const s0 = scanOutbound(JSON.stringify(f));
+  const s = { blocked: [...s0.blocked, ...raw.blocked], text: s0.text };
   // A finding whose text holds a secret shape keeps only its structure, never the text.
+  const KEEP = new Set(['id', 'status', 'severity', 'kind', 'layer', 'target', 'role', 'run', 'at', 'createdAt', 'firstSeen', 'lastSeen']);
+  const stripped = () => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, KEEP.has(k) && (typeof v !== 'string' || v.length <= 120) ? v : (typeof v === 'string' ? '[withheld]' : v && typeof v === 'object' ? '[withheld]' : v)]));
   const clean = s.blocked.length
-    ? { ...f, claim: `[withheld: the finding text held ${s.blocked.map((b) => b.rule).join(', ')}]`, reproduction: f.reproduction && f.reproduction.kind === 'gate-rule' ? f.reproduction : { kind: 'withheld' } }
+    ? { ...stripped(), claim: `[withheld: the finding text held ${s.blocked.map((b) => b.rule).join(', ')}]`, reproduction: f.reproduction && f.reproduction.kind === 'gate-rule' ? f.reproduction : { kind: 'withheld' } }
     : JSON.parse(s.text);
-  if (s.blocked.length && scanOutbound(JSON.stringify(clean)).blocked.length) throw new OutboundBlocked('refused: a finding still holds a secret shape after its text was withheld, so it was not written');
+  const cleanLeaves = [];
+  const collectClean = (x) => { if (typeof x === 'string') cleanLeaves.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(collectClean); };
+  collectClean(clean);
+  const still = s.blocked.length ? [...scanOutbound(JSON.stringify(clean)).blocked, ...scanOutbound(cleanLeaves.join('\n')).blocked] : [];
+  if (still.length) throw new OutboundBlocked(`refused: a finding still holds a secret shape (${[...new Set(still.map((b) => b.rule))].join(', ')}) after its text was withheld, so it was not written`);
   writeJson(file, clean);
   return { finding: clean, isNew: true };
 }
@@ -1491,7 +1571,7 @@ async function red(targetName, opts) {
   }
   const sentNow = run.population.sent - sentBefore;
   if (!stopped && modelAsked && sentNow === 0) {
-    stopped = new Refused(`refused: 0 files ${run.dryRun ? 'would be sent' : 'were sent'} to the model for ${target.name}: check its include list and the exclusions in the population`);
+    stopped = new Refused(`refused: 0 files ${run.dryRun ? 'would be sent' : 'were sent'} to the model for ${target.name}: check its include list and the exclusions in the population${run.population.excluded.held ? ` (${run.population.excluded.held} held for a secret shape, nothing was sent)` : ''}`);
   }
   const summary = summaryOf(run, { target: target.name, opened: opened.map((f) => ({ id: f.id, class: f.class, severity: f.severity, path: f.path, source: f.source })), notes, indeterminate, stopped: stopped ? stopped.message : null });
   if (!run.dryRun) appendLedger({ kind: 'run', role: 'red', run: run.id, target: target.name, model: run.model, opened: opened.length, stopped: !!stopped, indeterminate });
