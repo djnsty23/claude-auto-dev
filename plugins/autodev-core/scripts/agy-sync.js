@@ -78,7 +78,6 @@ const USAGE = 'usage: node agy-sync.js check|push|verify|install|uninstall [--so
     + '       [--skills a,b] [--keep a,b] [--skill-dirs d1,d2] [--ack-sources] [--json]';
 
 function home(env) { return env.USERPROFILE || env.HOME || os.homedir(); }
-function sha(text) { return crypto.createHash('sha256').update(text).digest('hex'); }
 function fwd(p) { return p.replace(/\\/g, '/'); }
 
 function parseArgs(argv, env = process.env) {

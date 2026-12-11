@@ -289,6 +289,44 @@ setScenario({ status: 'FAILURE' });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accskip'), '--accept', nodeCmd(accOk)]);
 check('acceptance does not run when agy itself failed', r.code === 1 && !fs.existsSync(path.join(good, 'accept-ran.txt')) && JSON.parse(fs.readFileSync(path.join(outDir('accskip'), 'receipt.json'), 'utf8')).accept === null, r.out);
 
+// killTree ends a live process tree and ignores a bad pid.
+{
+    const { spawn } = require('child_process');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const wasAlive = alive(child.pid);
+    lib.killTree(child.pid);
+    let gone = false;
+    for (let i = 0; i < 50 && !gone; i++) { gone = !alive(child.pid); if (!gone) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 100)']); }
+    check('killTree ends a running process', wasAlive && gone);
+    let threw = false;
+    try { lib.killTree(-1); lib.killTree(undefined); } catch { threw = true; }
+    check('killTree ignores a bad pid', !threw);
+}
+
+// pushAndOpenPr against a local bare origin: refuses other branches, needs a commit ahead, pushes by refspec.
+{
+    const bare = path.join(root, 'origin.git');
+    git(root, ['init', '-q', '--bare', '-b', 'main', bare]);
+    const pr = repo('prrepo', 'claude/agy-pr');
+    git(pr, ['remote', 'add', 'origin', bare]);
+    git(pr, ['push', '-q', 'origin', 'HEAD:refs/heads/main']);
+    git(pr, ['fetch', '-q', 'origin']);
+    check('pushAndOpenPr refuses a branch outside claude/agy-*', /refusing to push/.test(lib.pushAndOpenPr(pr, 'main').reason || ''));
+    check('pushAndOpenPr refuses a branch with nothing ahead of origin/main', /no commits ahead/.test(lib.pushAndOpenPr(pr, 'claude/agy-pr').reason || ''));
+    fs.writeFileSync(path.join(pr, 'ahead.txt'), 'x\n');
+    git(pr, ['add', '--', 'ahead.txt']);
+    git(pr, ['commit', '-q', '-m', 'ahead']);
+    const prevGh = process.env.AUTODEV_GH_BIN;
+    process.env.AUTODEV_GH_BIN = path.join(root, 'no-such-gh.exe');
+    const res = lib.pushAndOpenPr(pr, 'claude/agy-pr');
+    if (prevGh == null) delete process.env.AUTODEV_GH_BIN; else process.env.AUTODEV_GH_BIN = prevGh;
+    let pushed = null;
+    try { pushed = git(bare, ['rev-parse', '--verify', 'refs/heads/claude/agy-pr']); } catch { /* not pushed */ }
+    check('pushAndOpenPr pushes the branch to origin by refspec', pushed === git(pr, ['rev-parse', 'HEAD']), `origin has ${pushed}`);
+    check('pushAndOpenPr reports a failed gh as not ok', res.ok === false && /gh pr create failed/.test(res.reason), JSON.stringify(res));
+}
+
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* Windows may hold a handle */ }
 const total = passed + failed;
 process.stdout.write(`test-agy-task: ${passed} passed, ${failed} failed (${total} checks)\n`);
