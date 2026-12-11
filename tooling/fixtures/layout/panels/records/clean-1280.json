@@ -1,0 +1,167 @@
+{
+ "page": "clean",
+ "width": 1280,
+ "panels": {
+  "status": "MEASURED",
+  "reason": null,
+  "found": 3,
+  "controlGutter": 0,
+  "webkitRules": 0,
+  "unreadSheets": 0,
+  "panels": [
+   {
+    "sel": "div[aria-label=\"Account\"]",
+    "box": {
+     "x": 24,
+     "y": 60,
+     "w": 180,
+     "h": 134
+    },
+    "role": "menu",
+    "texts": [],
+    "inputs": [],
+    "containers": [],
+    "scrollers": [],
+    "measured": {
+     "texts": 4,
+     "inputs": 0,
+     "containers": 0,
+     "scrollers": 0
+    }
+   },
+   {
+    "sel": "div[aria-label=\"Verify\"]",
+    "box": {
+     "x": 24,
+     "y": 40,
+     "w": 640,
+     "h": 189
+    },
+    "role": "dialog",
+    "texts": [],
+    "inputs": [
+     {
+      "kind": "input",
+      "sel": "div[aria-label=\"Verify\"] > form > label > input",
+      "contentW": 181,
+      "w": 205,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": [],
+      "placeholder": {
+       "chars": 15,
+       "lines": 1,
+       "textW": 135,
+       "sample": "you@example.com"
+      }
+     },
+     {
+      "kind": "input",
+      "sel": "div[aria-label=\"Verify\"] > form > label > input.code",
+      "contentW": 116,
+      "w": 140,
+      "maxlength": 6,
+      "size": null,
+      "inputmode": "numeric",
+      "ok": [],
+      "placeholder": {
+       "chars": 6,
+       "lines": 1,
+       "textW": 52,
+       "sample": "000000"
+      }
+     }
+    ],
+    "containers": [
+     {
+      "sel": "div[aria-label=\"Verify\"] > form",
+      "w": 280,
+      "h": 141,
+      "parentContentW": 592,
+      "ratio": 0.473,
+      "leftGap": 156,
+      "rightGap": 156,
+      "bandHits": 0,
+      "ok": []
+     }
+    ],
+    "scrollers": [],
+    "measured": {
+     "texts": 3,
+     "inputs": 2,
+     "containers": 1,
+     "scrollers": 0
+    }
+   },
+   {
+    "sel": "div[aria-label=\"Vibe chat\"]",
+    "box": {
+     "x": 816,
+     "y": 220,
+     "w": 440,
+     "h": 600
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "div[aria-label=\"Vibe chat\"] > div.body > div.log > p.msg",
+      "chars": 72,
+      "lines": 2,
+      "w": 335,
+      "sample": "Evening! Golden hour playlist, dinner vi",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div[aria-label=\"Vibe chat\"] > div.body > div.log > p.msg",
+      "chars": 182,
+      "lines": 5,
+      "w": 335,
+      "sample": "Late-night synthwave for a long drive: n",
+      "ok": []
+     }
+    ],
+    "inputs": [
+     {
+      "kind": "textarea",
+      "sel": "textarea[aria-label=\"Chat message\"]",
+      "contentW": 256,
+      "w": 272,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": [],
+      "placeholder": {
+       "chars": 32,
+       "lines": 1,
+       "textW": 223,
+       "sample": "Describe a vibe, or ask anything"
+      }
+     }
+    ],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "div[aria-label=\"Vibe chat\"] > div.body > div.log",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "thin",
+      "scrollbarColor": "auto",
+      "webkit": null,
+      "ok": []
+     }
+    ],
+    "measured": {
+     "texts": 18,
+     "inputs": 1,
+     "containers": 3,
+     "scrollers": 1
+    }
+   }
+  ],
+  "sha": "3b4741add09e"
+ }
+}

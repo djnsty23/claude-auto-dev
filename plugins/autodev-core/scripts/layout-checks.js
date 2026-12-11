@@ -79,6 +79,7 @@
  */
 
 const SLIDERS = require('./slider-drift.js');
+const PANELS = require('./panel-slop.js');
 
 const DEFAULTS = {
     // Sub-pixel layout noise. Fractional rects are normal; 1px is not a defect.
@@ -143,6 +144,10 @@ const DEFAULTS = {
     // A slider's frame height or width, or a control's position, spreading
     // wider than this between slides is a frame that jumps on every change.
     sliderDriftTolPx: 1,
+
+    // ---- panel rules, judged from snapshot.panels (panel-slop.js). The
+    // numbers live beside the harvester, in PANELS.THRESHOLDS.
+    ...PANELS.THRESHOLDS,
 };
 
 // An ancestor that lets the reader scroll to the content ABSORBS the overflow
@@ -178,7 +183,12 @@ const CODES = {
     TRUNCATED_TEXT: 'TRUNCATED-TEXT',
     RHYTHM: 'RHYTHM',
     SLIDER_DRIFT: 'SLIDER-DRIFT',
+    CRUSHED_TEXT: PANELS.CODES.CRUSHED_TEXT,
+    UNDERFILLED: PANELS.CODES.UNDERFILLED,
+    NATIVE_SCROLLBAR: PANELS.CODES.NATIVE_SCROLLBAR,
 };
+// The codes judged from snapshot.panels.
+const PANEL_CODES = new Set(Object.values(PANELS.CODES));
 
 // The component codes, and the subset that applies only on a touch width. A
 // mobile-only code at a desktop width counts null, never 0: it was not asked.
@@ -572,6 +582,10 @@ function analyse(snapshot, options) {
     // snapshot taken before slider-drift.js existed), so it reads n/a.
     const sl = snapshot.sliders ? SLIDERS.judgeSliders(snapshot.sliders, T, vp.requestedWidth) : null;
     if (sl) findings.push(...sl.findings);
+    // --- the panel rules. null when the capture did not harvest panels, so
+    // an older snapshot reads n/a for them rather than a confident zero.
+    const pn = snapshot.panels ? PANELS.judgePanels(snapshot.panels, T, vp.requestedWidth) : null;
+    if (pn) findings.push(...pn.findings);
 
     const sawText = texts.length > 0;
     const counts = {
@@ -584,6 +598,7 @@ function analyse(snapshot, options) {
         exempt,
         components: comp ? comp.counts : null,
         sliders: sl ? sl.counts : null,
+        panels: pn ? pn.counts : null,
     };
 
     return {
@@ -1069,7 +1084,7 @@ function summarise(results) {
 }
 
 module.exports = {
-    analyse, analyseComponents, summarise, DEFAULTS, CODES, COMPONENT_CODES, TOUCH_ONLY, COUNT_KEY,
+    analyse, analyseComponents, summarise, DEFAULTS, CODES, COMPONENT_CODES, PANEL_CODES, TOUCH_ONLY, COUNT_KEY,
     REFUSALS, SCROLLS, CLIPS, PINNED,
 };
 
