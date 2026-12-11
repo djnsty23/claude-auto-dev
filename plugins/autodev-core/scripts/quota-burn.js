@@ -248,28 +248,31 @@ function foldLine(entry, line, wsMs) {
  * an unfinished line, which the next run reads again once it is complete. A
  * newline byte never occurs inside a UTF-8 sequence, so splitting on it is safe.
  */
+let chunkBuf = null;   // one read buffer for the whole run, not one per file
 function readFrom(f, from, entry, wsMs) {
     const fd = fs.openSync(f, 'r');
-    const buf = Buffer.allocUnsafe(CHUNK);
+    const buf = chunkBuf || (chunkBuf = Buffer.allocUnsafe(CHUNK));
     let pos = from, done = from, pending = [];
     const take = (b) => { if (b.indexOf('"usage"') >= 0) foldLine(entry, b.toString('utf8'), wsMs); };
     try {
         for (;;) {
             const n = fs.readSync(fd, buf, 0, CHUNK, pos);
             if (n <= 0) break;
+            // Only the n bytes read this time: the rest of the buffer is stale.
+            const got = buf.subarray(0, n);
             let start = 0, nl;
-            while ((nl = buf.indexOf(10, start)) >= 0 && nl < n) {
-                const piece = buf.subarray(start, nl);
+            while ((nl = got.indexOf(10, start)) >= 0) {
+                const piece = got.subarray(start, nl);
                 take(pending.length ? Buffer.concat([...pending, piece]) : piece);
                 pending = [];
                 start = nl + 1;
                 done = pos + start;
             }
-            if (start < n) pending.push(Buffer.from(buf.subarray(start, n)));
+            if (start < n) pending.push(Buffer.from(got.subarray(start)));
             pos += n;
         }
     } finally { fs.closeSync(fd); }
-    return { done, rest: pending.length ? Buffer.concat(pending) : null };
+    return { done, read: pos - from, rest: pending.length ? Buffer.concat(pending) : null };
 }
 
 /** The FINGERPRINT bytes ending at `end`, base64, or '' at offset 0. */
@@ -315,14 +318,17 @@ function writeCache(wsMs, files) {
  */
 function scanFile(f, size, cached, wsMs, stats) {
     let entry = freshEntry();
-    if (cached && cached.offset <= size && fingerprint(f, cached.offset) === cached.fp) {
+    // An entry at offset 0 has nothing to continue from, so it is read as new.
+    if (cached && cached.offset > 0 && cached.offset <= size && fingerprint(f, cached.offset) === cached.fp) {
         entry = { offset: cached.offset, fp: cached.fp, rows: cached.rows, unkeyed: cached.unkeyed, best: new Map(cached.best) };
         stats.cacheHits++;
     }
-    stats.bytesRead += size - entry.offset;
-    const { done, rest } = readFrom(f, entry.offset, entry, wsMs);
+    // An unchanged file is not opened again.
+    if (entry.offset === size) return { entry, view: entry };
+    const { done, read, rest } = readFrom(f, entry.offset, entry, wsMs);
+    stats.bytesRead += read;
+    if (done !== entry.offset) entry.fp = fingerprint(f, done);
     entry.offset = done;
-    entry.fp = fingerprint(f, done);
     let view = entry;
     if (rest && rest.indexOf('"usage"') >= 0) {
         view = { rows: entry.rows, unkeyed: entry.unkeyed, best: new Map(entry.best) };
