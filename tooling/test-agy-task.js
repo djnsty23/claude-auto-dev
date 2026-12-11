@@ -143,6 +143,19 @@ check('a 5-hour window under 5% is refused', r.code === 3 && /5-hour/.test(r.out
 setScenario({ weekly: 0.10 });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('pool'), '--model', 'claude-sonnet-5-5-low']);
 check('a Claude model reads the Claude/GPT pool, not the Gemini one', r.code === 0 && r.rec !== null, r.out);
+// Executor: set per run in --settings, its own quota group reserve-checked.
+setScenario({ weekly: 0.5, cgWeekly: 0.10 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('exlow'), '--model', 'gemini-pro-orchestrator-neon', '--executor', 'claude-sonnet-5-5-high']);
+check('a Claude executor under the reserve is refused with 3 before agy starts', r.code === 3 && /claude-gpt quota is 10%/.test(r.out) && r.rec === null, r.out);
+setScenario({ weekly: 0.5, cgWeekly: 0.6 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('exok'), '--model', 'gemini-pro-orchestrator-neon', '--executor', 'claude-sonnet-5-5-high']);
+let exRec = null; try { exRec = JSON.parse(fs.readFileSync(path.join(outDir('exok'), 'receipt.json'), 'utf8')); } catch { /* none */ }
+check('--executor reaches agy as executorModel in --settings', r.code === 0 && r.rec && r.rec.settings.executorModel === 'claude-sonnet-5-5-high', r.out);
+check('the receipt records the executor and its quota group before and after', exRec && exRec.executor === 'claude-sonnet-5-5-high' && exRec.executorQuota && exRec.executorQuota.before.group === 'claude-gpt' && exRec.executorQuota.weeklyUsed === 0, JSON.stringify(exRec && exRec.executorQuota));
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('noex')]);
+check('no --executor leaves executorModel out of --settings', r.code === 0 && r.rec && !('executorModel' in r.rec.settings), r.out);
+threw = false; try { pa('--executor', 'a;b'); } catch { threw = true; }
+check('an --executor id with shell characters is rejected', threw);
 setScenario({ usageFail: true });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('nousage')]);
 check('an unreadable quota is indeterminate (2), never a pass', r.code === 2 && /INDETERMINATE quota/.test(r.out) && r.rec === null, r.out);
