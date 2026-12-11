@@ -256,6 +256,8 @@ function build() {
         '  out = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).map((s) => subject.classify(s));',
         "} else if (mode === 'scan') {",
         '  out = subject.scanFleet(Number(process.argv[3]));',
+        "} else if (mode === 'scan-deadline') {",
+        '  out = subject.scanFleet(Number(process.argv[3]), { deadline: Number(process.argv[4]) });',
         "} else if (mode === 'index') {",
         '  out = Array.from(subject.loadSessionIndex().entries());',
         "} else if (mode === 'read') {",
@@ -270,7 +272,7 @@ function build() {
 // Subprocess helpers. Nothing in this suite requires the subject in-process.
 // ---------------------------------------------------------------------------
 
-function env(home) {
+function env(home, extra = {}) {
     return {
         ...process.env,
         USERPROFILE: home || HOMEDIR,
@@ -278,6 +280,7 @@ function env(home) {
         APPDATA: APPDIR,
         AUTODEV_FLEET_DIR: FLEETDIR,
         FLEET_SUBJECT: SUBJECT,
+        ...extra,
     };
 }
 
@@ -293,8 +296,8 @@ function cliJson(args, home) {
     return { ...r, json: parsed };
 }
 
-function drive(args, home) {
-    const r = spawnSync(process.execPath, [DRIVER, ...args], { encoding: 'utf8', env: env(home) });
+function drive(args, home, extra) {
+    const r = spawnSync(process.execPath, [DRIVER, ...args], { encoding: 'utf8', env: env(home, extra) });
     let parsed;
     let ok = true;
     try { parsed = JSON.parse(r.stdout); } catch { ok = false; }
@@ -356,6 +359,53 @@ try {
         const p = r.json && r.json.pending;
         eq('a question with no multiSelect key defaults to false', p && p.questions[0].multiSelect, false);
         eq('a question with no options key yields an empty list', p && p.questions[0].options.length, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // A transcript above the cap is read from its tail only. `[measured
+    // 2026-12-11]` reading each whole held 3 GB in one notifier pass, and files
+    // over 512 MB threw, so their sessions vanished. The cap is lowered here so
+    // the fixture stays small: the code path is the one a 1 GB file takes.
+    // -----------------------------------------------------------------------
+    {
+        const CAP = 4096;
+        const big = path.join(fixture, 'big.jsonl');
+        const line = (o) => JSON.stringify(o) + '\n';
+        const filler = (i) => line({ sessionId: 'early-' + i, cwd: 'C:/work/early', timestamp: '2026-12-11T00:00:00Z',
+            message: { role: 'user', content: 'x'.repeat(400) } });
+        let text = line({ sessionId: 'early', cwd: 'C:/work/early', timestamp: '2026-12-11T00:00:00Z',
+            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'old_q', name: 'AskUserQuestion', input: { questions: [] } }] } })
+            + line({ message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old_q' }] } });
+        for (let i = 0; i < 40; i++) text += filler(i);
+        text += line({ sessionId: 'tail-session', cwd: 'C:/work/tail', gitBranch: 'feature/tail', timestamp: '2026-12-11T01:00:00Z',
+            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'new_q', name: 'AskUserQuestion',
+                input: { questions: [{ question: 'Merge it?', header: 'Merge', options: [{ label: 'Yes' }] }] } }] } });
+        fs.writeFileSync(big, text);
+        check('the tail fixture is larger than the cap', fs.statSync(big).size > 4 * CAP, `size ${fs.statSync(big).size}`);
+        const r = drive(['read', big], undefined, { AUTODEV_FLEET_TAIL_BYTES: String(CAP) });
+        const p = r.json && r.json.pending;
+        eq('a pending panel at the end of a file above the cap is still pending', p && p.questions[0].question, 'Merge it?');
+        eq('...the record says it read a tail only', r.json && r.json.partial, true);
+        eq('...its fields come from the last records', r.json && [r.json.sessionId, r.json.cwd, r.json.gitBranch].join('|'), 'tail-session|C:/work/tail|feature/tail');
+        eq('...and panelCount counts only the panels inside the tail', r.json && r.json.panelCount, 1);
+        const whole = drive(['read', big]);
+        eq('under the default cap the same file is read whole, with no partial key', whole.json && [whole.json.partial, whole.json.panelCount].join('|'), '|2');
+
+        const anon = path.join(fixture, 'aaaaaaaa-0000-4000-8000-000000000000.jsonl');
+        fs.writeFileSync(anon, line({ sessionId: 'head-only' }) + 'y'.repeat(2 * CAP) + '\n' + line({ message: { role: 'user', content: 'tail' } }));
+        const a = drive(['read', anon], undefined, { AUTODEV_FLEET_TAIL_BYTES: String(CAP) });
+        eq('a tail with no sessionId takes it from the file name', a.json && a.json.sessionId, 'aaaaaaaa-0000-4000-8000-000000000000');
+    }
+
+    // A deadline already past stops the scan before its first transcript, and
+    // the result says so, so the notifier does not prune by absence.
+    {
+        const r = drive(['scan-deadline', '30', String(Date.now() - 1000)]);
+        eq('a scan past its deadline reads no transcript', r.json && r.json.population.transcripts, 0);
+        eq('...and is marked cutShort', r.json && r.json.cutShort, true);
+        const full = drive(['scan', '30']);
+        eq('a scan with no deadline is not marked cutShort', full.json && full.json.cutShort, undefined);
+        check('...and reads the fixture transcripts', full.json && full.json.population.transcripts > 0, JSON.stringify(full.json && full.json.population));
     }
 
     // -----------------------------------------------------------------------
