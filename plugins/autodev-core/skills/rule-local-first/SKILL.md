@@ -45,7 +45,7 @@ gate, run the wait, the gate and the release in ONE script, so the pid the lock
 names lives until the release:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/full-gate-queue.js" wait --pid "$PID" --what "<branch, head, worktree>"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/full-gate-queue.js" wait --pid "$PID" --what "<branch, head, worktree>" || exit $?
 AUTODEV_GATE_LOCK=0 npm run gate; code=$?
 node "${CLAUDE_PLUGIN_ROOT}/scripts/full-gate-queue.js" release --pid "$PID"
 ```
