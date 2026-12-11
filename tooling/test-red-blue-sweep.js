@@ -40,6 +40,7 @@
 // provider base URL switch its behaviour per test.
 
 'use strict';
+require('./red-blue-parser').useRepoParser();
 
 const fs = require('fs');
 const os = require('os');
@@ -844,7 +845,7 @@ async function main() {
       }
       // Condition 4: no URL or key comes from the environment beyond the home and the key variable.
       const envReads = [...new Set(text.match(/process\.env(\.\w+|\[[^\]]+\])?/g) || [])];
-      check('egress: the script reads the env only for RED_BLUE_HOME and the provider key', envReads.length > 0 && envReads.every((e) => e === 'process.env.RED_BLUE_HOME' || e === 'process.env[p.keyEnv]'), envReads.join(' '));
+      check('egress: the script reads the env only for RED_BLUE_HOME, the parser path and the provider key', envReads.length > 0 && envReads.every((e) => e === 'process.env.RED_BLUE_HOME' || e === 'process.env.RED_BLUE_TYPESCRIPT' || e === 'process.env[p.keyEnv]'), envReads.join(' '));
     }
 
     // R3: the surface never leaves the repo
@@ -1019,7 +1020,7 @@ async function main() {
       const bodies = osvBodies();
       const leaked = (r.out + r.err).includes(s) || bodies.some((b) => b.includes(s)) || calls().some((c) => c.prompt.includes(s));
       const file = F1[i][1];
-      const placed = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes(`=== ${file}`) : r.code === 3 && calls().length === 0;
+      const placed = r.code === 0 ? calls().length >= 1 && calls()[0].prompt.includes(`=== ${exported.shownPath(file)}`) : r.code === 3 && calls().length === 0;
       check(`F1: ${name} reaches no provider call and no OSV body, sent redacted or held`, placed && bodies.length >= 1 && bodies.every((b) => b.includes('"safe"')) && !leaked, `exit ${r.code}, ${calls().length} calls, ${bodies.length} OSV bodies, leaked ${leaked}`);
     });
     if (isFn(exported.scanOutbound)) {

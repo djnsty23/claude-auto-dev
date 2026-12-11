@@ -156,3 +156,4 @@ build/
 #    untracked in a session's status. Same exposure, same fix.
 .claude/deliveries/
 .claude/shots/
+package-lock.json

@@ -763,8 +763,9 @@ function scanText(text) {
  * closed vocabulary, or a lowercase key in a position that names a key (the
  * first argument of .get, .eq, .from, an object key, a member index, a SQL
  * setting name or JSON key). A lexer that ends in a state it cannot close holds
- * the file. Only .js, .ts (and their c/m forms) and .sql are lexed: every other
- * type, JSX included, is held by type and never read for a model.
+ * the file. Only .js, .ts (and their c/m forms) and .sql are read: every other
+ * type is held by type and never read for a model. JS and TS are read by the
+ * TypeScript parser, and a file holding JSX is held.
  */
 const MARK = { str: '<str>', num: '<num>', re: '<re>', comment: '<comment>' };
 const CODE_KIND = [[/\.[cm]?[jt]s$/i, 'js'], [/\.sql$/i, 'sql']];
@@ -798,11 +799,27 @@ const VOCAB = new Set([
 ]);
 /** A lowercase key: a header, column, table, setting or event name. */
 const KEY_WORD = /^[a-z][a-z0-9]*(?:[-_.:][a-z0-9]+)*$/;
-/** A header in its usual case, or an environment variable name, in a key position only. */
-const KEY_CASED = /^(?:(?:[A-Z]?[a-z]+|[A-Z]+)(?:-(?:[A-Z]?[a-z]+|[A-Z]+))*|[A-Z][A-Z0-9_]*)$/;
 /** Every segment is letters then at most three digits: x-cron-key, sha256, OAuth, SUPABASE_URL. Never x9kq2mz. */
-const wordish = (s) => s.split(/[-_.:]/).every((g) => g !== '' && /^[A-Z]*[a-z]*\d{0,3}$/.test(g) && /[A-Za-z]/.test(g));
-const PATH_SEG = /^(?:[a-z]+(?:[-_][a-z]+){0,3}(?:\.[a-z]{2,4})?|v\d{1,2}|\[{1,2}(?:\.{3})?[A-Za-z_]+\]{1,2}|:[A-Za-z_]+|\*|\.{1,2})$/;
+const wordish = (s) => s.split(/[-_.:]/).every((g) => g !== '' && /^[A-Z]*[a-z]*\d{0,3}$/.test(g) && /[A-Za-z]/.test(g) && sayable(g.replace(/\d+$/, '')));
+/** Letters a person could say: from 6 letters, a vowel in every four and no run of four consonants. Random letters rarely are. */
+function sayable(w) {
+  const l = w.toLowerCase();
+  if (l.length < 6) return true;
+  const vowels = (l.match(/[aeiouy]/g) || []).length;
+  return vowels * 4 >= l.length && !/[^aeiouy]{4}/.test(l);
+}
+/** A path parameter name: camelCase or snake_case words of two letters or more. */
+const PARAM = '[a-z]{2,}(?:[A-Z][a-z]{2,}){0,3}|[a-z]{2,}(?:_[a-z]{2,}){0,3}';
+/** A path word: lowercase words joined by - or _. A file name may also be camelCase or PascalCase humps of three letters or more. */
+const PATH_WORD = '[a-z]+(?:[-_][a-z]+){0,3}';
+const FILE_WORD = `${PATH_WORD}|[a-z]{2,}(?:[A-Z][a-z]{2,}){1,4}|[A-Z][a-z]{2,}(?:[A-Z][a-z]{2,}){0,4}`;
+const segShape = (word) => new RegExp(`^(?:[_@]?(?:${word})(?:\\.[a-z]{1,8}){0,3}|\\((?:${word})\\)|v\\d{1,2}|\\[{1,2}(?:\\.{3})?(?:${PARAM})\\]{1,2}(?:\\.[a-z]{1,8}){0,2}|:(?:${PARAM})|\\*|\\.{1,2})$`);
+/** A segment of a route path in a string literal. */
+const PATH_SEG = segShape(PATH_WORD);
+/** A segment of a file path in a header the model reads. */
+const FILE_SEG = segShape(FILE_WORD);
+/** A name in a key position is kept only as a plain lowercase key. Never TitleCase, UPPER or mixed. */
+const keyName = (raw) => KEY_WORD.test(raw) && wordish(raw);
 const MODULE_SPEC = /^(?:(?:node:)?(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9._@-]+)*|\.{1,2}(?:\/[A-Za-z0-9._@()[\]-]+)*\/?|@\/[A-Za-z0-9._@()[\]/-]+)$/;
 const JS_KEY_METHODS = new Set(['get', 'set', 'has', 'delete', 'getAll', 'append', 'from', 'select', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'like', 'ilike', 'is', 'in', 'contains', 'containedBy', 'order', 'rpc', 'channel', 'on', 'off', 'once', 'emit', 'filter', 'not', 'textSearch', 'createHash', 'createHmac', 'getItem', 'setItem', 'removeItem', 'getHeader', 'setHeader', 'header', 'cookie', 'addEventListener', 'removeEventListener', 'table', 'bucket', 'schema', 'env', 'param', 'query']);
 const NOT_A_KEY_RECEIVER = /^(?:Buffer|Array|Uint8Array|Int8Array|Uint16Array|Uint32Array|String|Object)$/;
@@ -814,13 +831,15 @@ function isRoutePath(s) {
   if (s.length > 120 || s[0] !== '/') return false;
   const segs = s.slice(1).split('/');
   if (segs.length > 10) return false;
-  return segs.every((g, k) => (g === '' ? k === segs.length - 1 : g.length <= 24 && PATH_SEG.test(g)));
+  return segs.every((g, k) => (g === '' ? k === segs.length - 1 : g.length <= 24 && PATH_SEG.test(g) && g.split(/[^A-Za-z]+/).every(sayable)));
 }
 /** http(s) or ws(s), a host of word labels, an optional port, a route path: no user, no query, no fragment. */
 function isPlainUrl(s) {
   const m = /^(?:https?|wss?):\/\/([a-z0-9.-]+)(?::\d{2,5})?(\/[^\s?#@]*)?$/.exec(s);
   if (!m || s.length > 200) return false;
-  if (!m[1].split('.').every((l) => /^[a-z](?:[a-z-]{0,30}[a-z])?$|^[a-z0-9-]{1,10}$/.test(l))) return false;
+  const labels = m[1].split('.');
+  const ip = labels.length === 4 && labels.every((l) => /^\d{1,3}$/.test(l));
+  if (!ip && !labels.every((l) => /^[a-z]+(?:-[a-z]+)*\d{0,3}$/.test(l) && l.length <= 32 && l.replace(/\d+$/, '').split('-').every(sayable))) return false;
   return !m[2] || isRoutePath(m[2]);
 }
 const shapeKept = (raw) => raw === '' || VOCAB.has(raw) || VOCAB.has(raw.trim()) || isRoutePath(raw) || isPlainUrl(raw);
@@ -828,26 +847,39 @@ const nl = (s) => s.replace(/[^\n]/g, '');
 const START = { t: 'start', v: '' };
 const tok = (sig, k) => sig[sig.length - k] || START;
 
-/** Is this JS literal kept? sig holds the significant tokens before it, next the character after it. */
-function keepJs(raw, sig, next) {
+/** Is this JS string literal kept? Decided by the node that holds it, never by a token window. */
+function keepJs(ts, node, raw) {
   if (shapeKept(raw)) return true;
-  const t1 = tok(sig, 1);
-  const t2 = tok(sig, 2);
-  const t3 = tok(sig, 3);
-  const t4 = tok(sig, 4);
-  const spec = (t1.t === 'id' && (t1.v === 'from' || t1.v === 'import')) || (t1.v === '(' && t2.t === 'id' && (t2.v === 'require' || t2.v === 'import'));
-  if (spec) return raw.length <= 160 && MODULE_SPEC.test(raw);
-  if (raw.length > 48) return false;
-  const lower = KEY_WORD.test(raw) && wordish(raw);
-  const cased = lower || (KEY_CASED.test(raw) && wordish(raw));
-  // The first argument of a keyed method: headers.get('x-cron-key'), .eq('user_id', v), .from('profiles').
-  if (t1.v === '(' && t2.t === 'id' && JS_KEY_METHODS.has(t2.v) && t3.v === '.' && !(t2.v === 'from' && NOT_A_KEY_RECEIVER.test(t4.v))) {
-    return t2.v === 'select' ? /^[a-z0-9_*,.()!:\s-]+$/.test(raw) && raw.split(/[^a-z0-9_]+/).every((w) => w === '' || wordish(w)) : cased;
+  const p = node.parent;
+  if (!p) return false;
+  const spec = () => raw.length <= 160 && MODULE_SPEC.test(raw);
+  if ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === node) return spec();
+  if (ts.isExternalModuleReference(p)) return spec();
+  if (ts.isLiteralTypeNode(p) && p.parent && ts.isImportTypeNode(p.parent)) return spec();
+  if (raw.length > 160) return false;
+  if (ts.isCallExpression(p) && p.arguments[0] === node) {
+    const callee = p.expression;
+    if ((ts.isIdentifier(callee) && callee.text === 'require') || callee.kind === ts.SyntaxKind.ImportKeyword) return spec();
+    if (raw.length > 48) return false;
+    // The first argument of a keyed method: headers.get('x-cron-key'), .eq('user_id', v), .from('profiles').
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.name) && JS_KEY_METHODS.has(callee.name.text)) {
+      const m = callee.name.text;
+      if (m === 'from' && ts.isIdentifier(callee.expression) && NOT_A_KEY_RECEIVER.test(callee.expression.text)) return false;
+      if (m === 'select') return /^[a-z0-9_*,.()!:\s-]+$/.test(raw) && raw.split(/[^a-z0-9_]+/).every((w) => w === '' || wordish(w));
+      return keyName(raw);
+    }
+    return false;
   }
+  if (raw.length > 48) return false;
   // An object key: { 'x-api-key': value }. A member index: row['email'].
-  if ((t1.v === '{' || t1.v === ',') && next === ':') return cased;
-  if (t1.v === '[' && t1.member && next === ']') return cased;
+  if (ts.isPropertyAssignment(p) && p.name === node) return keyName(raw);
+  if (ts.isElementAccessExpression(p) && p.argumentExpression === node) return keyName(raw);
   return false;
+}
+
+/** A file path as a model sees it: each segment that fails the path-literal shape is shown as <seg>. */
+function shownPath(rel) {
+  return String(rel).split('/').map((g) => (g.length <= 40 && FILE_SEG.test(g) ? g : '<seg>')).join('/');
 }
 
 /** Is this SQL string kept? A setting name, a JSON key, a vocabulary word, a path or URL. */
@@ -860,11 +892,6 @@ function keepSql(raw, sig) {
   return t1.v === '(' && t2.t === 'id' && SQL_KEY_FUNCS.has(t2.v.toLowerCase());
 }
 
-const REGEX_WORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await', 'export', 'default']);
-const regexOk = (t) => t.t === 'start' || (t.t === 'p' && t.v !== ')' && t.v !== ']') || (t.t === 'id' && REGEX_WORDS.has(t.v));
-const JS_NUMBER = /0[xX][0-9a-fA-F_]+n?|0[bB][01_]+n?|0[oO][0-7_]+n?|(?:\d[\d_]*)?\.?\d[\d_]*(?:[eE][+-]?\d+)?n?/y;
-const JS_IDENT = /[A-Za-z_$\u0080-￿#][\w$\u0080-￿]*/y;
-
 /** A name made of fragments: from 6 characters with runs under 2 on average (nW8zB3q), from 12 under 2.5 (Tq7vR2mK9pLx4nW8). */
 function randomName(name) {
   const bare = name.replace(/^#/, '');
@@ -875,142 +902,129 @@ function randomName(name) {
   return avg < 2 || (bare.length >= 12 && avg < 2.5);
 }
 
-/** Lexes JS or TS. Returns { text, counts } or { error }. */
-function lexJs(src) {
-  const out = [];
-  const sig = [];
-  const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0 };
-  const push = (t, v, extra) => { sig.push({ t, v, ...extra }); if (sig.length > 8) sig.shift(); };
-  const stack = [];
-  const n = src.length;
-  let i = 0;
-  const fail = (why) => ({ error: why });
-  if (src.startsWith('#!')) { const e = src.indexOf('\n'); out.push(`// ${MARK.comment}`); i = e < 0 ? n : e; }
-  /** One template chunk from k: returns the index of its terminator and which one it is. */
-  const chunk = (k) => {
-    for (let j = k; j < n; j += 1) {
-      if (src[j] === '\\') { j += 1; continue; }
-      if (src[j] === '`') return { j, end: '`' };
-      if (src[j] === '$' && src[j + 1] === '{') return { j, end: '${' };
-    }
-    return null;
-  };
-  /** Emits template text from k, then its terminator. Returns the new index or null. */
-  const template = (k) => {
-    const r = chunk(k);
-    if (!r) return null;
-    const raw = src.slice(k, r.j);
-    counts.strings += raw ? 1 : 0;
-    if (raw === '' || shapeKept(raw)) { out.push(raw); if (raw) counts.kept += 1; } else out.push(MARK.str + nl(raw));
-    if (r.end === '`') { out.push('`'); push('str', raw); return r.j + 1; }
-    out.push('${');
-    stack.push(0);
-    push('p', '{');
-    return r.j + 2;
-  };
-  while (i < n) {
-    const c = src[i];
-    if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
-    if (c === '/' && src[i + 1] === '/') {
-      const e = src.indexOf('\n', i);
-      out.push(`// ${MARK.comment}`);
-      counts.comments += 1;
-      i = e < 0 ? n : e;
-      continue;
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      const e = src.indexOf('*/', i + 2);
-      if (e < 0) return fail('unterminated comment');
-      out.push(`/* ${MARK.comment} */${nl(src.slice(i, e))}`);
-      counts.comments += 1;
-      i = e + 2;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      for (;;) {
-        if (j >= n || src[j] === '\n') return fail('unterminated string');
-        if (src[j] === '\\') { j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2; continue; }
-        if (src[j] === c) break;
-        j += 1;
-      }
-      const raw = src.slice(i + 1, j);
-      let k = j + 1;
-      while (k < n && (src[k] === ' ' || src[k] === '\t')) k += 1;
-      const keep = keepJs(raw, sig, src[k]);
-      counts.strings += 1;
-      if (keep) { counts.kept += 1; out.push(c + raw + c); } else out.push(c + MARK.str + c + nl(raw));
-      push('str', raw);
-      i = j + 1;
-      continue;
-    }
-    if (c === '`') {
-      out.push('`');
-      const next = template(i + 1);
-      if (next === null) return fail('unterminated template');
-      i = next;
-      continue;
-    }
-    if (c === '}' && stack.length && stack[stack.length - 1] === 0) {
-      stack.pop();
-      out.push('}');
-      const next = template(i + 1);
-      if (next === null) return fail('unterminated template');
-      i = next;
-      continue;
-    }
-    if (c === '/' && regexOk(tok(sig, 1))) {
-      let j = i + 1;
-      let inClass = false;
-      for (;;) {
-        if (j >= n || src[j] === '\n') return fail('unterminated regex');
-        if (src[j] === '\\') { j += 2; continue; }
-        if (src[j] === '[') inClass = true;
-        else if (src[j] === ']') inClass = false;
-        else if (src[j] === '/' && !inClass) break;
-        j += 1;
-      }
-      let k = j + 1;
-      while (k < n && /[a-z]/.test(src[k])) k += 1;
-      out.push(`/${MARK.re}/${src.slice(j + 1, k)}`);
-      counts.regex += 1;
-      push('re', '');
-      i = k;
-      continue;
-    }
-    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
-      JS_NUMBER.lastIndex = i;
-      const m = JS_NUMBER.exec(src);
-      const lit = m ? m[0] : c;
-      const digits = lit.replace(/^0[xXbBoO]/, '').replace(/[^0-9a-fA-F]/g, '').length;
-      if (digits >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
-      push('num', lit);
-      i += lit.length;
-      continue;
-    }
-    if (c === '#' && i > 0 && /[\w$]/.test(src[i - 1])) return fail('not code');
-    JS_IDENT.lastIndex = i;
-    const id = JS_IDENT.exec(src);
-    if (id) {
-      // A name made of fragments, not words, is a value pasted as code: it is renamed.
-      const shown = randomName(id[0]) ? '<id>' : id[0];
-      out.push(shown);
-      push('id', shown);
-      i += id[0].length;
-      continue;
-    }
-    if (c === '{' && stack.length) stack[stack.length - 1] += 1;
-    if (c === '}' && stack.length) stack[stack.length - 1] -= 1;
-    const prev = tok(sig, 1);
-    out.push(c);
-    push('p', c, c === '[' ? { member: prev.t === 'id' || prev.v === ')' || prev.v === ']' || prev.t === 'str' } : undefined);
-    i += 1;
+/*
+ * JS and TS are read by the TypeScript parser, never by a hand lexer: whether a
+ * slash starts a regex, a < starts JSX or a backtick a template is the parser's
+ * call. It is loaded from a place the operator controls: the RED_BLUE_TYPESCRIPT
+ * path, else this script's own module resolution. Never from a target, whose
+ * node_modules would run its code in the process that holds the provider key.
+ * When it is absent, every JS and TS file is held.
+ */
+let tsLoaded = null;
+function typescript() {
+  if (tsLoaded) return tsLoaded.ts;
+  let ts = null;
+  try {
+    const where = process.env.RED_BLUE_TYPESCRIPT ? path.resolve(process.env.RED_BLUE_TYPESCRIPT) : require.resolve('typescript', { paths: [__dirname] });
+    const m = require(where);
+    if (m && typeof m.createSourceFile === 'function' && /^[5-9]\./.test(String(m.version))) ts = m;
+  } catch {
+    ts = null;
   }
-  if (stack.length) return fail('unterminated template');
+  tsLoaded = { ts };
+  return ts;
+}
+
+/**
+ * Reads JS or TS with the parser and rebuilds it from its tokens. Only keywords,
+ * punctuation and names are written as they are; every string, template text,
+ * number of six or more digits and regex body becomes a marker, every comment
+ * and anything else between tokens becomes a comment marker, and any other
+ * token kind becomes <tok>. A file that does not parse cleanly, holds JSX or an
+ * HTML-style comment is held. Returns { text, counts } or { error }.
+ */
+function lexJs(src, rel = 'file.ts') {
+  const ts = typescript();
+  if (!ts) return { error: 'no parser' };
+  const K = ts.SyntaxKind;
+  const kind = /\.[cm]?ts$/i.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(String(rel).split('/').pop() || 'file.ts', src, ts.ScriptTarget.Latest, true, kind);
+  if (!Array.isArray(sf.parseDiagnostics)) return { error: 'no diagnostics' };
+  if (sf.parseDiagnostics.length) return { error: 'does not parse' };
+  const leaves = [];
+  let jsx = false;
+  const walk = (n) => {
+    if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return;
+    if (/^Jsx/.test(K[n.kind] || '')) jsx = true;
+    const ch = n.getChildren(sf);
+    if (!ch.length) { if (n.end > n.getStart(sf)) leaves.push(n); return; }
+    for (const c of ch) walk(c);
+  };
+  walk(sf);
+  if (jsx) return { error: 'jsx' };
+  const counts = { strings: 0, kept: 0, comments: 0, numbers: 0, regex: 0, other: 0 };
+  const out = [];
+  let at = 0;
+  const gap = (to) => {
+    const g = src.slice(at, to);
+    out.push(g.replace(/\S[^\r\n]*/g, () => { counts.comments += 1; return `/* ${MARK.comment} */`; }));
+  };
+  const text = (inner) => (inner === '' || shapeKept(inner) ? (inner && (counts.kept += 1), inner) : MARK.str + nl(inner));
+  for (let k = 0; k < leaves.length; k += 1) {
+    const t = leaves[k];
+    const start = t.getStart(sf);
+    if (start < at) return { error: 'token order' };
+    const raw = src.slice(start, t.end);
+    const next = leaves[k + 1];
+    const adj = (a, b) => b && b.getStart(sf) === a.end;
+    // <!-- and a line-leading --> are comments in a script, and the parser reads them as operators.
+    if (t.kind === K.LessThanToken && adj(t, next) && next.kind === K.ExclamationToken && adj(next, leaves[k + 2]) && leaves[k + 2].kind === K.MinusMinusToken) return { error: 'html comment' };
+    if (t.kind === K.MinusMinusToken && adj(t, next) && next.kind === K.GreaterThanToken && /(?:^|\n)[ \t]*$/.test(src.slice(0, start))) return { error: 'html comment' };
+    gap(start);
+    at = t.end;
+    if (t.kind === K.Identifier || t.kind === K.PrivateIdentifier) {
+      out.push(randomName(raw) ? (raw[0] === '#' ? '#<id>' : '<id>') : raw);
+    } else if ((t.kind >= K.FirstKeyword && t.kind <= K.LastKeyword) || (t.kind >= K.FirstPunctuation && t.kind <= K.LastPunctuation)) {
+      out.push(raw);
+    } else if (t.kind === K.StringLiteral) {
+      const q = raw[0];
+      const inner = raw.slice(1, -1);
+      counts.strings += 1;
+      if (keepJs(ts, t, inner)) { counts.kept += 1; out.push(raw); } else out.push(q + MARK.str + q + nl(inner));
+    } else if (t.kind === K.NoSubstitutionTemplateLiteral) {
+      counts.strings += 1;
+      out.push(`\`${text(raw.slice(1, -1))}\``);
+    } else if (t.kind === K.TemplateHead) {
+      counts.strings += 1;
+      out.push(`\`${text(raw.slice(1, -2))}\${`);
+    } else if (t.kind === K.TemplateMiddle) {
+      counts.strings += 1;
+      out.push(`}${text(raw.slice(1, -2))}\${`);
+    } else if (t.kind === K.TemplateTail) {
+      counts.strings += 1;
+      out.push(`}${text(raw.slice(1, -1))}\``);
+    } else if (t.kind === K.NumericLiteral || t.kind === K.BigIntLiteral) {
+      const digits = raw.replace(/^0[xXbBoO]/, '').replace(/[^0-9a-fA-F]/g, '').length;
+      if (digits >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(raw);
+    } else if (t.kind === K.RegularExpressionLiteral) {
+      counts.regex += 1;
+      out.push(`/${MARK.re}/${raw.slice(raw.lastIndexOf('/') + 1).replace(/[^a-z]/g, '')}`);
+    } else {
+      counts.other += 1;
+      out.push(`<tok>${nl(raw)}`);
+    }
+  }
+  gap(src.length);
   return { text: out.join(''), counts };
 }
 
-/** Lexes SQL, Postgres dialect. A $$ body after AS or DO is code and is lexed again, any other is a string. */
+/** Is the next word the value of SET name TO / = in a SET or ALTER statement? */
+function setValue(stmt, t1) {
+  const head = stmt[0];
+  return (head === 'set' || head === 'alter') && stmt.includes('set') && t1.t !== 'str' && (String(t1.v).toLowerCase() === 'to' || t1.v === '=');
+}
+
+/** The LANGUAGE of a function or DO body: named before the body or after it, up to the next semicolon. DO defaults to plpgsql. */
+function bodyLanguage(stmt, src, after, word) {
+  const k = stmt.indexOf('language');
+  if (k >= 0 && stmt[k + 1]) return String(stmt[k + 1]).replace(/'/g, '').toLowerCase();
+  const end = src.indexOf(';', after);
+  const m = /\blanguage\s+'?([A-Za-z0-9_]+)/i.exec(src.slice(after, end < 0 ? src.length : end));
+  if (m) return m[1].toLowerCase();
+  return /^do$/i.test(word) ? 'plpgsql' : '';
+}
+
+/** Lexes SQL, Postgres dialect. A $$ body after AS or DO in sql or plpgsql is code and is lexed again; any other is a string. */
 function lexSql(src, depth = 0) {
   if (depth > 4) return { error: 'nested too deep' };
   const out = [];
@@ -1024,6 +1038,8 @@ function lexSql(src, depth = 0) {
   while (i < n) {
     const c = src[i];
     if (/\s/.test(c) || c === '﻿') { out.push(c); i += 1; continue; }
+    // psql meta-commands (\set, \copy, the \. that ends COPY data) are not SQL.
+    if (c === '\\') return fail('backslash');
     if (c === '-' && src[i + 1] === '-') {
       const e = src.indexOf('\n', i);
       out.push(`-- ${MARK.comment}`);
@@ -1071,7 +1087,8 @@ function lexSql(src, depth = 0) {
         j += 1;
       }
       const raw = src.slice(i + 1, j);
-      const keep = raw.length <= 63 && /^[a-z_][a-z0-9_.$-]*$/.test(raw);
+      // SET x = "value" takes the identifier as the value, so it is redacted like a bare word there.
+      const keep = !setValue(stmt, tok(sig, 1)) && raw.length <= 63 && /^[a-z_][a-z0-9_]*$/.test(raw) && wordish(raw.replace(/^_+/, ''));
       out.push(keep ? `"${raw}"` : `"${MARK.str}"${nl(raw)}`);
       push('id', raw);
       stmt.push(raw.toLowerCase());
@@ -1084,7 +1101,7 @@ function lexSql(src, depth = 0) {
       if (close < 0) return fail('unterminated dollar quote');
       const body = src.slice(i + tag[0].length, close);
       const before = tok(sig, 1);
-      if (before.t === 'id' && /^(?:as|do)$/i.test(before.v)) {
+      if (before.t === 'id' && /^(?:as|do)$/i.test(before.v) && /^(?:sql|plpgsql)$/.test(bodyLanguage(stmt, src, close + tag[0].length, before.v))) {
         const inner = lexSql(body, depth + 1);
         if (inner.error) return inner;
         for (const k of Object.keys(counts)) counts[k] += inner.counts[k];
@@ -1099,9 +1116,9 @@ function lexSql(src, depth = 0) {
       continue;
     }
     if (/[0-9]/.test(c)) {
-      const m = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(src.slice(i, i + 80));
+      const m = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)/.exec(src.slice(i, i + 200));
       const lit = m[0];
-      if (lit.replace(/\D/g, '').length >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
+      if (lit.replace(/^0[xXoObB]/, '').replace(/[^0-9a-fA-F]/g, '').length >= 6) { out.push(MARK.num); counts.numbers += 1; } else out.push(lit);
       push('num', lit);
       stmt.push(lit);
       i += lit.length;
@@ -1112,16 +1129,19 @@ function lexSql(src, depth = 0) {
       const word = w[0];
       const lw = word.toLowerCase();
       // A bare value after SET name TO / = in a SET or ALTER statement is a value, not a name.
-      const head = stmt[0];
-      const t1 = tok(sig, 1);
-      const isValue = (head === 'set' || head === 'alter') && stmt.includes('set') && t1.t !== 'str' && (t1.v.toLowerCase() === 'to' || t1.v === '=') && !SQL_SET_WORDS.has(lw);
-      if (isValue) { out.push(`'${MARK.str}'`); counts.strings += 1; } else out.push(word);
+      // COPY ... FROM stdin is followed by raw data rows, which no lexer can tell from code.
+      if (lw === 'stdin' && stmt[0] === 'copy') return fail('copy data');
+      const isValue = setValue(stmt, tok(sig, 1)) && !SQL_SET_WORDS.has(lw);
+      if (isValue) { out.push(`'${MARK.str}'`); counts.strings += 1; } else out.push(randomName(word) ? '<id>' : word);
       push('id', word);
       stmt.push(lw);
       i += word.length;
       continue;
     }
-    const op = /^[-+*/<>=~!@#%^&|`?]+/.exec(src.slice(i, i + 8));
+    // An operator ends where -- or /* begins: those start a comment, as in the Postgres lexer.
+    let oe = i;
+    while (oe < n && oe - i < 8 && /[-+*/<>=~!@#%^&|`?]/.test(src[oe]) && !(src[oe] === '-' && src[oe + 1] === '-') && !(src[oe] === '/' && src[oe + 1] === '*')) oe += 1;
+    const op = oe > i ? [src.slice(i, oe)] : null;
     if (op) { out.push(op[0]); push(op[0] === '=' ? 'p' : 'op', op[0]); stmt.push(op[0]); i += op[0].length; continue; }
     out.push(c);
     push('p', c);
@@ -1194,7 +1214,7 @@ function redactSource(rel, raw) {
     const kind = codeKind(rel);
     if (!kind || LOCKFILE.test(String(rel))) return { held: 'type', reason: heldType(rel) };
     if (typeof raw !== 'string') return { held: 'lexer', reason: 'not text' };
-    const lexed = kind === 'sql' ? lexSql(raw) : lexJs(raw);
+    const lexed = kind === 'sql' ? lexSql(raw) : lexJs(raw, String(rel));
     if (lexed.error) return { held: 'lexer', reason: lexed.error };
     if (lexed.text.split('\n').length !== raw.split('\n').length) return { held: 'lexer', reason: 'line count changed' };
     const s = scanPayload(lexed.text);
@@ -1394,7 +1414,7 @@ function populationOut(p) {
 function populationLine(p) {
   const ex = Object.entries(p.excluded).map(([k, n]) => `${n} ${k}`).join(', ');
   const types = Object.entries(p.heldBy.type).map(([k, n]) => `${n} ${k}`).join(', ') || 'none';
-  return `POPULATION: ${p.walked} files walked, excluded (${ex}), held by type (${types}), ${p.heldBy.lexer} held by the lexer, ${p.heldBy.shape} held for a secret shape, ${p.sent} sent, ${p.bytes} bytes, ${p.redactions} redactions, ${p.calls} calls, $${round(p.reservedUsd)} reserved, $${round(p.chargedUsd)} charged`;
+  return `POPULATION: ${p.walked} files walked, excluded (${ex}), held by type (${types}), ${p.heldBy.lexer} held by the lexer${typescript() ? '' : ' (no JS/TS parser: every JS and TS file is held; point RED_BLUE_TYPESCRIPT at a TypeScript 5 lib/typescript.js)'}, ${p.heldBy.shape} held for a secret shape, ${p.sent} sent, ${p.bytes} bytes, ${p.redactions} redactions, ${p.calls} calls, $${round(p.reservedUsd)} reserved, $${round(p.chargedUsd)} charged`;
 }
 
 /** Pulls the first JSON value out of a model answer, fenced or not. */
@@ -1930,19 +1950,29 @@ Report nothing you cannot point at. An empty array is a valid answer.`;
 async function modelFindings(run, target, walked) {
   const s = collectSurface(target, run.config.maxPayloadBytes, run.population, walked);
   if (!s.files.length) return { findings: [], note: 'no surface files to read' };
-  const prompt = `Target: ${target.name} (${target.kind}). ${target.surface || ''}\n\n${s.files.map((f) => `=== ${f.path}\n${f.text.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n')}`).join('\n\n')}`;
+  // The model sees each path through shownPath(); its answer is mapped back.
+  const shown = new Map();
+  const shownOf = new Map();
+  for (const f of s.files) {
+    let v = shownPath(f.path);
+    for (let k = 2; shown.has(v); k += 1) v = `${shownPath(f.path)}~${k}`;
+    shown.set(v, f.path);
+    shownOf.set(f.path, v);
+  }
+  const prompt = `Target: ${target.name} (${target.kind}). ${target.surface || ''}\n\n${s.files.map((f) => `=== ${shownOf.get(f.path)}\n${f.text.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n')}`).join('\n\n')}`;
   const text = await send(run, 'red', RED_SYSTEM, prompt, { files: s.files.length, target: target.name });
   if (text === null) return { findings: [], note: `dry run: ${s.files.length} files, ${s.bytes} bytes not sent` };
   const items = parseJsonAnswer(text);
-  const known = new Set(s.files.map((f) => f.path));
+
   const out = [];
   const sizeCut = run.population.excluded.size;
   const held = run.population.excluded.held;
   const unread = [sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null, held ? `${held} surface file(s) held (not code, not lexable, or a secret shape), so they were not sent` : null].filter(Boolean).join(', ') || null;
   if (!Array.isArray(items)) return { findings: [], note: ['model answer was not a JSON array', unread].filter(Boolean).join(', ') };
   for (const it of items) {
-    if (!it || !known.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
-    const f = { class: String(it.class || 'unspecified').slice(0, 60), severity: String(it.severity || 'medium'), path: it.path, line: Number(it.line) || 0, claim: String(it.claim || '').slice(0, 400), source: `model:${run.model}`, reproduction: { kind: 'evidence', path: it.path, line: Number(it.line) || 0, evidence: it.evidence.slice(0, 300) } };
+    if (!it || !shown.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
+    const real = shown.get(it.path);
+    const f = { class: String(it.class || 'unspecified').slice(0, 60), severity: String(it.severity || 'medium'), path: real, line: Number(it.line) || 0, claim: String(it.claim || '').slice(0, 400), source: `model:${run.model}`, reproduction: { kind: 'evidence', path: real, line: Number(it.line) || 0, evidence: it.evidence.slice(0, 300) } };
     if (it.probe && target.url) f.reproduction.probe = { method: 'GET', path: String(it.probe.path || '/') };
     out.push(f);
   }
@@ -2165,7 +2195,10 @@ async function blue(id, opts) {
       result.reason = rep.detail;
     } else {
       const code = target.kind === 'repo' && f.line ? excerpt(target.path, f.path, f.line, 40) : { numbered: '' };
-      const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(view, null, 2)}\n\nReproduction result: ${rep.detail}\n\n${code.numbered ? `=== ${f.path}\n${code.numbered}` : ''}`, { files: code.numbered ? 1 : 0, target: f.target });
+      // Blue sees the same masked path red saw, in the finding, the reproduction note and the header.
+      const mask = (v) => String(v).split(String(f.path)).join(shownPath(f.path));
+      const sent = JSON.parse(mask(JSON.stringify(view)));
+      const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(sent, null, 2)}\n\nReproduction result: ${mask(rep.detail)}\n\n${code.numbered ? `=== ${shownPath(f.path)}\n${code.numbered}` : ''}`, { files: code.numbered ? 1 : 0, target: f.target });
       if (text === null) {
         result.verdict = 'undecided';
         result.reason = 'dry run: blue payload not sent';
@@ -2430,4 +2463,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
+module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };

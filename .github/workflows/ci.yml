@@ -82,6 +82,11 @@ jobs:
         with:
           # node:sqlite (autodev-memory) is built in from Node 22.
           node-version: '22'
+      # The red-blue suites read JS and TS with the TypeScript parser, the repo's one
+      # devDependency. No lockfile is kept, so the version is pinned here and in
+      # package.json; --ignore-scripts runs no install hook.
+      - name: Install the pinned parser
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@5.9.3
       - name: Run test suites and validator
         run: npm test
       - name: Check every hook parses
@@ -202,4 +207,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      # The red-blue suites read JS and TS with the TypeScript parser, the repo's one
+      # devDependency. No lockfile is kept, so the version is pinned here and in
+      # package.json; --ignore-scripts runs no install hook.
+      - name: Install the pinned parser
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@5.9.3
       - run: npm run check:suites -- --shard ${{ matrix.part }}
