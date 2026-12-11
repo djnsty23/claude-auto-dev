@@ -321,14 +321,16 @@ function scanFile(f, size, cached, wsMs, stats) {
     // An entry at offset 0 has nothing to continue from, so it is read as new.
     if (cached && cached.offset > 0 && cached.offset <= size && fingerprint(f, cached.offset) === cached.fp) {
         entry = { offset: cached.offset, fp: cached.fp, rows: cached.rows, unkeyed: cached.unkeyed, best: new Map(cached.best) };
-        stats.cacheHits++;
     }
+    const continued = entry.offset > 0;
     // An unchanged file is not opened again.
-    if (entry.offset === size) return { entry, view: entry };
+    if (entry.offset === size) { if (continued) stats.cacheHits++; return { entry, view: entry }; }
     const { done, read, rest } = readFrom(f, entry.offset, entry, wsMs);
     stats.bytesRead += read;
     if (done !== entry.offset) entry.fp = fingerprint(f, done);
     entry.offset = done;
+    // Counted once the read succeeded, so a file that throws is only unreadable.
+    if (continued) stats.cacheHits++;
     let view = entry;
     if (rest && rest.indexOf('"usage"') >= 0) {
         view = { rows: entry.rows, unkeyed: entry.unkeyed, best: new Map(entry.best) };

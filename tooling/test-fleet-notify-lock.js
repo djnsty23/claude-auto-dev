@@ -164,6 +164,7 @@ try {
         try { m = JSON.parse(fs.readFileSync(marker(home), 'utf8')); } catch { /* asserted below */ }
         // A 0 ms deadline is already reached before the first transcript.
         check('...and its run marker records that the scan stopped', m && m.cutShort === 'fleet scan', JSON.stringify(m));
+        check('...with the milliseconds the scan took', m && m.ms && Number.isFinite(m.ms.scan), JSON.stringify(m));
     }
 
     // ---- the tripwire is not started when its timeout no longer fits ----

@@ -341,7 +341,7 @@ function clockItems() {
  * again next pass. The marker still records that the pass ran and where it
  * stopped, and keeps awakeSince, so the clock check does not read a sleep.
  */
-function cutShort(step, transcripts) {
+function cutShort(step, transcripts, ms) {
     console.log(`${new Date().toISOString()}  cut short at the ${DEADLINE_MS / 1000}s deadline during the ${step} `
         + `after ${transcripts} transcripts. Nothing sent, nothing pruned`);
     if (DRY) return 0;
@@ -349,7 +349,7 @@ function cutShort(step, transcripts) {
     try {
         fs.mkdirSync(path.dirname(MARKER), { recursive: true });
         fs.writeFileSync(MARKER, JSON.stringify({
-            at: new Date().toISOString(), cutShort: step, transcripts,
+            at: new Date().toISOString(), cutShort: step, transcripts, ms,
             awakeSince: last.awakeSince || new Date().toISOString(),
         }) + '\n');
     } catch { /* an unwritable marker must not stop the next pass */ }
@@ -365,10 +365,10 @@ function pass() {
     const ms = {};
     const timed = (step, fn) => { const t = Date.now(); try { return fn(); } finally { ms[step] = Date.now() - t; } };
     const fleet = timed('scan', () => scanFleet(DAYS, { deadline }));
-    if (fleet.cutShort) return cutShort('fleet scan', fleet.population.transcripts);
+    if (fleet.cutShort) return cutShort('fleet scan', fleet.population.transcripts, ms);
     const blocked = fleet.sessions.filter((s) => s.pending);
     const asks = timed('asks', () => askItems());
-    if (Date.now() >= deadline) return cutShort('worker asks', fleet.population.transcripts);
+    if (Date.now() >= deadline) return cutShort('worker asks', fleet.population.transcripts, ms);
     // No check after it: the tripwire starts only when its whole timeout fits,
     // so it ends by the deadline, and a run it already made (which advances
     // its own state) is never thrown away.
