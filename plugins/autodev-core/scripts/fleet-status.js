@@ -362,7 +362,7 @@ function scanFleet(days, { deadline = Infinity } = {}) {
             const p = path.join(d, f);
             let fst; try { fst = fs.statSync(p); } catch { continue; }
             if (fst.mtimeMs < cutoff) continue;
-            if (Date.now() > deadline) { cutShort = true; break scan; }
+            if (Date.now() >= deadline) { cutShort = true; break scan; }
             scannedFiles++;
 
             const rec = readTranscript(p);
