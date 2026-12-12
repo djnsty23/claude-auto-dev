@@ -101,6 +101,23 @@ function run(args, extraEnv = {}) {
 }
 const outDir = (n) => path.join(root, `out-${n}`);
 
+// The write denies cover ~/.claude and ~/.gemini, so a run that reports there could never save its result.
+{
+    const fakeHome = path.join(root, 'home');
+    const homeEnv = { USERPROFILE: fakeHome, HOME: fakeHome };
+    setScenario({});
+    for (const name of ['.claude', '.gemini']) {
+        const inside = run(['run', '--brief', brief, '--cwd', good, '--out', path.join(fakeHome, name, 'reports', 'x')], homeEnv);
+        check(`an --out inside ~/${name} is refused with 4 before agy starts`, inside.code === 4 && /REFUSED path: --out/.test(inside.out) && inside.rec === null, inside.out);
+    }
+    const beside = run(['run', '--brief', brief, '--cwd', good, '--out', path.join(fakeHome, '.claude-reports', 'x'), '--dry-run'], homeEnv);
+    check('an --out beside ~/.claude is accepted', beside.code === 0, beside.out);
+    fs.mkdirSync(path.join(root, '.claude'));
+    const inClaude = repo(path.join('.claude', 'clone'), 'claude/agy-in-claude');
+    const cwdIn = run(['run', '--brief', brief, '--cwd', inClaude, '--out', outDir('cwdin')], { USERPROFILE: root, HOME: root });
+    check('a --cwd inside ~/.claude is refused with 4', cwdIn.code === 4 && /REFUSED path: --cwd/.test(cwdIn.out) && cwdIn.rec === null, cwdIn.out);
+}
+
 // --help and bad input.
 let r = run(['--help']);
 check('--help exits 0 and prints usage', r.code === 0 && /usage: node agy-task\.js run/.test(r.out), r.out);
@@ -297,7 +314,9 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
 {
     const { spawn } = require('child_process');
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
-    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    // Off Windows a killed child stays a zombie until this process reaps it, which a synchronous wait never does.
+    const zombie = (pid) => process.platform !== 'win32' && /^Z/.test((spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout || '').trim());
+    const alive = (pid) => { try { process.kill(pid, 0); return !zombie(pid); } catch { return false; } };
     const wasAlive = alive(child.pid);
     lib.killTree(child.pid);
     let gone = false;

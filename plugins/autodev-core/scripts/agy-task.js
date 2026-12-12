@@ -58,7 +58,7 @@
  * EXIT
  *   0 agy finished with SUCCESS, 1 agy failed or the result is missing,
  *   2 indeterminate (bad input, unreadable quota, spawn error), 3 quota refused,
- *   4 the worktree or branch is not allowed.
+ *   4 the worktree, the branch or the --out directory is not allowed.
  */
 'use strict';
 
@@ -284,6 +284,16 @@ function worktreeRefusal(cwd) {
     return null;
 }
 
+/** null when agy may write in `dir`, else why not: a write deny beats the allow, so the run would end with no result.md. */
+function writeRefusal(dir, flag) {
+    const full = path.resolve(dir);
+    for (const name of ['.claude', '.gemini']) {
+        const rel = path.relative(path.join(home(), name), full);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return `${flag} ${fwd(full)} is inside ~/${name}, where agy may not write. Pick a directory outside it`;
+    }
+    return null;
+}
+
 function buildPrompt({ brief, rules, cwd, branch, resultFile, commitMsgFile }) {
     const parts = [
         'You are running headless for the autodev fleet. Nobody can answer a question during this run.',
@@ -476,6 +486,8 @@ async function cmdRun(o) {
     if (o.rules) { try { rules = fs.readFileSync(o.rules, 'utf8'); } catch { process.stderr.write(`agy-task: cannot read the rules ${o.rules}\n`); return 2; } }
     const wt = worktreeRefusal(cwd);
     if (wt) { process.stdout.write(`REFUSED worktree: ${wt}\n`); return 4; }
+    const unwritable = writeRefusal(cwd, '--cwd') || writeRefusal(out, '--out');
+    if (unwritable) { process.stdout.write(`REFUSED path: ${unwritable}\n`); return 4; }
     const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
 
     const before = readQuota(o.model);
