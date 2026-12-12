@@ -11,9 +11,9 @@
 // the branch is cut, the branch is rebased, and then a content edit, a mode
 // change and another rename target are made on top. Each is a separate head.
 //
-// THE PLANT: a copy of the subject with the patch-id comparison removed. The
-// three "the change moved" cases must go red on it, by name, and the rebase
-// case must stay green, so the plant is seen to hit that one comparison.
+// THE PLANTS: a copy of the subject with one check removed. Each must turn
+// exactly its own cases red, by name. With both patch-id comparisons gone, the
+// three "the change moved" cases go red and the rebase case stays green.
 
 'use strict';
 
@@ -63,6 +63,10 @@ const H2 = git(W, 'rev-parse', 'HEAD').stdout.trim();
 // The change moved: a content edit, a mode change and a rename, each on its own head from H2.
 write('a.txt', 'one\ntwo\nTHREE\n');
 const H_EDIT = commit('edit');
+// A whitespace-only edit: --stable ignores it, --verbatim does not.
+git(W, 'checkout', '-q', H2);
+write('a.txt', 'one\ntwo\n    three\n');
+const H_WS = commit('indent');
 git(W, 'checkout', '-q', H2);
 // The file's mode on disk follows the index, or on Linux (core.fileMode true) a.txt
 // stays modified and the next checkout aborts, building R1 on this head.
@@ -87,18 +91,18 @@ write('t.txt', 'rename me\nkeep this text\nand one more line\n');
 const R3 = commit('rename to t');
 git(W, 'checkout', '-q', 'main');
 
-const heads = { H1, H2, H_EDIT, H_MODE, R1, R2, R3 };
+const heads = { H1, H2, H_EDIT, H_WS, H_MODE, R1, R2, R3 };
 check('fixture: the tree is clean before the rename branches, so each starts from main', dirtyBeforeRenames === '', dirtyBeforeRenames);
-check('fixture: seven distinct heads', new Set(Object.values(heads)).size === 7 && Object.values(heads).every((h) => /^[0-9a-f]{40}$/.test(h)), JSON.stringify(heads));
+check('fixture: eight distinct heads', new Set(Object.values(heads)).size === 8 && Object.values(heads).every((h) => /^[0-9a-f]{40}$/.test(h)), JSON.stringify(heads));
 
 // Independent ids: plain git diff, without the subject's flags, through git patch-id.
 const pid = (h) => {
     const d = git(W, 'diff', `origin/main...${h}`).stdout;
-    const r = spawnSync('git', ['patch-id', '--stable'], { input: d, encoding: 'utf8', windowsHide: true });
+    const r = spawnSync('git', ['patch-id', '--verbatim'], { input: d, encoding: 'utf8', windowsHide: true });
     return String(r.stdout).trim().split(/\s+/)[0] || null;
 };
-check('fixture: the rebase keeps the id; the edit, the mode change and the other rename target each move it',
-    pid(H1) === pid(H2) && pid(H2) !== pid(H_EDIT) && pid(H2) !== pid(H_MODE) && pid(R1) === pid(R2) && pid(R1) !== pid(R3),
+check('fixture: the rebase keeps the id; the edit, the indent, the mode change and the other rename target each move it',
+    pid(H1) === pid(H2) && pid(H2) !== pid(H_EDIT) && pid(H2) !== pid(H_WS) && pid(H2) !== pid(H_MODE) && pid(R1) === pid(R2) && pid(R1) !== pid(R3),
     JSON.stringify(Object.fromEntries(Object.entries(heads).map(([k, h]) => [k, String(pid(h)).slice(0, 8)]))));
 
 // ---- the stubs -----------------------------------------------------------------
@@ -119,13 +123,13 @@ process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
     fs.appendFileSync(path.join(process.env.STUB_DIR, 'called'), 'x');
     const verdict = process.env.STUB_VERDICT || 'approve';
-    process.stdout.write(JSON.stringify({ verdict, findings: verdict === 'approve' ? [] : [{ severity: 'P1', file: 'a.txt', line: null, why: 'no test' }], checked_clean: ['logic'], acceptance: [] }));
+    process.stdout.write(JSON.stringify({ verdict, findings: verdict === 'approve' ? [] : [{ severity: 'P1', file: 'a.txt', line: null, why: 'no test' }], checked_clean: ['logic'], acceptance: JSON.parse(process.env.STUB_ACCEPT || '[]') }));
 });
 `);
 
 let n = 0;
 /** One subject run at head, writing to out. Returns { status, receipt, called, stderr }. */
-function run(head, out, { args = [], verdict = 'approve', subject = SUBJECT, pr = 9 } = {}) {
+function run(head, out, { args = [], verdict = 'approve', subject = SUBJECT, pr = 9, accept = [] } = {}) {
     const stubDir = path.join(root, `stub-${++n}`);
     fs.mkdirSync(stubDir, { recursive: true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -133,7 +137,7 @@ function run(head, out, { args = [], verdict = 'approve', subject = SUBJECT, pr 
     fs.writeFileSync(state, JSON.stringify({ pr: { baseRefName: 'main', body: 'Adds a line.', headRefName: 'feat', headRefOid: head } }));
     const env = {
         ...process.env, AUTODEV_GH_BIN: GH, CR_GH_STATE: state, AUTODEV_REVIEWER_CMD: `"${process.execPath}" "${REV}"`,
-        AUTODEV_REVIEWER_ENV: 'STUB_DIR,STUB_VERDICT', STUB_DIR: stubDir, STUB_VERDICT: verdict,
+        AUTODEV_REVIEWER_ENV: 'STUB_DIR,STUB_VERDICT,STUB_ACCEPT', STUB_DIR: stubDir, STUB_VERDICT: verdict, STUB_ACCEPT: JSON.stringify(accept),
     };
     const r = spawnSync(process.execPath, [subject, 'review', '--repo', REPO, '--pr', String(pr), '--head', head, '--repo-dir', W, '--out', out, ...args],
         { env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
@@ -222,17 +226,6 @@ for (const [label, { ok, detail }] of Object.entries(real)) check(label, ok, det
     const y = run(H2, path.join(root, 'elsewhere2', 'review.json'), { args: ['--reuse-dir', deep] });
     check('R10b. an approve two folders down is not searched', y.called && !y.receipt.reused_from, tell(y));
 }
-// R11. a forged receipt: a head that is not in the repo, carrying the right patch_id field, is not reused.
-{
-    const dir = path.join(root, 'forged');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'forged.json'), JSON.stringify({
-        schema: 1, repo: REPO, pr: 9, head: 'e'.repeat(40), reviewer: 'node', model: null, verdict: 'approve', reason: 'approved', patch_id: pid(H2),
-        findings: [], acceptance: [], checked_clean: [], story: null, diff_lines: 4, risk_classes: [], secret_scan: { ran: true, hits: 0 }, started_at: '2026-12-11T00:00:00.000Z', ms: 1, est_cost: null,
-    }));
-    const x = run(H2, path.join(dir, 'review-new.json'));
-    check('R11. a receipt whose patch_id field matches but whose head is not in the repo is not reused: the id comes from the commit', x.called && !x.receipt.reused_from, tell(x));
-}
 // R12. merge-lock accepts the reused receipt for the new head and refuses it for the old one.
 {
     const f = folderWithApprove('ml');
@@ -245,22 +238,91 @@ for (const [label, { ok, detail }] of Object.entries(real)) check(label, ok, det
 // R13. in-process: patchIdentity of an empty diff is null.
 check('R13. patchIdentity: an empty or blank diff has no id', cr.patchIdentity('') === null && cr.patchIdentity('\n') === null && cr.patchIdentity(null) === null);
 
-// ---- the plant -------------------------------------------------------------------
-{
-    const dir = path.join(root, 'plant', 'scripts');
+// ---- what else binds a reuse: whitespace, risk, the story, the recorded id ----------
+const prdFile = (name, crit) => {
+    const p = path.join(root, name);
+    fs.writeFileSync(p, JSON.stringify({ stories: { feat: { title: 'Adds a line', acceptance: crit, passes: null } } }));
+    return p;
+};
+const PRD_ONE = prdFile('prd-one.json', ['adds a line']);
+const PRD_TWO = prdFile('prd-two.json', ['adds a line', 'and a test for it']);
+const MET = [{ criterion: 'adds a line', met: true, evidence: 'a.txt' }];
+
+/** R14 to R17 against a subject. Returns { id: { ok, detail } }. */
+function binds(subject) {
+    const got = {};
+    const c = (id, label, ok, detail) => { got[id] = { label, ok, detail }; };
+    const k = () => `${subject === SUBJECT ? 'real' : 'plant'}-${++n}`;
+
+    const w = folderWithApprove(`ws-${k()}`, H1, { subject });
+    const ws = run(H_WS, path.join(w.dir, 'review-new.json'), { subject });
+    c('R14', 'a whitespace-only edit on top: the model is called again', w.src.status === 0 && ws.called && ws.receipt && !ws.receipt.reused_from, tell(ws));
+
+    const r = folderWithApprove(`risk-${k()}`, H1, { subject });
+    const rk = run(H2, path.join(r.dir, 'review-new.json'), { subject, args: ['--risk-lines', '1'] });
+    c('R15', 'a risk-class diff (over --risk-lines) is never reused, even when the change is the same', r.src.status === 0 && rk.called && rk.receipt && !rk.receipt.reused_from, tell(rk));
+
+    const p = folderWithApprove(`prd-${k()}`, H1, { subject, args: ['--prd', PRD_ONE], accept: MET });
+    const same = run(H2, path.join(p.dir, 'review-same.json'), { subject, args: ['--prd', PRD_ONE], accept: MET });
+    const moved = run(H2, path.join(p.dir, 'review-moved.json'), { subject, args: ['--prd', PRD_TWO], accept: MET });
+    c('R16a', 'the same story and criteria: reused (the control for R16)', p.src.status === 0 && !same.called && same.receipt && same.receipt.reused_from, tell(same));
+    c('R16', 'a criterion added to the story: the model is called again', moved.called && moved.receipt && !moved.receipt.reused_from, tell(moved));
+
+    const q = folderWithApprove(`rec-${k()}`, H1, { subject });
+    const src = path.join(q.dir, 'review-old.json');
+    const j = JSON.parse(fs.readFileSync(src, 'utf8'));
+    j.patch_id = 'f'.repeat(40);
+    fs.writeFileSync(src, JSON.stringify(j));
+    const rc = run(H2, path.join(q.dir, 'review-new.json'), { subject });
+    const fdir = path.join(root, `forged-${k()}`);
+    fs.mkdirSync(fdir, { recursive: true });
+    fs.writeFileSync(path.join(fdir, 'forged.json'), JSON.stringify({
+        schema: 1, repo: REPO, pr: 9, head: 'e'.repeat(40), reviewer: 'node', model: null, verdict: 'approve', reason: 'approved', patch_id: pid(H2), reuse_key: cr.reuseKey('main', null),
+        findings: [], acceptance: [], checked_clean: [], story: null, diff_lines: 4, risk_classes: [], secret_scan: { ran: true, hits: 0 }, started_at: '2026-12-11T00:00:00.000Z', ms: 1, est_cost: null,
+    }));
+    const fx = run(H2, path.join(fdir, 'review-new.json'), { subject });
+    c('R11', 'a receipt whose patch_id and reuse_key match but whose head is not in the repo is not reused: the id comes from the commit', fx.called && fx.receipt && !fx.receipt.reused_from, tell(fx));
+    c('R17', 'an approve whose recorded patch_id is not this change is not reused, though its head\'s commit matches', rc.called && rc.receipt && !rc.receipt.reused_from, tell(rc));
+    return got;
+}
+const bound = binds(SUBJECT);
+for (const [id, v] of Object.entries(bound)) check(`${id}. ${v.label}`, v.ok, v.detail);
+check('R18. reuseKey: the same base and story give one key; another base or another criterion gives another',
+    cr.reuseKey('main', null) === cr.reuseKey('main', null) && cr.reuseKey('main', null) !== cr.reuseKey('stable', null)
+    && cr.reuseKey('main', { id: 'feat', story: { acceptance: ['a'] } }) !== cr.reuseKey('main', { id: 'feat', story: { acceptance: ['a', 'b'] } }));
+
+/** A copy of the subject with one anchor replaced, beside the files it requires. */
+function plantCopy(name, swaps) {
+    const dir = path.join(root, name, 'scripts');
     fs.mkdirSync(path.join(dir, '..', 'hooks', 'fn'), { recursive: true });
     fs.mkdirSync(dir, { recursive: true });
-    for (const name of ['scripts/paid-key-guard.js', 'scripts/prd-states.js', 'scripts/outbound-secret-scan.js', 'hooks/fn/redact.mjs']) {
-        fs.copyFileSync(path.join(path.dirname(SUBJECT), '..', name), path.join(dir, '..', name));
+    for (const dep of ['scripts/paid-key-guard.js', 'scripts/prd-states.js', 'scripts/outbound-secret-scan.js', 'hooks/fn/redact.mjs']) {
+        fs.copyFileSync(path.join(path.dirname(SUBJECT), '..', dep), path.join(dir, '..', dep));
     }
-    const anchor = 'patchIdentity(old.diff) !== receipt.patch_id';
     const text = fs.readFileSync(SUBJECT, 'utf8');
-    const anchored = text.split(anchor).length === 2;
-    fs.writeFileSync(path.join(dir, 'cheap-review.js'), text.replace(anchor, 'false'));
-    const planted = cases(path.join(dir, 'cheap-review.js'));
+    fs.writeFileSync(path.join(dir, 'cheap-review.js'), swaps.reduce((t, [a, b]) => t.replace(a, b), text));
+    return { file: path.join(dir, 'cheap-review.js'), anchored: swaps.every(([a]) => text.split(a).length === 2) };
+}
+for (const p of [
+    { id: 'R14', what: '--stable in place of --verbatim', anchor: "['patch-id', '--verbatim']", to: "['patch-id', '--stable']" },
+    { id: 'R15', what: 'the risk check off', anchor: 'if (receipt.patch_id && !risks.length) {', to: 'if (receipt.patch_id) {' },
+    { id: 'R16', what: 'the reuse_key comparison off', anchor: ' || c.receipt.reuse_key !== receipt.reuse_key', to: '' },
+    { id: 'R17', what: 'the recorded patch_id comparison off', anchor: 'c.receipt.patch_id !== receipt.patch_id || ', to: '' },
+    { id: 'R11', what: 'the check of the old head\'s commit off', anchor: 'if (old.error || old.tooBig || patchIdentity(old.diff) !== receipt.patch_id) continue;', to: 'if (false) continue;' },
+]) {
+    const pc = plantCopy(`plant-${p.id}`, [[p.anchor, p.to]]);
+    const res = binds(pc.file);
+    const red = Object.entries(res).filter(([, v]) => !v.ok).map(([id]) => id);
+    check(`PLANT ${p.id}. with ${p.what}, exactly ${p.id} goes red`, pc.anchored && JSON.stringify(red) === JSON.stringify([p.id]), `anchored ${pc.anchored}, red ${JSON.stringify(red)}`);
+}
+
+// ---- the plant -------------------------------------------------------------------
+{
+    const pc = plantCopy('plant', [['patchIdentity(old.diff) !== receipt.patch_id', 'false'], ['c.receipt.patch_id !== receipt.patch_id || ', '']]);
+    const planted = cases(pc.file);
     const red = Object.entries(planted).filter(([, v]) => !v.ok).map(([k]) => k.split('.')[0]).sort();
-    check('PLANT. with the patch-id comparison removed, exactly R2, R3 and R4 go red and R1 stays green',
-        anchored && JSON.stringify(red) === JSON.stringify(['R2', 'R3', 'R4']), `anchored ${anchored}, red ${JSON.stringify(red)}`);
+    check('PLANT. with both patch-id comparisons removed, exactly R2, R3 and R4 go red and R1 stays green',
+        pc.anchored && JSON.stringify(red) === JSON.stringify(['R2', 'R3', 'R4']), `anchored ${pc.anchored}, red ${JSON.stringify(red)}`);
 }
 
 try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
