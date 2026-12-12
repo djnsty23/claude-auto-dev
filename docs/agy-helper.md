@@ -26,6 +26,7 @@ node agy-task.js run --brief <file> --cwd <clone> --out <dir> \
 ```
 
 - `--cwd` is a `git clone --local` on a `claude/agy-*` branch. A `git worktree` is refused: its git directory sits outside the folder and agy's sandbox cannot read it.
+- `--out` is outside `~/.claude` and `~/.gemini`. agy may not write there, so the run is refused with 4.
 - `--route` picks the model. Use `review` for adversarial review, `code` for overflow code and judgement, and `mechanical` for small, well-specified edits.
 - `--accept` is the acceptance command. agy-task runs it in the clone after agy returns. A non-zero exit fails the run and blocks `--pr`.
 
@@ -33,7 +34,7 @@ node agy-task.js run --brief <file> --cwd <clone> --out <dir> \
 
 | Field | Meaning |
 |---|---|
-| `exit` | 0 done, 1 failed, 2 indeterminate, 3 quota refused, 4 worktree refused |
+| `exit` | 0 done, 1 failed, 2 indeterminate, 3 quota refused, 4 worktree or path refused |
 | `agyStatus` | what agy itself reported. SUCCESS is not proof: read `accept` |
 | `commit` | the commit agy-task made from what agy left, or why it could not |
 | `accept` | `{cmd, exit, log, head}` of the acceptance command |
