@@ -20,9 +20,13 @@
  *   T11 a memory death in an EARLIER run of the same log, last run red   -> 1
  *   T12 a pool that could not start workers, out of memory, none failed  -> 2
  *   T13 --json prints the verdict object
+ *   T14 a death message in test output, no unhandled error counted        -> 1
+ *   T15 2 errors, one block naming two death messages, one other error   -> 1
+ *   T16 vitest ran twice in the step, the last run failed a test         -> 1
+ *   T17 a later run appended after the receipt never finished            -> 64
  *
- * PLANT. The subject is copied with the failed-count check removed, and
- * exactly T2 must go red.
+ * PLANTS. The subject is copied with one check removed, and exactly the
+ * cases that check alone decides must go red, by name.
  */
 'use strict';
 
@@ -43,6 +47,8 @@ const oom = '\n<--- Last few GCs --->\n#\n# Fatal process out of memory: Zone\n#
 const death = '⎯⎯ Unhandled Error ⎯⎯\nError: [vitest-pool]: Worker forks emitted error.\nCaused by: Error: Worker exited unexpectedly\n';
 const noStart = '⎯⎯ Unhandled Error ⎯⎯\nError: [vitest-pool]: Failed to start forks worker for test files src/a.test.ts.\nCaused by: Error: [vitest-pool-runner]: Timeout waiting for worker to respond\n';
 const other = '⎯⎯ Unhandled Error ⎯⎯\nTypeError: Cannot read properties of undefined (reading \'id\')\n';
+const twice = '⎯⎯ Unhandled Error ⎯⎯\nError: Worker terminated due to reaching memory limit: JS heap out of memory\nCaused by: Error: Worker exited unexpectedly\n';
+const vitestRun = (body, summary) => `${body}\n${summary}\n   Duration  12.00s\n`;
 const sum = (files, tests, errors) => ` Test Files  ${files}\n      Tests  ${tests}\n${errors ? `     Errors  ${errors} error${errors > 1 ? 's' : ''}\n` : ''}`;
 
 const CASES = [
@@ -60,6 +66,15 @@ const CASES = [
         vitest(`${oom}${death}`, sum('972 passed (973)', '16492 passed (16500)', 1), 1)
         + vitest(' × src/e.test.ts > e > fails', sum('1 failed | 972 passed (973)', '1 failed | 16491 passed (16500)', 0), 1), 1],
     ['T12', 'out of memory and the pool could not start 2 workers, none failed: 2', vitest(`${oom}${noStart}${noStart}`, sum('952 passed (957)', '15937 passed (16154)', 2), 1), 2],
+    ['T14', 'a death message printed by a test, but vitest counted no unhandled error: 1',
+        vitest(` ✓ src/pool.test.ts > logs "Worker exited unexpectedly" (2 tests)${oom}`, sum('973 passed (973)', '16500 passed (16500)', 0), 1), 1],
+    ['T15', '2 unhandled errors, one block naming two death messages, the other a TypeError: 1',
+        vitest(`${oom}${twice}${other}`, sum('972 passed (973)', '16492 passed (16500)', 2), 1), 1],
+    ['T16', 'vitest ran twice in the step: the first run only crashed, the last failed a test: 1',
+        vitest(vitestRun(`${oom}${death}`, sum('972 passed (973)', '16492 passed (16500)', 1)) + ' × src/f.test.ts > f > fails',
+            sum('1 failed | 40 passed (41)', '1 failed | 399 passed (400)', 0), 1), 1],
+    ['T17', 'a run that died of memory, then a later run appended with no receipt of its own: 64',
+        `${vitest(`${oom}${death}`, sum('972 passed (973)', '16492 passed (16500)', 1), 1)}${SHA}\n\n> shop@0.0.0 gate\n> npm run lint && npm run test\n`, 64],
 ];
 
 function runCases(subject) {
@@ -87,20 +102,30 @@ for (const [id, c] of Object.entries(real)) {
     if (ok) { passed++; console.log('PASS  T13. --json prints the verdict, the cause and the advice'); } else { failed++; console.log(`FAIL  T13. --json  (exit ${r.status}; ${String(r.stdout).slice(0, 200)})`); }
 }
 
-// PLANT: the failed-count check removed. Only T2 relies on it alone.
-{
-    const anchor = "if (/\\b\\d+ failed\\b/.test(files[1]) || /\\b\\d+ failed\\b/.test(tests[1])) {";
-    const src = fs.readFileSync(SUBJECT, 'utf8');
-    const dir = path.join(tmp, 'plant');
+// PLANTS: each removes one check. Exactly the named cases must go red.
+const PLANTS = [
+    { what: 'the failed-count check off', expect: ['T2', 'T16'],
+        anchor: "if (/\\b\\d+ failed\\b/.test(files[1]) || /\\b\\d+ failed\\b/.test(tests[1])) {", to: 'if (false) {' },
+    { what: 'the no-unhandled-error check off', expect: ['T14', 'T5'],
+        anchor: 'if (!errors) return red(', to: 'if (false) return red(' },
+    { what: 'deaths counted by message, not by block', expect: ['T15'],
+        anchor: 'blocks.filter((b) => WORKER_DEATH.test(b)).length', to: "(step.text.match(new RegExp(WORKER_DEATH.source, 'g')) || []).length" },
+    { what: 'the first summary read, not the last', expect: ['T16'],
+        anchor: "const all = [...text.matchAll(new RegExp(re.source, 'gm'))];\n    return all.length ? all[all.length - 1] : null;", to: "return text.match(new RegExp(re.source, 'm'));" },
+    { what: 'output after the last receipt ignored', expect: ['T17'],
+        anchor: 'unfinished: /\\S/.test(after)', to: 'unfinished: false' },
+];
+const src = fs.readFileSync(SUBJECT, 'utf8');
+PLANTS.forEach((p, i) => {
+    const label = `PLANT ${p.what}: exactly ${p.expect.join(' and ')} went red`;
+    if (src.split(p.anchor).length !== 2) { failed++; console.log(`FAIL  ${label}  (the anchor is not in the subject exactly once)`); return; }
+    const dir = path.join(tmp, `plant-${i}`);
     fs.mkdirSync(dir);
     const copy = path.join(dir, 'gate-triage.js');
-    if (src.split(anchor).length !== 2) { failed++; console.log('FAIL  PLANT: the anchor is not in the subject exactly once'); } else {
-        fs.writeFileSync(copy, src.replace(anchor, 'if (false) {'));
-        const res = runCases(copy);
-        const red = Object.entries(res).filter(([, c]) => !c.ok).map(([id]) => id);
-        if (JSON.stringify(red) === JSON.stringify(['T2'])) { passed++; console.log('PASS  PLANT the failed-count check off: exactly T2 went red'); } else { failed++; console.log(`FAIL  PLANT the failed-count check off: red ${red.join(', ') || 'none'}, expected T2`); }
-    }
-}
+    fs.writeFileSync(copy, src.replace(p.anchor, p.to));
+    const red = Object.entries(runCases(copy)).filter(([, c]) => !c.ok).map(([id]) => id).sort();
+    if (JSON.stringify(red) === JSON.stringify([...p.expect].sort())) { passed++; console.log(`PASS  ${label}`); } else { failed++; console.log(`FAIL  ${label}  (red ${red.join(', ') || 'none'})`); }
+});
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* Windows may hold a handle */ }
 console.log(`\n${passed} passed, ${failed} failed`);
