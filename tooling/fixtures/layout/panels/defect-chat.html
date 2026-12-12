@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>panels: defect chat</title>
+<style>
+  /* The defect class reported on a floating chat panel, rebuilt from the
+     panel's own CSS rules rather than from the detector:
+     - the panel is 440px from 700px, but the shared chat inside it keeps a
+       two-track grid keyed to the VIEWPORT (min-width 1024px), 7fr and 5fr,
+       and the second track's card is hidden, so the conversation fills the
+       left ~58% and the rest of the panel is empty;
+     - the reply row sits in that narrow track, so its textarea is left with
+       about 107px for text;
+     - a global ::-webkit-scrollbar rule draws a 10px bar on every scroller.
+     Below 1024px the grid does not apply and the column fills the panel. */
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: hsl(142 65% 38% / 0.5); border-radius: 5px; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: #111; color: #eee; min-height: 1200px; }
+  .chat { position: fixed; inset: 0; display: flex; flex-direction: column; background: #1b1b1f; z-index: 50; }
+  @media (min-width: 700px) {
+    .chat { inset: auto 24px 24px auto; width: 440px; height: 600px; border: 1px solid #333; border-radius: 12px; }
+  }
+  .head { display: flex; align-items: center; min-height: 72px; padding: 0 10px 0 24px; flex: none; }
+  .head h2 { flex: 1; margin: 0; font-size: 24px; }
+  .head button { min-height: 44px; padding: 0 14px; background: none; border: 0; color: inherit; font: inherit; }
+  .body { flex: 1; min-height: 0; padding: 0 24px 20px; }
+  .root { height: 100%; display: flex; flex-direction: column; gap: 16px; }
+  @media (min-width: 1024px) {
+    .root { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-template-rows: minmax(0, 1fr); }
+  }
+  .conv { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .card section { display: none; }
+  .log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 12px; }
+  .msg { max-width: 86%; padding: 8px 12px; border-radius: 12px; background: #2a2a30; margin: 0; }
+  .msg.user { align-self: flex-end; background: #1db954; color: #000; }
+  .reply { display: flex; align-items: flex-end; gap: 8px; border: 1px solid #555; border-radius: 8px; padding: 6px; }
+  .reply button { width: 44px; height: 44px; flex: none; border: 0; border-radius: 8px; background: #333; color: inherit; }
+  .reply textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 112px; resize: none; padding: 10px 8px; border: 0; background: none; color: inherit; font: inherit; }
+</style>
+</head>
+<body>
+  <main><h1>Describe your vibe</h1></main>
+  <div role="dialog" aria-label="Vibe chat" class="chat">
+    <div class="head"><h2>VIBE</h2><button type="button">Clear</button><button type="button">Close</button></div>
+    <div class="body">
+      <div class="root">
+        <div class="conv">
+          <div class="log">
+            <p class="msg">Evening! Golden hour playlist, dinner vibes, or something else entirely?</p>
+            <p class="msg user">synthwave for a night drive</p>
+            <p class="msg">Late-night synthwave for a long drive: neon, steady pulse, a little melancholy. Want it more upbeat or more dreamy?</p>
+            <p class="msg user">more dreamy please, and longer</p>
+            <p class="msg">Got it, that's on the card.</p>
+            <p class="msg user">add some FM-84</p>
+            <p class="msg">Noted.</p>
+            <p class="msg user">and a bit of Kavinsky</p>
+            <p class="msg">Added. Anything else before I build it?</p>
+            <p class="msg user">no vocals after midnight</p>
+            <p class="msg">Done.</p>
+          </div>
+          <div class="reply">
+            <button type="button" aria-label="Add an image">+</button>
+            <textarea aria-label="Chat message" placeholder="Describe a vibe, or ask anything"></textarea>
+            <button type="button" aria-label="Send">&gt;</button>
+          </div>
+        </div>
+        <div class="card"><section><textarea placeholder="Answer a question or type here"></textarea></section></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

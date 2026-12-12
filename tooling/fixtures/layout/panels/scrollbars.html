@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>panels: scrollbars</title>
+<style>
+  /* Four scrolling panels, one rule each, so each verdict has one cause:
+     A unstyled               a classic bar, thick
+     B ::-webkit-scrollbar 6px, thin
+     C ::-webkit-scrollbar 6px AND scrollbar-color set: Chrome 121+ then
+       ignores the webkit rule, so the classic bar comes back, thick
+     D scrollbar-width: thin  thin
+     E scrollbar-width: none  none */
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+  .p { position: fixed; top: 10px; width: 220px; height: 160px; overflow-y: auto; border: 1px solid #999; padding: 8px; background: #fff; }
+  .p div { height: 600px; }
+  #b::-webkit-scrollbar, #c::-webkit-scrollbar { width: 6px; }
+  #c { scrollbar-color: green transparent; }
+  #d { scrollbar-width: thin; }
+  #e { scrollbar-width: none; }
+</style>
+</head>
+<body>
+  <section role="dialog" aria-label="A" id="a" class="p" style="left:10px"><div>A unstyled</div></section>
+  <section role="dialog" aria-label="B" id="b" class="p" style="left:240px"><div>B webkit 6px</div></section>
+  <section role="dialog" aria-label="C" id="c" class="p" style="left:470px"><div>C webkit 6px and scrollbar-color</div></section>
+  <section role="dialog" aria-label="D" id="d" class="p" style="left:10px; top:200px"><div>D thin</div></section>
+  <section role="dialog" aria-label="E" id="e" class="p" style="left:240px; top:200px"><div>E none</div></section>
+</body>
+</html>

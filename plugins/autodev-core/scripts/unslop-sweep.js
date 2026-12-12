@@ -45,6 +45,7 @@ const crypto = require('crypto');
 const CHECKS = require('./layout-checks.js');
 const PROBE = require('./layout-probe.js');
 const SLIDERS = require('./slider-drift.js');
+const PANELS = require('./panel-slop.js');
 
 const DEFAULT_WIDTHS = [390, 414, 1280];
 const SHOT_MAX_HEIGHT = 6000;
@@ -56,6 +57,7 @@ const RULE_WEIGHT = {
     'GLUED-CONTROLS': 3, 'DOUBLE-BORDER': 3, 'NO-GUTTER': 3, 'SHORT-BAR': 2,
     'ROW-HEIGHT': 2, 'ROW-CENTER': 2, 'ROW-BORDER': 2, 'ROW-RADIUS': 2, 'ROW-PADDING': 2,
     'TAP-TARGET': 2, 'TRUNCATED-TEXT': 2, 'RHYTHM': 1, 'SLIDER-DRIFT': 3,
+    'CRUSHED-TEXT': 4, 'UNDERFILLED': 3, 'NATIVE-SCROLLBAR': 2,
 };
 // The overflow, occlusion and clipping family, counted together on the scorecard.
 const OOC = new Set(['DOC-SCROLL', 'OVERFLOW-CULPRIT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED']);
@@ -250,6 +252,15 @@ function slugOf(route) {
  * output, plus the axe count and pixel diff when the browser leg measured
  * them (null when it did not, which reads n/a, never 0).
  */
+// A panel leg that measured but found no open panel judged nothing: the state
+// failed to open, so its zero is not a fix. It reads NONE-OPEN, not MEASURED.
+// A page with no slider is a real answer, so the slider leg keeps MEASURED.
+function legStatus(c, emptyJudgesNothing) {
+    if (!c) return 'NOT-RUN';
+    if (c.status !== 'MEASURED') return 'UNMEASURED';
+    return emptyJudgesNothing && c.found === 0 ? 'NONE-OPEN' : 'MEASURED';
+}
+
 function scoreOf(result, extra) {
     const x = extra || {};
     if (!result || result.status !== 'MEASURED') {
@@ -263,6 +274,10 @@ function scoreOf(result, extra) {
         rules,
         ruleHits: result.findings.length,
         componentsMeasured: !!(result.counts && result.counts.components),
+        // Whether each optional leg ran. A leg that did not run reads 0 hits
+        // in `rules`, so compareScorecards() must know to set its codes aside.
+        panelsStatus: legStatus(result.counts && result.counts.panels, true),
+        slidersStatus: legStatus(result.counts && result.counts.sliders),
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
         ooc,
@@ -424,12 +439,33 @@ function compareScorecards(before, after, target) {
     let targetAfter = 0;
     const rises = [];
     const unmeasured = [];
+    const legsAside = [];
     for (const k of keys) {
-        const b = B.get(k);
-        const a = A.get(k);
+        let b = B.get(k);
+        let a = A.get(k);
         if (!b || !a || b.status !== 'MEASURED' || a.status !== 'MEASURED') {
             unmeasured.push({ key: k, before: b ? b.status : 'absent', after: a ? a.status : 'absent' });
             continue;
+        }
+        // A leg that did not measure on either side cannot prove a drop or
+        // hide a rise: its codes leave both sides of this pair. A scorecard
+        // older than the status fields reads as not measured.
+        const aside = [];
+        for (const leg of LEGS) {
+            const sb = b[leg.field] || 'unrecorded';
+            const sa = a[leg.field] || 'unrecorded';
+            if (sb === 'MEASURED' && sa === 'MEASURED') continue;
+            aside.push(...leg.codes);
+            legsAside.push({ key: k, leg: leg.name, before: sb, after: sa });
+        }
+        if (aside.length) {
+            // The row's total drops the set-aside codes too, so it agrees with the target sum.
+            const strip = (rules) => Object.fromEntries(Object.entries(rules || {}).filter(([c]) => !aside.includes(c)));
+            const total = (rules) => Object.values(rules).reduce((s, v) => s + v, 0);
+            const sb2 = strip(b.rules);
+            const sa2 = strip(a.rules);
+            b = Object.assign({}, b, { rules: sb2, ruleHits: b.ruleHits == null ? null : total(sb2) });
+            a = Object.assign({}, a, { rules: sa2, ruleHits: a.ruleHits == null ? null : total(sa2) });
         }
         const onTarget = !t.routes || t.routes.includes(b.route);
         const tb = sumRules(b.rules, t.codes);
@@ -456,9 +492,16 @@ function compareScorecards(before, after, target) {
     const counts = dropped && rises.length === 0;
     return {
         verdict: counts ? 'COUNTS' : dropped ? 'REGRESSED-ELSEWHERE' : 'NO-DROP',
-        counts, targetBefore, targetAfter, rises, unmeasured, rows,
+        counts, targetBefore, targetAfter, rises, unmeasured, legsAside, rows,
     };
 }
+
+// The optional legs whose codes compareScorecards() sets aside when a side
+// did not measure them.
+const LEGS = [
+    { name: 'panels', field: 'panelsStatus', codes: [...CHECKS.PANEL_CODES] },
+    { name: 'sliders', field: 'slidersStatus', codes: [CHECKS.CODES.SLIDER_DRIFT] },
+];
 
 // ---------------------------------------------------------------- blind pairs
 
@@ -561,7 +604,7 @@ const RUBRIC_RULES = {
     alignment: ['ROW-CENTER', 'NO-GUTTER', 'SHORT-BAR', 'OVERFLOW-CULPRIT'],
     'control-consistency': ['ROW-HEIGHT', 'ROW-BORDER', 'ROW-RADIUS', 'ROW-PADDING', 'GLUED-CONTROLS', 'DOUBLE-BORDER', 'TAP-TARGET'],
     'spacing-rhythm': ['RHYTHM', 'GLUED-CONTROLS', 'NO-GUTTER'],
-    unfinished: ['SHORT-BAR', 'TRUNCATED-TEXT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED', 'DOUBLE-BORDER'],
+    unfinished: ['SHORT-BAR', 'TRUNCATED-TEXT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED', 'DOUBLE-BORDER', 'CRUSHED-TEXT', 'UNDERFILLED', 'NATIVE-SCROLLBAR'],
     copy: ['TRUNCATED-TEXT', 'CLIPPED-TEXT'],
     hierarchy: [],
     'empty-error-states': [],
@@ -670,6 +713,15 @@ async function capture(page, url, width, opts) {
     if (o.shotPath) {
         const h = Math.min(SHOT_MAX_HEIGHT, (snapshot && snapshot.viewport && snapshot.viewport.scrollHeight) || 844);
         shot = await page.screenshot({ path: o.shotPath, fullPage: true, clip: { x: 0, y: 0, width, height: h }, animations: 'disabled' });
+    }
+    // Panels read the page as it stands, after the screenshot and before the
+    // slider leg clicks anything. A panel harvest that throws is UNMEASURED.
+    if (snapshot && o.panels !== false) {
+        try {
+            snapshot.panels = await PANELS.measurePanels(page, o.panelOptions);
+        } catch (e) {
+            snapshot.panels = { status: 'UNMEASURED', reason: 'panel leg failed: ' + String((e && e.message) || e).split('\n')[0], sha: PANELS.panelSha(), found: null, panels: [] };
+        }
     }
     // Sliders last: driving them clicks the page, which would change the
     // snapshot, the axe run and the screenshot above.
@@ -802,7 +854,7 @@ async function sweep(args) {
                     const shotPath = path.join(out, 'shots', label + '.png');
                     let cap;
                     try {
-                        cap = await capture(page, new URL(r.path, base).href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'] });
+                        cap = await capture(page, new URL(r.path, base).href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'], panels: !args['no-panels'] });
                     } catch (e) {
                         captures.push({ route: r.path, state: st.name, width, label, result: { status: 'UNMEASURED', reason: 'capture failed: ' + String(e.message || e).split('\n')[0], findings: [] } });
                         log(`  ${label}: capture failed`);
@@ -826,7 +878,7 @@ async function sweep(args) {
                         await dp.close();
                     }
                     captures.push({ route: r.path, state: st.name, width, label, redirectedTo, httpStatus: cap.status, shot: path.relative(out, shotPath).replace(/\\/g, '/'), result, axe: cap.axe, axeById: cap.axeById, pixelDiffPct });
-                    log(`  ${label}: ${result.status} ${result.findings ? result.findings.length : 0} findings${cap.axe != null ? `, axe ${cap.axe}` : ''}, ${sliderLine(result.counts && result.counts.sliders)}`);
+                    log(`  ${label}: ${result.status} ${result.findings ? result.findings.length : 0} findings${cap.axe != null ? `, axe ${cap.axe}` : ''}, ${sliderLine(result.counts && result.counts.sliders)}, ${panelLine(result.counts && result.counts.panels)}`);
                 }
                 await ctx.close();
             }
@@ -854,6 +906,15 @@ function sliderLine(c) {
     if (!c) return 'sliders not run';
     if (c.status !== 'MEASURED') return `sliders UNMEASURED (${c.reason})`;
     return `sliders found ${c.found}, measured ${c.measured}, skipped ${c.skipped}, unmeasured ${c.unmeasured}, drift ${c.drift}`;
+}
+
+/** One capture's panel population, printed so 0 panels never reads as clean by silence. */
+function panelLine(c) {
+    if (!c) return 'panels not run';
+    if (c.status !== 'MEASURED') return `panels UNMEASURED (${c.reason})`;
+    // Unread stylesheets and truncated panels are blind spots: say so.
+    const blind = [c.unreadSheets ? `${c.unreadSheets} stylesheet(s) unreadable, scrollbar widths there are guesses` : '', c.truncated ? `${c.truncated} panel(s) truncated at the item cap` : ''].filter(Boolean);
+    return `panels found ${c.found}: texts ${c.texts}, inputs ${c.inputs}, containers ${c.containers}, scrollers ${c.scrollers}; crushed ${c.crushed}, underfilled ${c.underfilled}, scrollbar ${c.scrollbar}${blind.length ? `; ${blind.join('; ')}` : ''}`;
 }
 
 function slimResult(r) {
@@ -936,6 +997,7 @@ function printReport(data, opts) {
             const cs = c.result.counts;
             if (!cs) return false;
             if (code === CHECKS.CODES.SLIDER_DRIFT) return !!(cs.sliders && cs.sliders.status === 'MEASURED');
+            if (CHECKS.PANEL_CODES.has(code)) return !!(cs.panels && cs.panels.status === 'MEASURED' && cs.panels.found > 0);
             if (key) return cs.components && cs.components[key] != null;
             return true;
         }).length;
@@ -950,6 +1012,13 @@ function printReport(data, opts) {
         const sc = at.map((c) => c.result.counts && c.result.counts.sliders).filter((x) => x && x.status === 'MEASURED');
         const sum = (k) => sc.reduce((n, x) => n + (x[k] || 0), 0);
         lines.push(`  ${w}: ${sc.length ? `${sum('found')} / ${sum('measured')} / ${sum('skipped')} / ${sum('unmeasured')} / ${sum('drift')}` : 'not run'} over ${sc.length} of ${at.length} captures`);
+    }
+    lines.push('panels per width (panels / texts / inputs / containers / scrollers; crushed / underfilled / scrollbar):');
+    for (const w of m.widths || []) {
+        const at = measured.filter((c) => c.width === w);
+        const pc = at.map((c) => c.result.counts && c.result.counts.panels).filter((x) => x && x.status === 'MEASURED');
+        const sum = (k) => pc.reduce((n, x) => n + (x[k] || 0), 0);
+        lines.push(`  ${w}: ${pc.length ? `${sum('found')} / ${sum('texts')} / ${sum('inputs')} / ${sum('containers')} / ${sum('scrollers')}; ${sum('crushed')} / ${sum('underfilled')} / ${sum('scrollbar')}` : 'not run'} over ${pc.length} of ${at.length} captures`);
     }
     const rows = rankFindings(caps);
     lines.push('');
@@ -987,6 +1056,12 @@ function printCompare(cmp) {
     }
     lines.push('');
     lines.push(`target: ${cmp.targetBefore} -> ${cmp.targetAfter}; rises elsewhere: ${cmp.rises.length}; unmeasured pairs: ${cmp.unmeasured.length}`);
+    const aside = cmp.legsAside || [];
+    if (aside.length) {
+        const byLeg = {};
+        for (const x of aside) byLeg[x.leg] = (byLeg[x.leg] || 0) + 1;
+        lines.push(`set aside (a leg not measured on one side, its codes left out of both): ${Object.entries(byLeg).map(([l, n]) => `${l} on ${n} pair(s)`).join(', ')}`);
+    }
     lines.push(`verdict: ${cmp.verdict}${cmp.counts ? ' (the fix counts)' : ' (the fix does NOT count)'}`);
     for (const r of cmp.rises) lines.push(`  rose: ${r}`);
     return lines.join('\n');
@@ -1039,7 +1114,7 @@ function usage() {
   sweep         --base <local url> [--root <app>] [--out <dir>] [--widths 390,414,1280]
                 [--sitemap ..] [--routes-file ..] [--max-routes 60] [--samples 1]
                 [--email-env NAME --password-env NAME] [--login-path /login] [--signed-in-all]
-                [--init-storage <json>] [--cookies name=value,..] [--baseline <earlier out>] [--playwright <dir>] [--axe <file>|--no-axe] [--no-sliders]
+                [--init-storage <json>] [--cookies name=value,..] [--baseline <earlier out>] [--playwright <dir>] [--axe <file>|--no-axe] [--no-sliders] [--no-panels]
                 [--sha <commit>] [--strict] [--quiet]
   report        <out> [--top 10] [--json]
   stories       <out> [--prd prd.json] [--write] [--sprint N]
@@ -1214,7 +1289,7 @@ module.exports = {
     discoverAppRoutes, findAppDir, isDynamic, patternRegex, parseSitemap, readRouteList, planRoutes,
     isLocalBase, findLoginSources, slugOf, scoreOf, rankFindings, componentOf, groupStories, mergeIntoPrd,
     flattenScorecard, compareScorecards, scorecardOf, makePairs, scorePairs, rng, validateVision, mergeVision,
-    contextOptions, loadBrowserDriver, capture, pixelDiff, signIn, sweep, printReport, printCompare, briefText, parseArgs, sliderLine,
+    contextOptions, loadBrowserDriver, capture, pixelDiff, signIn, sweep, printReport, printCompare, briefText, parseArgs, sliderLine, panelLine,
     RULE_WEIGHT, RUBRIC, RUBRIC_RULES, DEFAULT_WIDTHS,
 };
 

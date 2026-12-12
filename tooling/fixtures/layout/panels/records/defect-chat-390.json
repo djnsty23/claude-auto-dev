@@ -1,0 +1,98 @@
+{
+ "page": "defect-chat",
+ "width": 390,
+ "panels": {
+  "status": "MEASURED",
+  "reason": null,
+  "found": 1,
+  "controlGutter": 0,
+  "webkitRules": 1,
+  "unreadSheets": 0,
+  "panels": [
+   {
+    "sel": "div[aria-label=\"Vibe chat\"]",
+    "box": {
+     "x": 0,
+     "y": 0,
+     "w": 390,
+     "h": 844
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 72,
+      "lines": 2,
+      "w": 294,
+      "sample": "Evening! Golden hour playlist, dinner vi",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 115,
+      "lines": 4,
+      "w": 294,
+      "sample": "Late-night synthwave for a long drive: n",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div.root > div.conv > div.log > p.msg",
+      "chars": 39,
+      "lines": 2,
+      "w": 294,
+      "sample": "Added. Anything else before I build it?",
+      "ok": []
+     }
+    ],
+    "inputs": [
+     {
+      "kind": "textarea",
+      "sel": "textarea[aria-label=\"Chat message\"]",
+      "contentW": 208,
+      "w": 224,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": [],
+      "placeholder": {
+       "chars": 32,
+       "lines": 2,
+       "textW": 223,
+       "sample": "Describe a vibe, or ask anything"
+      }
+     }
+    ],
+    "containers": [],
+    "scrollers": [
+     {
+      "sel": "div.body > div.root > div.conv > div.log",
+      "axis": "y",
+      "gutterY": 0,
+      "gutterX": null,
+      "scrollbarWidth": "auto",
+      "scrollbarColor": "auto",
+      "webkit": {
+       "width": "10px",
+       "height": "10px",
+       "display": null,
+       "widthPx": 10,
+       "heightPx": 10
+      },
+      "ok": []
+     }
+    ],
+    "truncated": false,
+    "measured": {
+     "texts": 16,
+     "inputs": 1,
+     "containers": 5,
+     "scrollers": 1
+    }
+   }
+  ],
+  "sha": "db6adfb9417d"
+ }
+}

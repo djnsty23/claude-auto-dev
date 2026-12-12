@@ -1,0 +1,66 @@
+{
+ "page": "defect-crushed",
+ "width": 390,
+ "panels": {
+  "status": "MEASURED",
+  "reason": null,
+  "found": 1,
+  "controlGutter": 0,
+  "webkitRules": 0,
+  "unreadSheets": 0,
+  "panels": [
+   {
+    "sel": "div[aria-label=\"Vibe chat\"]",
+    "box": {
+     "x": 24,
+     "y": 460,
+     "w": 342,
+     "h": 360
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "div[aria-label=\"Vibe chat\"] > div.note > b",
+      "chars": 15,
+      "lines": 3,
+      "w": 44,
+      "sample": "Describe a vibe",
+      "ok": []
+     },
+     {
+      "kind": "text",
+      "sel": "div[aria-label=\"Vibe chat\"] > div.note > p",
+      "chars": 39,
+      "lines": 2,
+      "w": 242,
+      "sample": "Tip: name a mood, an era and an energy.",
+      "ok": []
+     }
+    ],
+    "inputs": [
+     {
+      "kind": "textarea",
+      "sel": "textarea[aria-label=\"Chat message\"]",
+      "contentW": 0,
+      "w": 16,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": []
+     }
+    ],
+    "containers": [],
+    "scrollers": [],
+    "truncated": false,
+    "measured": {
+     "texts": 6,
+     "inputs": 1,
+     "containers": 1,
+     "scrollers": 0
+    }
+   }
+  ],
+  "sha": "db6adfb9417d"
+ }
+}
