@@ -762,13 +762,16 @@ function gitDiff(dir, base, head) {
 }
 
 /**
- * The stable patch-id of a diff, or null for an empty diff or a git failure.
+ * The verbatim patch-id of a diff, or null for an empty diff or a git failure.
  * Rebasing a PR without touching its change keeps the id. A rename target, a
- * mode change or a binary edit moves it [measured 2026-12-11].
+ * mode change or a binary edit moves it [measured 2026-12-11]. So does a
+ * whitespace-only edit: --stable strips whitespace and gave one id for a
+ * dedented Python line and the original, --verbatim gives two [measured
+ * 2026-12-12, git 2.53 and 2.54]. The two flags cannot be combined.
  */
 function patchIdentity(diffText) {
     if (!diffText || !diffText.trim()) return null;
-    const r = spawnSync('git', ['patch-id', '--stable'], { input: diffText, cwd: os.tmpdir(), encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 });
+    const r = spawnSync('git', ['patch-id', '--verbatim'], { input: diffText, cwd: os.tmpdir(), encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 });
     if (r.error || r.status !== 0) return null;
     const id = String(r.stdout).trim().split(/\s+/)[0];
     return /^[0-9a-f]{40}$/.test(id) ? id : null;
@@ -799,7 +802,7 @@ function reuseCandidates(dir, { repo, pr, head }) {
         let r;
         try {
             if (fs.statSync(file).size > 1024 * 1024) continue;
-            r = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+            r = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
         } catch { continue; }
         if (!isObj(r) || r.schema !== SCHEMA || r.kind !== undefined || r.advisory !== undefined) continue;
         if (r.repo !== repo || String(r.pr) !== String(pr) || r.verdict !== 'approve') continue;
@@ -808,6 +811,16 @@ function reuseCandidates(dir, { repo, pr, head }) {
         out.push({ file, receipt: r });
     }
     return out.sort((a, b) => String(b.receipt.started_at).localeCompare(String(a.receipt.started_at)));
+}
+
+/**
+ * What an approval was graded against besides the diff: the base branch, the
+ * story id and its acceptance criteria. A reused approve must share it, so a
+ * retargeted PR or an edited story is reviewed again. Pure.
+ */
+function reuseKey(base, story) {
+    const crit = criteriaOf(story && story.story);
+    return crypto.createHash('sha256').update(JSON.stringify({ base, story: story ? story.id : null, crit })).digest('hex').slice(0, 32);
 }
 
 const countLines = (t) => (t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0);
@@ -858,6 +871,7 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
     } : {
         schema: SCHEMA, repo: o.repo, pr, head: o.head, reviewer: reviewerName(reviewer), model, verdict: 'escalate', reason: '',
         findings: [], acceptance: [], checked_clean: [], story: null, diff_lines: 0, risk_classes: [], secret_scan: { ran: false, hits: null }, started_at: startedAt.toISOString(), ms: 0, est_cost: null,
+        reuse_key: null,
     };
     let chars = 0;
     const seal = (verdict, reason) => {
@@ -894,12 +908,20 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
     if (receipt.diff_lines > maxLines) return seal('escalate', `diff-too-large: ${receipt.diff_lines} lines, over --max-lines ${maxLines}`);
     if (receipt.diff_lines === 0) return seal('escalate', `empty-diff: origin/${view.baseRefName}...${o.head.slice(0, 12)} has no changes`);
 
+    // Read before any reuse, so a reused approve is bound to the story as it stands now.
+    const prd = attack ? null : readPrd(o);
+    const story = prd ? findStory(prd, view.headRefName, view.body) : null;
+
     if (!attack) {
         receipt.patch_id = patchIdentity(d.diff);
+        receipt.reuse_key = reuseKey(view.baseRefName, story);
         // A rebase that left the change identical keeps its approval: one review per change set.
-        // The old head's id is computed here from its commit, never read from its receipt.
+        // Three ids must agree: the one the old receipt recorded for the diff it reviewed, the one
+        // computed here from the old head's commit, and this head's. The base, story and criteria
+        // it was graded against must be the same too.
         if (receipt.patch_id && !risks.length) {
             for (const c of reuse) {
+                if (c.receipt.patch_id !== receipt.patch_id || c.receipt.reuse_key !== receipt.reuse_key) continue;
                 const old = gitDiff(o['repo-dir'], view.baseRefName, c.receipt.head);
                 if (old.error || old.tooBig || patchIdentity(old.diff) !== receipt.patch_id) continue;
                 const r = c.receipt;
@@ -912,8 +934,6 @@ async function review(o, env = process.env, { mode = 'review' } = {}) {
         }
     }
 
-    const prd = attack ? null : readPrd(o);
-    const story = prd ? findStory(prd, view.headRefName, view.body) : null;
     const storyLine = story && { id: story.id, title: story.story && typeof story.story.title === 'string' ? story.story.title.slice(0, 200) : null };
     const criteria = criteriaOf(story && story.story).length;
 
@@ -986,10 +1006,11 @@ const HELP = `usage: node cheap-review.js review --repo OWNER/NAME --pr N --head
 
 A cheap-model review of one PR head, written as a receipt merge-lock.js can require.
 Exit 0 approve, 1 request_changes, 3 escalate, 2 indeterminate (no receipt written).
-Every receipt records the diff's git patch-id --stable. Before calling the model, an approve receipt for the same
-repo and PR at another head, in --reuse-dir (default: the folder of --out) or one folder below, is reused when the
-patch-id of its head, computed from the commit, equals this head's. The new receipt names reused_from and no model
-runs. A risk-class diff is never reused. --no-reuse always calls the model.
+Every receipt records the diff's git patch-id --verbatim and a reuse_key over the base branch, the story and its
+criteria. Before calling the model, an approve receipt for the same repo and PR at another head, in --reuse-dir
+(default: the folder of --out) or one folder below, is reused when its recorded patch_id and reuse_key equal this
+head's and the patch-id of its head, computed from the commit, does too. The new receipt names reused_from and no
+model runs. A risk-class diff is never reused. --no-reuse always calls the model.
 Fails closed to escalate: head mismatch, diff over --max-lines or empty, a prompt over ${MAX_PROMPT_BYTES} bytes, a credential in what would be sent, reviewer spawn failure,
 non-zero exit, timeout, invalid output, an unmet acceptance item, a P0 finding with approve,
 a reviewer that is not sandboxed or used a tool, or an approve on a risk-class diff (paid call, cron, queue or job, link token or signature, a file git shows as binary, over --risk-lines).
@@ -1029,7 +1050,7 @@ async function main(argv) {
 }
 
 module.exports = {
-    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, patchIdentity, reuseCandidates, SCHEMA, ATTACK, ATTACK_KIND, quoteInDiff,
+    validateReview, extractJson, buildPrompt, decide, riskClasses, applyRisk, childEnv, resolveReviewer, quietUpdater, buildInvocation, sandboxProblem, agyReply, splitArgv, spawnPlan, evidenceLinks, findStory, review, patchIdentity, reuseCandidates, reuseKey, SCHEMA, ATTACK, ATTACK_KIND, quoteInDiff,
 };
 
 if (require.main === module) main(process.argv.slice(2));
