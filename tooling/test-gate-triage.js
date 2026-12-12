@@ -24,6 +24,9 @@
  *   T15 2 errors, one block naming two death messages, one other error   -> 1
  *   T16 vitest ran twice in the step, the last run failed a test         -> 1
  *   T17 a later run appended after the receipt never finished            -> 64
+ *   T18 vitest ran twice: the first run failed a test, the last only died -> 1
+ *   T19 the first run died with 1 error, the last failed with no error    -> 1
+ *   T20 the last run's one error is a TypeError, a death named after it   -> 1
  *
  * PLANTS. The subject is copied with one check removed, and exactly the
  * cases that check alone decides must go red, by name.
@@ -75,6 +78,15 @@ const CASES = [
             sum('1 failed | 40 passed (41)', '1 failed | 399 passed (400)', 0), 1), 1],
     ['T17', 'a run that died of memory, then a later run appended with no receipt of its own: 64',
         `${vitest(`${oom}${death}`, sum('972 passed (973)', '16492 passed (16500)', 1), 1)}${SHA}\n\n> shop@0.0.0 gate\n> npm run lint && npm run test\n`, 64],
+    ['T18', 'vitest ran twice: the first run failed a test, the last run only had a worker die: 1',
+        vitest(vitestRun(' × src/g.test.ts > g > fails', sum('1 failed | 40 passed (41)', '1 failed | 399 passed (400)', 0)) + `${oom}${death}`,
+            sum('972 passed (973)', '16492 passed (16500)', 1), 1), 1],
+    ['T19', 'the first run had a worker die (1 error), the last run failed with no failed test and no error: 1',
+        vitest(vitestRun(`${oom}${death}`, sum('972 passed (973)', '16492 passed (16500)', 1)) + 'ERROR: Coverage for lines (71%) does not meet the threshold (80%)',
+            sum('41 passed (41)', '400 passed (400)', 0), 1), 1],
+    ['T20', 'the last run\'s one unhandled error is a TypeError, and a death message is printed after its summary: 1',
+        vitest(vitestRun(' ✓ src/h.test.ts (2 tests)', sum('41 passed (41)', '400 passed (400)', 0)) + `${oom}${other}`,
+            `${sum('972 passed (973)', '16492 passed (16500)', 1)}teardown: Worker exited unexpectedly\n`, 1), 1],
 ];
 
 function runCases(subject) {
@@ -104,14 +116,19 @@ for (const [id, c] of Object.entries(real)) {
 
 // PLANTS: each removes one check. Exactly the named cases must go red.
 const PLANTS = [
-    { what: 'the failed-count check off', expect: ['T2', 'T16'],
-        anchor: "if (/\\b\\d+ failed\\b/.test(files[1]) || /\\b\\d+ failed\\b/.test(tests[1])) {", to: 'if (false) {' },
-    { what: 'the no-unhandled-error check off', expect: ['T14', 'T5'],
+    { what: 'the failed-count check off', expect: ['T2', 'T18'],
+        anchor: 'if (failedSummary) {', to: 'if (false) {' },
+    { what: 'failed counts read from the last run only', expect: ['T18'],
+        anchor: 'step.text.match(/^ *(?:Test Files|Tests)', to: "(files[0] + '\\n' + tests[0]).match(/^ *(?:Test Files|Tests)" },
+    { what: 'the whole step read as one run', expect: ['T19'],
+        anchor: "const from = sums.length > 1 ? sums[sums.length - 2].index + sums[sums.length - 2][0].length : 0;\n    const summary = text.slice(at);",
+        to: 'const from = 0;\n    const summary = text;' },
+    { what: 'the last block not ended at its summary', expect: ['T20'],
+        anchor: 'i + 1 < heads.length ? heads[i + 1] : at', to: 'i + 1 < heads.length ? heads[i + 1] : text.length' },
+    { what: 'the no-unhandled-error check off', expect: ['T14', 'T19', 'T5'],
         anchor: 'if (!errors) return red(', to: 'if (false) return red(' },
-    { what: 'deaths counted by message, not by block', expect: ['T15'],
+    { what: 'deaths counted by message, not by block', expect: ['T15', 'T20'],
         anchor: 'blocks.filter((b) => WORKER_DEATH.test(b)).length', to: "(step.text.match(new RegExp(WORKER_DEATH.source, 'g')) || []).length" },
-    { what: 'the first summary read, not the last', expect: ['T16'],
-        anchor: "const all = [...text.matchAll(new RegExp(re.source, 'gm'))];\n    return all.length ? all[all.length - 1] : null;", to: "return text.match(new RegExp(re.source, 'm'));" },
     { what: 'output after the last receipt ignored', expect: ['T17'],
         anchor: 'unfinished: /\\S/.test(after)', to: 'unfinished: false' },
 ];

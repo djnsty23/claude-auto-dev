@@ -46,20 +46,25 @@ const RESOURCE = [
 const WORKER_DEATH = /Worker exited unexpectedly|Worker terminated due to reaching memory limit|Failed to start forks worker/;
 const UNHANDLED_BLOCK = /^[\s\u23AF-]*Unhandled Error[\s\u23AF-]*$/gm;
 
-/** The text of each "Unhandled Error" block, up to the next block or the summary. */
-function unhandledBlocks(text) {
-    const heads = [...text.matchAll(UNHANDLED_BLOCK)];
-    const summary = text.search(/^ *Test Files +/m);
-    return heads.map((h, i) => {
-        const end = i + 1 < heads.length ? heads[i + 1].index : (summary > h.index ? summary : text.length);
-        return text.slice(h.index, end);
-    });
-}
-
-/** The last match of a line pattern: a step that ran vitest twice reports on its last run. */
-function lastLine(text, re) {
-    const all = [...text.matchAll(new RegExp(re.source, 'gm'))];
-    return all.length ? all[all.length - 1] : null;
+/**
+ * The last vitest run in a step: its summary lines and its "Unhandled Error"
+ * blocks. A step can run vitest more than once, so the run starts after the
+ * previous "Test Files" summary and its blocks end at its own summary. Each
+ * block runs to the next block or to that summary. null when no summary.
+ */
+function lastVitestRun(text) {
+    const sums = [...text.matchAll(/^ *Test Files +[^\r\n]+$/gm)];
+    if (!sums.length) return null;
+    const at = sums[sums.length - 1].index;
+    const from = sums.length > 1 ? sums[sums.length - 2].index + sums[sums.length - 2][0].length : 0;
+    const summary = text.slice(at);
+    const heads = [...text.slice(from, at).matchAll(UNHANDLED_BLOCK)].map((h) => from + h.index);
+    return {
+        files: summary.match(/^ *Test Files +([^\r\n]+)$/m),
+        tests: summary.match(/^ *Tests +([^\r\n]+)$/m),
+        errors: summary.match(/^ *Errors +(\d+) errors?\b/m),
+        blocks: heads.map((h, i) => text.slice(h, i + 1 < heads.length ? heads[i + 1] : at)),
+    };
 }
 
 function lastRun(text) {
@@ -92,17 +97,19 @@ function triage(text) {
     const hit = RESOURCE.find((r) => r.re.test(step.text));
     if (!hit) return red('the failed step printed no memory or disk death');
     if (!/\bvitest\b/.test(step.name || '')) return red(`the ${hit.kind} death is in "${step.name || 'an unnamed step'}", which this cannot read for an independent failure`);
-    const files = lastLine(step.text, /^ *Test Files +([^\r\n]+)$/);
-    const tests = lastLine(step.text, /^ *Tests +([^\r\n]+)$/);
+    const last = lastVitestRun(step.text);
+    const files = last && last.files;
+    const tests = last && last.tests;
     if (!files || !tests) return red('vitest printed no summary, so what it did not run is unknown');
-    if (/\b\d+ failed\b/.test(files[1]) || /\b\d+ failed\b/.test(tests[1])) {
-        return red(`tests failed beside the ${hit.kind} death (${tests[1].trim()})`);
+    // A failed test in ANY run of the step keeps the red, not only in the last.
+    const failedSummary = step.text.match(/^ *(?:Test Files|Tests) +[^\r\n]*\b\d+ failed\b[^\r\n]*$/m);
+    if (failedSummary) {
+        return red(`tests failed beside the ${hit.kind} death (${failedSummary[0].trim()})`);
     }
     if (/^ *FAIL +\S/m.test(step.text)) return red(`a FAIL line beside the ${hit.kind} death`);
-    const errs = lastLine(step.text, /^ *Errors +(\d+) errors?\b/);
-    const errors = errs ? Number(errs[1]) : 0;
+    const errors = last.errors ? Number(last.errors[1]) : 0;
     if (!errors) return red(`vitest counted no unhandled error, so no worker death ended the run`);
-    const blocks = unhandledBlocks(step.text);
+    const blocks = last.blocks;
     const deaths = blocks.filter((b) => WORKER_DEATH.test(b)).length;
     if (blocks.length !== errors) return red(`vitest counted ${errors} unhandled error(s) but printed ${blocks.length}, so they cannot all be read`);
     if (errors > deaths) return red(`${errors} unhandled error(s), but only ${deaths} are workers that died`);
