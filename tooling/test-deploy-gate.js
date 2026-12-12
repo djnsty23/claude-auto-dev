@@ -300,6 +300,15 @@ expectRevertFlow('smoke exits 1', run({ env: { STUB_SMOKE_EXIT: '1' } }));
 
 // --------------------------------------------------------------- G9 TIMEOUT
 
+// One poll starts a process, and on a busy machine that start alone can outlast
+// the 800 ms budget, so a single poll is not yet evidence that polling stopped.
+// Only then is the case run again with a budget no process start can fill. A gate
+// that really gives up after one poll shows one poll there too, and stays red.
+function runToTimeout(opts) {
+    const r = run(opts);
+    return r.inspect.length >= 2 ? r : run({ ...opts, args: [...(opts.args || []), '--timeout-ms', '20000'] });
+}
+
 function expectTimeout(label, r) {
     check(`G9 ${label}: exit 3`, r.status === 3, `${r.status}\n${r.out}`);
     check(`G9 ${label}: the smoke command never ran`, r.smoke.length === 0, JSON.stringify(r.smoke));
@@ -308,14 +317,14 @@ function expectTimeout(label, r) {
     check(`G9 ${label}: nothing created`, r.git.length === 0 && r.gh.length === 0, JSON.stringify([r.git, r.gh]));
     check(`G9 ${label}: it kept polling`, r.inspect.length >= 2, String(r.inspect.length));
 }
-expectTimeout('still building', run({ inspect: [dep({ readyState: 'BUILDING' })] }));
-expectTimeout('production serves another sha', run({ inspect: [dep({ meta: { githubCommitSha: 'f'.repeat(40) } })] }));
-expectTimeout('the JSON carries no commit sha', run({ inspect: [{ url: 'x.example.test', target: 'production', readyState: 'READY' }] }));
-expectTimeout('the deployment is a preview (target null)', run({ inspect: [dep({ target: null })] }));
-expectTimeout('the JSON has no target field', run({ inspect: [{ url: 'x', readyState: 'READY', meta: { githubCommitSha: SHA } }] }));
-expectTimeout('the inspect output is not JSON', run({ inspect: ['not json at all'] }));
-expectTimeout('the inspect command fails', run({ env: { STUB_INSPECT_FAIL: '1' } }));
-expectTimeout('an empty object', run({ inspect: [{}] }));
+expectTimeout('still building', runToTimeout({ inspect: [dep({ readyState: 'BUILDING' })] }));
+expectTimeout('production serves another sha', runToTimeout({ inspect: [dep({ meta: { githubCommitSha: 'f'.repeat(40) } })] }));
+expectTimeout('the JSON carries no commit sha', runToTimeout({ inspect: [{ url: 'x.example.test', target: 'production', readyState: 'READY' }] }));
+expectTimeout('the deployment is a preview (target null)', runToTimeout({ inspect: [dep({ target: null })] }));
+expectTimeout('the JSON has no target field', runToTimeout({ inspect: [{ url: 'x', readyState: 'READY', meta: { githubCommitSha: SHA } }] }));
+expectTimeout('the inspect output is not JSON', runToTimeout({ inspect: ['not json at all'] }));
+expectTimeout('the inspect command fails', runToTimeout({ env: { STUB_INSPECT_FAIL: '1' } }));
+expectTimeout('an empty object', runToTimeout({ inspect: [{}] }));
 {
     const r = run({ inspect: [dep({ readyState: 'BUILDING' })] });
     check('G9 the timeout reason names the last thing seen', verdicts(r)[0] && /BUILDING/.test(verdicts(r)[0].reason), JSON.stringify(verdicts(r)));
