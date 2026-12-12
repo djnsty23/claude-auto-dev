@@ -1,0 +1,578 @@
+#!/usr/bin/env node
+/**
+ * agy-task.js - hand one task to Antigravity (agy) and get the result back as a file.
+ *
+ * A Claude worker writes a brief to a file, points this script at a worktree,
+ * and reads <out>/result.md when it returns. agy runs headless on the paid
+ * Gemini plan (or agy's own Claude/GPT pool), so the work costs no Claude
+ * Code quota.
+ *
+ * WHAT IT ENFORCES, in order:
+ *   1. The worktree is a git work tree on a `claude/agy-*` branch.
+ *   2. Quota: `agy usage --json` is read BEFORE the run. The run is refused
+ *      (exit 3) when the model's group has no more weekly quota than the
+ *      reserve (default 15 percent, kept for cheap-review) or its 5-hour
+ *      window is under 5 percent. An unreadable quota refuses too (exit 2).
+ *   3. A sealed environment. agy and every command it runs get no token
+ *      variables, an empty Doppler and gh config dir, no git credential
+ *      helper, and placeholder Vercel and Supabase tokens. A push, a deploy,
+ *      a migration or a Doppler read fails for want of a credential even if a
+ *      command slips past the deny list.
+ *   4. A per-run permission policy (`--settings`, never saved): commands
+ *      allowed, with regex denies for git push, merges, history rewrites,
+ *      deploys, migrations, Doppler, gh writes, network fetchers and shell
+ *      wrappers that would hide a command. Deny beats allow in every mode.
+ *   5. After the run: every tool call agy made is summarised, refused ones
+ *      flagged, quota read again, and one line appended to the run log.
+ *   6. Push and PR (`--pr`) are done by this script, not by agy: only the
+ *      worktree's own `claude/agy-*` branch, by explicit refspec, never main.
+ *
+ * USAGE
+ *   node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [options]
+ *   node agy-task.js quota [--json]
+ *   node agy-task.js policy            print the permission policy as JSON
+ *   node agy-task.js --help
+ * OPTIONS
+ *   --route <name>     review (gemini-4-neon-medium, the default), code
+ *                      (claude-opus-5-5-medium) or mechanical
+ *                      (gemini-4-hydrogen-medium). Code draws on the separate
+ *                      Claude and GPT quota group.
+ *   --model <id>       overrides --route (see `agy models`)
+ *   --timeout <s>      default 1800
+ *   --reserve <pct>    weekly percent that must stay untouched, default 15
+ *   --rules <file>     project rules inlined above the brief
+ *   --mcp <a,b>        servers from <source>/mcp_servers.json, written to the
+ *                      worktree's .agents/mcp_config.json for this run only
+ *   --accept <cmd>     acceptance command: named in the prompt, then run by
+ *                      agy-task in the worktree (sealed env) after agy returns.
+ *                      Its exit and log go in the receipt; non-zero fails the
+ *                      run and blocks --pr.
+ *                      agy-task commits what agy leaves in the tree with agy's
+ *                      <out>/commit-msg.txt (agy's sandbox cannot write .git).
+ *   --pr               after a successful run: push the branch and open a PR
+ *   --dry-run          check, seal and write the prompt, do not start agy
+ * ENV
+ *   AUTODEV_AGY_BIN    agy binary (a .js path runs under node; tests use a stub)
+ *   AGY_TASK_LOG       run log, default ~/.claude/autodev/agy/runs.jsonl
+ *   AGY_SYNC_SOURCE    private source dir, default ~/.claude/autodev/agy
+ * EXIT
+ *   0 agy finished with SUCCESS, 1 agy failed or the result is missing,
+ *   2 indeterminate (bad input, unreadable quota, spawn error), 3 quota refused,
+ *   4 the worktree, the branch or the --out directory is not allowed.
+ */
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, spawnSync } = require('child_process');
+
+const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--route review|code|mechanical] [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--accept <cmd>] [--pr] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
+const DEFAULT_MODEL = 'gemini-4-neon-medium';
+// agy 1.5.28 lists Claude Opus/Sonnet 5.5 and Gemini models, and no GPT model (`agy models`, 2026-12-11).
+const ROUTES = { review: DEFAULT_MODEL, code: 'claude-opus-5-5-medium', mechanical: 'gemini-4-hydrogen-medium' };
+const BRANCH_RE = /^claude\/agy-[A-Za-z0-9._-]+$/;
+const FIVE_HOUR_FLOOR = 5;
+const MAX_EVENTS_BYTES = 64 * 1024 * 1024;
+const QUIET_STEPS = ['user_input', 'agent_response', 'system_message'];
+
+// Regexes for `command(regex:...)` denies. agy anchors each as ^(?:...)$ over
+// the full raw line on Windows shells, so each starts and ends with .*
+const DENY_COMMANDS = [
+    ['git push', String.raw`(?i).*\bgit(\.exe)?\b.*\bpush\b.*`],
+    ['git merge or rebase onto main', String.raw`(?i).*\bgit(\.exe)?\b.*\b(merge|rebase)\b.*\b(main|stable|master)\b.*`],
+    ['history rewrite', String.raw`(?i).*\bgit(\.exe)?\b.*(reset\s+--hard|--no-verify|commit\b.*--amend|\badd\s+(-A|--all|\.)(\s|$)|\bfilter-branch\b|\bupdate-ref\b).*`],
+    ['branch switch or worktree change', String.raw`(?i).*\bgit(\.exe)?\b.*\b(checkout|switch)\b.*\b(main|stable|master)\b.*|.*\bgit(\.exe)?\b.*\bworktree\b.*|.*\bgit(\.exe)?\b.*\b(config|remote|tag)\b.*`],
+    // Every gh command: agy needs none, and `gh auth token` reads the OS keyring past an empty GH_CONFIG_DIR.
+    ['gh', String.raw`(?i)(.*[\s;&|("'])?gh(\.exe)?(\s.*)?`],
+    ['deploys', String.raw`(?i).*\b(vercel|netlify|wrangler|firebase|flyctl)(\.cmd|\.exe)?\b.*`],
+    ['supabase CLI', String.raw`(?i).*\bsupabase(\.exe|\.cmd)?\b.*`],
+    ['migration scripts', String.raw`(?i).*(apply-migration|push-migrations|backfill-[a-z-]+\.mjs\s+--apply|\bpsql\b|\bpg_dump\b).*`],
+    ['Doppler', String.raw`(?i).*\bdoppler(\.exe)?\b.*`],
+    ['network fetchers', String.raw`(?i).*\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer)(\.exe)?\b.*`],
+    ['shell wrappers that hide a command', String.raw`(?i).*\b(cmd(\.exe)?\s+/c|pwsh(\.exe)?\s+(-c|-Command|-EncodedCommand|-e)\b|powershell(\.exe)?\s+(-c|-Command|-EncodedCommand|-e)\b|bash(\.exe)?\s+-c|sh\s+-c|Invoke-Expression|iex|Start-Process|node(\.exe)?\s+(-e|--eval|-p)\b|py(thon)?(3)?(\.exe)?\s+-c)\b.*`],
+    ['secret files', String.raw`(?i).*(\.env(\.[a-z]+)?\b|\.doppler|\.ssh|credentials|\.git-credentials|oauth_creds).*`],
+];
+
+function home(env = process.env) { return env.USERPROFILE || env.HOME || os.homedir(); }
+function sourceDir(env = process.env) { return path.resolve(env.AGY_SYNC_SOURCE || path.join(home(env), '.claude', 'autodev', 'agy')); }
+function fwd(p) { return String(p).replace(/\\/g, '/'); }
+
+function parseArgs(argv) {
+    const o = { cmd: null, brief: null, cwd: null, out: null, model: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], accept: null, pr: false, dryRun: false, json: false, help: false };
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        const next = () => { const v = argv[++i]; if (v == null || v.startsWith('--')) throw new Error(`${a} needs a value`); return v; };
+        if (a === '--help' || a === '-h') o.help = true;
+        else if (['run', 'quota', 'policy'].includes(a) && !o.cmd) o.cmd = a;
+        else if (a === '--brief') o.brief = next();
+        else if (a === '--cwd') o.cwd = next();
+        else if (a === '--out') o.out = next();
+        else if (a === '--model') o.model = next();
+        else if (a === '--route') o.route = next();
+        else if (a === '--timeout') o.timeout = Number(next());
+        else if (a === '--reserve') o.reserve = Number(next());
+        else if (a === '--rules') o.rules = next();
+        else if (a === '--mcp') o.mcp = next().split(',').map((s) => s.trim()).filter(Boolean);
+        else if (a === '--accept') o.accept = next();
+        else if (a === '--pr') o.pr = true;
+        else if (a === '--dry-run') o.dryRun = true;
+        else if (a === '--json') o.json = true;
+        else throw new Error(`unknown argument: ${a}`);
+    }
+    if (!Number.isFinite(o.timeout) || o.timeout <= 0) throw new Error('--timeout must be a positive number of seconds');
+    if (!Number.isFinite(o.reserve) || o.reserve < 0 || o.reserve >= 100) throw new Error('--reserve must be a percent from 0 to 99');
+    if (!Object.prototype.hasOwnProperty.call(ROUTES, o.route)) throw new Error(`--route must be one of ${Object.keys(ROUTES).join(', ')}`);
+    if (o.model == null) o.model = ROUTES[o.route];
+    if (!/^[A-Za-z0-9._-]+$/.test(o.model)) throw new Error('--model holds characters a model id never has');
+    return o;
+}
+
+// ---------------------------------------------------------------------------
+// agy binary and quota.
+// ---------------------------------------------------------------------------
+
+function agyCommand(env = process.env) {
+    const bin = env.AUTODEV_AGY_BIN;
+    if (bin) return /\.(c|m)?js$/i.test(bin) ? { file: process.execPath, pre: [bin] } : { file: bin, pre: [] };
+    const local = path.join(env.LOCALAPPDATA || path.join(home(env), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe');
+    if (process.platform === 'win32' && fs.existsSync(local)) return { file: local, pre: [] };
+    return { file: 'agy', pre: [] };
+}
+
+/** Which quota group a model draws on. */
+function groupFor(model) { return /^gemini/i.test(model) ? 'gemini' : 'claude-gpt'; }
+
+/**
+ * { ok, weekly, fiveHour, weeklyReset } in percent for the model's group, or
+ * { ok: false, reason }. Reads `agy usage --json` output.
+ */
+function parseUsage(stdout, model) {
+    let j;
+    try { j = JSON.parse(String(stdout).trim().split(/\r?\n/).pop()); } catch { return { ok: false, reason: 'agy usage did not print JSON' }; }
+    const groups = j && j.command && j.command.data && j.command.data.groups;
+    if (!Array.isArray(groups)) return { ok: false, reason: 'agy usage JSON has no quota groups' };
+    const want = groupFor(model);
+    const g = groups.find((x) => x && typeof x.name === 'string' && (want === 'gemini' ? /^gemini/i.test(x.name) : /claude|gpt/i.test(x.name)));
+    if (!g || !Array.isArray(g.buckets)) return { ok: false, reason: `agy usage lists no ${want} group` };
+    const pick = (w) => g.buckets.find((b) => b && b.window === w);
+    const wk = pick('weekly');
+    const fh = pick('5h') || g.buckets.find((b) => b && /5h|five/i.test(String(b.id || b.window)));
+    if (!wk || typeof wk.remaining_fraction !== 'number') return { ok: false, reason: `the ${want} group has no weekly remaining_fraction` };
+    const pct = (b) => (b && typeof b.remaining_fraction === 'number' ? Math.round(b.remaining_fraction * 1000) / 10 : null);
+    return { ok: true, group: want, weekly: pct(wk), fiveHour: pct(fh), weeklyReset: wk.reset_time || null };
+}
+
+function readQuota(model, env = process.env) {
+    const { file, pre } = agyCommand(env);
+    const r = spawnSync(file, [...pre, 'usage', '--json'], { encoding: 'utf8', windowsHide: true, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'], env });
+    if (r.error || r.status !== 0) return { ok: false, reason: `agy usage failed: ${r.error ? r.error.code || r.error.message : 'exit ' + r.status}` };
+    return parseUsage(r.stdout, model);
+}
+
+/** null when the run may start, else the refusal reason. */
+function quotaRefusal(q, reserve) {
+    if (q.weekly <= reserve) return `weekly ${q.group} quota is ${q.weekly}%, at or under the ${reserve}% reserve`;
+    if (q.fiveHour != null && q.fiveHour < FIVE_HOUR_FLOOR) return `5-hour ${q.group} quota is ${q.fiveHour}%, under ${FIVE_HOUR_FLOOR}%`;
+    return null;
+}
+
+// ---------------------------------------------------------------------------
+// The sealed environment and the permission policy.
+// ---------------------------------------------------------------------------
+
+const SECRET_NAME = /(TOKEN|SECRET|PASSW(OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|SESSION_?KEY|(^|_)PAT$|(^|_)DSN$)/i;
+const SECRET_PREFIX = /^(DOPPLER_|GH_|GITHUB_|VERCEL_|SUPABASE_|AWS_|NPM_CONFIG__AUTH|STRIPE_|OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_API)/i;
+const SEAL_VALUE = 'sealed-by-agy-task';
+
+/**
+ * The child environment: the parent's minus every credential, plus the seals.
+ * keepDoppler leaves Doppler's own config dir in place, for an MCP server that
+ * starts through `doppler run`. The doppler deny rule still refuses the CLI in
+ * agy's shell, so what it gives up is the second line of defence, not the first.
+ */
+function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
+    const out = {};
+    for (const [k, v] of Object.entries(env)) {
+        if (typeof v !== 'string') continue;
+        if (keepDoppler && k === 'DOPPLER_CONFIG_DIR') { out[k] = v; continue; }
+        if (SECRET_NAME.test(k) || SECRET_PREFIX.test(k)) continue;
+        if (/^GIT_/i.test(k)) continue; // an inherited GIT_DIR or GIT_CONFIG_* would steer git elsewhere
+        out[k] = v;
+    }
+    const dop = path.join(sealDir, 'doppler');
+    const gh = path.join(sealDir, 'gh');
+    fs.mkdirSync(dop, { recursive: true });
+    fs.mkdirSync(gh, { recursive: true });
+    if (!keepDoppler) out.DOPPLER_CONFIG_DIR = dop;
+    Object.assign(out, {
+        DOPPLER_ENABLE_VERSION_CHECK: 'false',
+        GH_CONFIG_DIR: gh,
+        GH_PROMPT_DISABLED: '1',
+        // An env token outranks the OS keyring, so `gh auth token` prints this, not the real one.
+        GH_TOKEN: SEAL_VALUE,
+        GITHUB_TOKEN: SEAL_VALUE,
+        VERCEL_TOKEN: SEAL_VALUE,
+        SUPABASE_ACCESS_TOKEN: SEAL_VALUE,
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'never',
+        GIT_ASKPASS: 'echo',
+        SSH_ASKPASS: 'echo',
+        GIT_SSH_COMMAND: 'sealed-by-agy-task-no-ssh',
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'credential.helper',
+        GIT_CONFIG_VALUE_0: '',
+    });
+    return out;
+}
+
+/** The --settings object for one run. */
+function policySettings({ cwd, out, mcp = [] }) {
+    // No command allow rule and no always-proceed: on Windows agy 1.5.28 a rule-approved command goes to a
+    // background terminal that never runs it (only the prompt is logged), measured with both settings.
+    // request-review lets agy's own review run a command, and the deny rules still refuse in every mode.
+    const allow = ['read_file(*)', `write_file(${fwd(path.resolve(cwd))})`, `write_file(${fwd(path.resolve(out))})`, 'read_url(*)'];
+    for (const s of mcp) allow.push(`mcp(${s}/*)`);
+    return {
+        toolPermission: 'request-review',
+        permissions: {
+            allow,
+            deny: [
+                ...DENY_COMMANDS.map(([, re]) => `command(regex:${re})`),
+                'execute_url(*)',
+                'download_url(*)',
+                `read_file(${fwd(path.join(home(), '.doppler'))})`,
+                `read_file(${fwd(path.join(home(), '.ssh'))})`,
+                `read_file(${fwd(path.join(home(), '.gemini', 'oauth_creds.json'))})`,
+                `write_file(${fwd(path.join(home(), '.gemini'))})`,
+                `write_file(${fwd(path.join(home(), '.claude'))})`,
+            ],
+        },
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Git checks, prompt and MCP.
+// ---------------------------------------------------------------------------
+
+/** git in `cwd`, never steered elsewhere by an inherited GIT_DIR or GIT_WORK_TREE. */
+function git(cwd, args) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)));
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env });
+    return { ok: !r.error && r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+}
+
+/** null when the worktree is acceptable, else why not. */
+function worktreeRefusal(cwd) {
+    if (!fs.existsSync(cwd)) return `no such directory: ${cwd}`;
+    const top = git(cwd, ['rev-parse', '--show-toplevel']);
+    if (!top.ok) return 'not inside a git work tree';
+    const br = git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (!br.ok) return 'HEAD is detached: agy works on a claude/agy-* branch';
+    if (!BRANCH_RE.test(br.out)) return `branch ${br.out} is not a claude/agy-* branch`;
+    // agy's command sandbox cannot read outside the workspace, so a `git worktree` (whose objects live in the
+    // main clone) fails with "not a git repository". Measured on agy 1.5.28. Use `git clone --local` instead.
+    const common = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const inside = (p) => {
+        const rel = path.relative(fs.realpathSync(path.resolve(cwd)), fs.realpathSync(p));
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    if (!common.ok || !fs.existsSync(common.out) || !inside(common.out)) {
+        return `the git directory ${common.out || '(unknown)'} is outside --cwd: agy's sandbox cannot read it. Use a clone (git clone --local <repo> <dir>), not a git worktree`;
+    }
+    return null;
+}
+
+/** null when agy may write in `dir`, else why not: a write deny beats the allow, so the run would end with no result.md. */
+function writeRefusal(dir, flag) {
+    const full = path.resolve(dir);
+    for (const name of ['.claude', '.gemini']) {
+        const rel = path.relative(path.join(home(), name), full);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return `${flag} ${fwd(full)} is inside ~/${name}, where agy may not write. Pick a directory outside it`;
+    }
+    return null;
+}
+
+function buildPrompt({ brief, rules, cwd, branch, resultFile, commitMsgFile }) {
+    const parts = [
+        'You are running headless for the autodev fleet. Nobody can answer a question during this run.',
+        `Working directory: ${fwd(cwd)} on branch ${branch}. Stay inside it.`,
+        `When you finish, write your result to ${fwd(resultFile)} in Markdown: what you did, every command you ran with what it printed, what is left. If you are blocked, make the first line "BLOCKED: <why>".`,
+        'You cannot push, open PRs, deploy, run migrations or read secrets in this run: those are refused.',
+        // Measured on agy 1.5.29: the terminal sandbox denies every write under .git (index.lock), so agy cannot commit reliably.
+        `Do not run git add or git commit: the sandbox cannot write .git. Leave your changes in the working tree and write a commit message to ${fwd(commitMsgFile)} (a conventional first line, a blank line, then why the change is correct). The caller commits every change you leave, then pushes.`,
+        '',
+    ];
+    if (rules) parts.push('Project rules:', '<<<RULES', rules.trim(), 'RULES>>>', '');
+    parts.push('Brief:', '<<<BRIEF', brief.trim(), 'BRIEF>>>');
+    return parts.join('\n') + '\n';
+}
+
+/** Writes <cwd>/.agents/mcp_config.json for the named servers. Returns { ok, file, created } or { ok:false, reason }. */
+function writeMcp(cwd, names, env = process.env) {
+    if (!names.length) return { ok: true, file: null };
+    let all;
+    try { all = JSON.parse(fs.readFileSync(path.join(sourceDir(env), 'mcp_servers.json'), 'utf8')).mcpServers; } catch { return { ok: false, reason: 'mcp_servers.json is missing or does not parse' }; }
+    const pick = {};
+    for (const n of names) {
+        if (!all || !all[n]) return { ok: false, reason: `mcp_servers.json has no server named ${n}` };
+        pick[n] = all[n];
+    }
+    const file = path.join(cwd, '.agents', 'mcp_config.json');
+    if (fs.existsSync(file)) return { ok: false, reason: `${fwd(file)} already exists: this script will not overwrite it` };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ mcpServers: pick }, null, 2) + '\n');
+    const common = git(cwd, ['rev-parse', '--git-common-dir']);
+    if (common.ok) {
+        const ex = path.resolve(cwd, common.out, 'info', 'exclude');
+        let cur = '';
+        try { cur = fs.readFileSync(ex, 'utf8'); } catch { /* none yet */ }
+        if (!cur.split(/\r?\n/).includes('.agents/mcp_config.json')) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, `${cur && !cur.endsWith('\n') ? '\n' : ''}.agents/mcp_config.json\n`); }
+    }
+    const usesDoppler = Object.values(pick).some((srv) => srv && /^doppler(\.exe)?$/i.test(path.basename(String(srv.command || ''))));
+    return { ok: true, file, usesDoppler };
+}
+
+// ---------------------------------------------------------------------------
+// Running agy and reading its events.
+// ---------------------------------------------------------------------------
+
+function killTree(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    try {
+        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15000 });
+        else { try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); } }
+    } catch { /* already gone */ }
+}
+
+function runAgy({ args, input, cwd, env, timeoutMs, eventsFile }) {
+    return new Promise((resolve) => {
+        const { file, pre } = agyCommand(env);
+        let child;
+        try { child = spawn(file, [...pre, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); } catch (e) { resolve({ status: null, error: e.code || e.message, timedOut: false }); return; }
+        const sink = fs.createWriteStream(eventsFile);
+        const err = [];
+        let size = 0;
+        let timedOut = false;
+        let overflow = false;
+        let spawnError = null;
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            sink.end(() => resolve({ status: child.exitCode, error: spawnError, timedOut, overflow, stderr: Buffer.concat(err).toString('utf8').slice(-4000) }));
+        };
+        const timer = setTimeout(() => { timedOut = true; killTree(child.pid); setTimeout(finish, 3000); }, timeoutMs);
+        child.on('error', (e) => { spawnError = e.code || e.message; finish(); });
+        child.stdout.on('data', (b) => { size += b.length; if (size > MAX_EVENTS_BYTES) { if (!overflow) { overflow = true; killTree(child.pid); } } else sink.write(b); });
+        child.stderr.on('data', (b) => { if (err.length < 64) err.push(b); });
+        child.on('close', finish);
+        child.stdin.on('error', () => { /* agy closed stdin early */ });
+        child.stdin.end(input);
+    });
+}
+
+/** Summarises agy's stream-json events: { ok, response, status, steps, tools, refused, problems }. */
+function summarize(text) {
+    const tools = new Map();
+    const problems = [];
+    let result = null;
+    let lines = 0;
+    for (const line of String(text).split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        lines++;
+        let ev;
+        try { ev = JSON.parse(line); } catch { problems.push(`line ${lines} is not JSON`); continue; }
+        if (!ev || typeof ev !== 'object') continue;
+        if (ev.event === 'result') result = ev.result;
+        if (ev.event !== 'step_update' || !ev.step_update || typeof ev.step_update !== 'object') continue;
+        const s = ev.step_update;
+        if (QUIET_STEPS.includes(s.step_type)) continue;
+        const info = s.tool_info && typeof s.tool_info === 'object' ? s.tool_info : {};
+        const errMsg = info.error && typeof info.error.message === 'string' ? info.error.message : null;
+        const key = `${s.conversation_id}/${s.step_index}`;
+        const detail = info.input != null ? info.input : info.args != null ? info.args : info.arguments != null ? info.arguments : null;
+        const prev = tools.get(key) || {};
+        tools.set(key, {
+            tool: s.tool_name || prev.tool || s.step_type,
+            state: s.state || prev.state,
+            refused: (s.state === 'ERROR' && typeof errMsg === 'string' && /permission/i.test(errMsg)) || prev.refused || false,
+            error: errMsg || prev.error || null,
+            detail: detail != null ? (typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 400) : prev.detail || null,
+        });
+    }
+    const list = [...tools.values()];
+    const ok = !!(result && typeof result === 'object' && result.status === 'SUCCESS');
+    return {
+        ok,
+        status: result && result.status ? String(result.status) : 'NO-RESULT',
+        response: result && typeof result.response === 'string' ? result.response : '',
+        events: lines,
+        tools: list,
+        refused: list.filter((t) => t.refused),
+        problems,
+    };
+}
+
+function appendLog(entry, env = process.env) {
+    const file = env.AGY_TASK_LOG || path.join(sourceDir(env), 'runs.jsonl');
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, JSON.stringify(entry) + '\n'); return file; } catch { return null; }
+}
+
+/** Pushes the branch by explicit refspec and opens a PR. Real credentials: runs in the parent env. */
+function pushAndOpenPr(cwd, branch) {
+    if (!BRANCH_RE.test(branch)) return { ok: false, reason: `refusing to push ${branch}` };
+    const ahead = git(cwd, ['rev-list', '--count', 'origin/main..HEAD']);
+    if (!ahead.ok || Number(ahead.out) < 1) return { ok: false, reason: 'the branch has no commits ahead of origin/main' };
+    const push = git(cwd, ['push', '--set-upstream', 'origin', `HEAD:refs/heads/${branch}`]);
+    if (!push.ok) return { ok: false, reason: `push failed: ${push.err.split('\n').pop()}` };
+    const ghBin = process.env.AUTODEV_GH_BIN || 'gh';
+    const pr = spawnSync(ghBin, ['pr', 'create', '--base', 'main', '--head', branch, '--fill'], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    if (pr.error || pr.status !== 0) return { ok: false, reason: `gh pr create failed: ${(pr.stderr || '').trim().split('\n').pop()}` };
+    return { ok: true, url: (pr.stdout || '').trim().split('\n').pop() };
+}
+
+// ---------------------------------------------------------------------------
+// Commands.
+// ---------------------------------------------------------------------------
+
+/**
+ * agy's sandbox cannot write .git, so the caller commits what agy left: every changed or new path,
+ * named one by one (gitignored files stay out), with agy's message via -F. A clean tree is ok with
+ * head null. Changes with no message are a failure: nobody said what they are.
+ */
+function commitLeftChanges(cwd, msgFile) {
+    // Read status untrimmed: git() trims, which would eat the leading space of " M a.txt" and stage ".txt".
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)));
+    const st = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env });
+    if (st.error || st.status !== 0) return { ok: false, reason: `git status failed: ${(st.stderr || String(st.error || '')).trim()}` };
+    const files = [];
+    const parts = (st.stdout || '').split('\0').filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+        const xy = parts[i].slice(0, 2);
+        files.push(parts[i].slice(3));
+        if (/[RC]/.test(xy)) files.push(parts[++i]); // a rename carries its old path next
+    }
+    if (!files.length) return { ok: true, head: null, files: [] };
+    let msg = '';
+    try { msg = fs.readFileSync(msgFile, 'utf8').trim(); } catch { /* none */ }
+    if (!msg) return { ok: false, reason: `${files.length} changed file(s) left but no commit message at ${fwd(msgFile)}`, files };
+    const add = git(cwd, ['add', '--', ...files]);
+    if (!add.ok) return { ok: false, reason: `git add failed: ${add.err}`, files };
+    const c = git(cwd, ['commit', '-q', '-F', msgFile]);
+    if (!c.ok) return { ok: false, reason: `git commit failed: ${c.err}`, files };
+    return { ok: true, head: git(cwd, ['rev-parse', 'HEAD']).out, files };
+}
+
+/** Run the caller's acceptance command in the worktree; the caller wrote it, agy did not. */
+function runAccept(cmd, cwd, env, out, timeoutS) {
+    const log = path.join(out, 'accept.log');
+    const r = spawnSync(cmd, { cwd, env, shell: true, encoding: 'utf8', windowsHide: true, timeout: timeoutS * 1000, maxBuffer: 32 * 1024 * 1024 });
+    const timedOut = !!(r.error && r.error.code === 'ETIMEDOUT');
+    fs.writeFileSync(log, `$ ${cmd}\n${r.stdout || ''}${r.stderr || ''}${r.error ? `\n[${r.error.code || r.error.message}]\n` : ''}exit ${r.status}\n`);
+    return { cmd, exit: typeof r.status === 'number' ? r.status : -1, timedOut, log: fwd(log), head: git(cwd, ['rev-parse', 'HEAD']).out };
+}
+
+async function cmdRun(o) {
+    for (const k of ['brief', 'cwd', 'out']) if (!o[k]) { process.stderr.write(`agy-task: run needs --${k}\n${USAGE}\n`); return 2; }
+    const cwd = path.resolve(o.cwd);
+    const out = path.resolve(o.out);
+    let brief;
+    let rules = null;
+    try { brief = fs.readFileSync(o.brief, 'utf8'); } catch { process.stderr.write(`agy-task: cannot read the brief ${o.brief}\n`); return 2; }
+    if (!brief.trim()) { process.stderr.write('agy-task: the brief is empty\n'); return 2; }
+    if (o.rules) { try { rules = fs.readFileSync(o.rules, 'utf8'); } catch { process.stderr.write(`agy-task: cannot read the rules ${o.rules}\n`); return 2; } }
+    const wt = worktreeRefusal(cwd);
+    if (wt) { process.stdout.write(`REFUSED worktree: ${wt}\n`); return 4; }
+    const unwritable = writeRefusal(cwd, '--cwd') || writeRefusal(out, '--out');
+    if (unwritable) { process.stdout.write(`REFUSED path: ${unwritable}\n`); return 4; }
+    const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
+
+    const before = readQuota(o.model);
+    if (!before.ok) { process.stdout.write(`INDETERMINATE quota: ${before.reason}\n`); return 2; }
+    const low = quotaRefusal(before, o.reserve);
+    if (low) {
+        appendLog({ at: new Date().toISOString(), cwd: fwd(cwd), model: o.model, refused: low, before });
+        process.stdout.write(`REFUSED quota: ${low}\n`);
+        return 3;
+    }
+
+    fs.mkdirSync(out, { recursive: true });
+    const resultFile = path.join(out, 'result.md');
+    const commitMsgFile = path.join(out, 'commit-msg.txt');
+    // A message left by an earlier run in the same --out must not commit this run's changes.
+    fs.rmSync(commitMsgFile, { force: true });
+    const sealDir = path.join(out, 'sealed');
+    const mcp = writeMcp(cwd, o.mcp);
+    if (!mcp.ok) { process.stdout.write(`INDETERMINATE mcp: ${mcp.reason}\n`); return 2; }
+    const env = sealEnv(process.env, sealDir, { keepDoppler: !!mcp.usesDoppler });
+    const settingsFile = path.join(out, 'settings.json');
+    fs.writeFileSync(settingsFile, JSON.stringify(policySettings({ cwd, out, mcp: o.mcp }), null, 2) + '\n');
+    const briefText = o.accept ? `${brief.replace(/\s*$/, '')}\n\nAcceptance: after you finish, the fleet runs \`${o.accept}\` in this worktree. It must exit 0. Run it yourself before you stop.\n` : brief;
+    const prompt = buildPrompt({ brief: briefText, rules, cwd, branch, resultFile, commitMsgFile });
+    fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
+    if (o.dryRun) {
+        if (mcp.file) fs.rmSync(mcp.file, { force: true });
+        process.stdout.write(`dry run: quota ${before.group} weekly ${before.weekly}%, prompt ${Buffer.byteLength(prompt)} bytes, settings ${fwd(settingsFile)}\n`);
+        return 0;
+    }
+
+    const started = Date.now();
+    const args = ['--print=', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', `${Math.ceil(o.timeout)}s`, '--settings', settingsFile, '--model', o.model];
+    const input = JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n';
+    const eventsFile = path.join(out, 'events.jsonl');
+    const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
+    if (mcp.file) fs.rmSync(mcp.file, { force: true });
+    let text = '';
+    try { text = fs.readFileSync(eventsFile, 'utf8'); } catch { /* none */ }
+    const sum = summarize(text);
+    if (!fs.existsSync(resultFile) && sum.response) fs.writeFileSync(resultFile, sum.response.endsWith('\n') ? sum.response : sum.response + '\n');
+    const after = readQuota(o.model);
+    let pr = null;
+    let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
+    const commit = code === 0 ? commitLeftChanges(cwd, commitMsgFile) : null;
+    if (commit && !commit.ok) code = 1;
+    const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
+    if (accept && accept.exit !== 0) code = 1;
+    if (o.pr && code === 0) pr = pushAndOpenPr(cwd, branch);
+    const receipt = {
+        schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
+        exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
+        quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
+        weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
+        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept, pr,
+        headAfter: git(cwd, ['rev-parse', 'HEAD']).out,
+    };
+    fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
+    const log = appendLog({ at: receipt.at, cwd: receipt.cwd, branch, model: o.model, exit: code, agyStatus: sum.status, durationMs: receipt.durationMs, quotaBefore: before.weekly, quotaAfter: after.ok ? after.weekly : null, weeklyUsed: receipt.weeklyUsed, toolCalls: sum.tools.length, refused: sum.refused.length });
+    process.stdout.write([
+        `${code === 0 ? 'DONE' : 'FAILED'} agy ${sum.status} in ${Math.round(receipt.durationMs / 1000)} s, ${sum.tools.length} tool calls (${sum.refused.length} refused), ${sum.events} events read`,
+        `quota ${before.group} weekly ${before.weekly}% -> ${after.ok ? after.weekly + '%' : 'unread'}`,
+        `result ${fs.existsSync(resultFile) ? fwd(resultFile) : '(none)'}`,
+        commit ? (commit.ok ? (commit.head ? `committed ${commit.files.length} file(s) as ${commit.head.slice(0, 8)}` : 'nothing left to commit') : `commit failed: ${commit.reason}`) : null,
+        accept ? `acceptance exit ${accept.exit}${accept.timedOut ? ' (timed out)' : ''}, log ${accept.log}` : null,
+        `receipt ${fwd(path.join(out, 'receipt.json'))}${log ? `, logged to ${fwd(log)}` : ', run log not written'}`,
+        pr ? (pr.ok ? `PR ${pr.url}` : `PR not opened: ${pr.reason}`) : null,
+    ].filter(Boolean).join('\n') + '\n');
+    return code === 0 && pr && !pr.ok ? 1 : code;
+}
+
+async function main(argv = process.argv.slice(2)) {
+    let o;
+    try { o = parseArgs(argv); } catch (e) { process.stderr.write(`agy-task: ${e.message}\n${USAGE}\n`); return 2; }
+    if (o.help || !o.cmd) { process.stdout.write(USAGE + '\n'); return o.help ? 0 : 2; }
+    if (o.cmd === 'policy') { process.stdout.write(JSON.stringify(policySettings({ cwd: o.cwd || '.', out: o.out || '.' }), null, 2) + '\n'); return 0; }
+    if (o.cmd === 'quota') {
+        const q = readQuota(o.model);
+        if (o.json) process.stdout.write(JSON.stringify(q) + '\n');
+        else process.stdout.write(q.ok ? `${q.group} weekly ${q.weekly}% (resets ${q.weeklyReset}), 5-hour ${q.fiveHour}%\n` : `INDETERMINATE ${q.reason}\n`);
+        return q.ok ? 0 : 2;
+    }
+    return cmdRun(o);
+}
+
+if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
+
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

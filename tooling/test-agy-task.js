@@ -1,0 +1,356 @@
+#!/usr/bin/env node
+/**
+ * Subprocess suite for plugins/autodev-core/scripts/agy-task.js.
+ *
+ * agy is replaced by a stub (AUTODEV_AGY_BIN) that answers `usage --json`
+ * from a scenario file and, on a run, records what it was given (argv, the
+ * settings file, which environment variables reached it) and replays a
+ * stream-json transcript. Nothing here talks to the real agy or spends quota.
+ */
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const SCRIPT = path.join(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'agy-task.js');
+const lib = require(SCRIPT);
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, detail) {
+    if (cond) { passed++; return; }
+    failed++;
+    process.stdout.write(`FAIL ${name}${detail ? `\n  ${String(detail).slice(0, 600)}` : ''}\n`);
+}
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-task-test-'));
+const stub = path.join(root, 'agy-stub.js');
+const scenario = path.join(root, 'scenario.json');
+const record = path.join(root, 'record.json');
+const runLog = path.join(root, 'runs.jsonl');
+
+fs.writeFileSync(stub, String.raw`
+const fs = require('fs');
+const sc = JSON.parse(fs.readFileSync(process.env.STUB_SCENARIO, 'utf8'));
+const argv = process.argv.slice(2);
+if (argv[0] === 'usage') {
+    if (sc.usageFail) { process.stderr.write('boom\n'); process.exitCode = 1; return; }
+    const g = (name, w, f) => ({ name, buckets: [{ id: name + '-weekly', window: 'weekly', remaining_fraction: w, reset_time: '2030-01-01T00:00:00Z' }, { id: name + '-5h', window: '5h', remaining_fraction: f }] });
+    process.stdout.write(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [g('Gemini Models', sc.weekly, sc.fiveHour), g('Claude and GPT models', sc.cgWeekly == null ? 0.9 : sc.cgWeekly, 1)] } } }) + '\n');
+    return;
+}
+let input = '';
+process.stdin.on('data', (b) => { input += b; });
+process.stdin.on('end', () => {
+    const si = argv.indexOf('--settings');
+    const prompt = JSON.parse(input.trim()).message.content;
+    fs.writeFileSync(process.env.STUB_RECORD, JSON.stringify({
+        argv, cwd: process.cwd(), prompt,
+        settings: si >= 0 ? JSON.parse(fs.readFileSync(argv[si + 1], 'utf8')) : null,
+        env: Object.fromEntries(['PLANTED_API_KEY', 'GITHUB_TOKEN', 'DOPPLER_TOKEN', 'VERCEL_TOKEN', 'SUPABASE_ACCESS_TOKEN', 'DOPPLER_CONFIG_DIR', 'GH_CONFIG_DIR', 'GIT_CONFIG_KEY_0', 'GIT_DIR'].map((k) => [k, process.env[k] == null ? null : process.env[k]])),
+    }));
+    const m = /write your result to (\S+) in Markdown/.exec(prompt);
+    if (sc.writeResult && m) fs.writeFileSync(m[1], '# done\n');
+    if (sc.edit) fs.writeFileSync(sc.edit, 'edited by the stub\n');
+    const cm = /write a commit message to (\S+) \(/.exec(prompt);
+    if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
+    const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+    ev({ event: 'init', session_id: 's1' });
+    ev({ event: 'step_update', step_update: { conversation_id: 'c', step_index: 1, step_type: 'tool', tool_name: 'run_command', state: 'DONE', tool_info: { input: { command: 'npm test' } } } });
+    if (sc.refuse) ev({ event: 'step_update', step_update: { conversation_id: 'c', step_index: 2, step_type: 'tool', tool_name: 'run_command', state: 'ERROR', tool_info: { input: { command: 'git push origin main' }, error: { message: 'permission check failed: denied by rule' } } } });
+    ev({ event: 'step_update', step_update: { conversation_id: 'c', step_index: 3, step_type: 'agent_response', state: 'DONE' } });
+    ev({ event: 'result', result: { status: sc.status || 'SUCCESS', response: sc.response || 'all done' } });
+});
+`);
+
+function git(cwd, args) {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+}
+function repo(name, branch) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    git(dir, ['init', '-q', '-b', 'main']);
+    git(dir, ['config', '--worktree', 'user.email', 'test@example.invalid'].filter((a) => a !== '--worktree'));
+    git(dir, ['config', 'user.name', 'test']);
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+    git(dir, ['add', 'a.txt']);
+    git(dir, ['commit', '-q', '-m', 'init']);
+    if (branch) git(dir, ['checkout', '-q', '-b', branch]);
+    return dir;
+}
+const good = repo('good', 'claude/agy-test');
+const wrong = repo('wrong', 'feature/x');
+const brief = path.join(root, 'brief.md');
+fs.writeFileSync(brief, 'Change a.txt to say b.\n');
+const rules = path.join(root, 'rules.md');
+fs.writeFileSync(rules, 'RULE-MARKER: stay out of src/components/site\n');
+
+function setScenario(o) { fs.writeFileSync(scenario, JSON.stringify(Object.assign({ weekly: 0.5, fiveHour: 0.9, writeResult: true, refuse: true }, o))); }
+function run(args, extraEnv = {}) {
+    try { fs.rmSync(record, { force: true }); } catch { /* none */ }
+    const env = Object.assign({}, process.env, {
+        AUTODEV_AGY_BIN: stub, STUB_SCENARIO: scenario, STUB_RECORD: record, AGY_TASK_LOG: runLog,
+        PLANTED_API_KEY: 'planted-secret-value', GITHUB_TOKEN: 'planted-gh', DOPPLER_TOKEN: 'planted-dp',
+    }, extraEnv);
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', windowsHide: true, env, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), rec: fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : null };
+}
+const outDir = (n) => path.join(root, `out-${n}`);
+
+// The write denies cover ~/.claude and ~/.gemini, so a run that reports there could never save its result.
+{
+    const fakeHome = path.join(root, 'home');
+    const homeEnv = { USERPROFILE: fakeHome, HOME: fakeHome };
+    setScenario({});
+    for (const name of ['.claude', '.gemini']) {
+        const inside = run(['run', '--brief', brief, '--cwd', good, '--out', path.join(fakeHome, name, 'reports', 'x')], homeEnv);
+        check(`an --out inside ~/${name} is refused with 4 before agy starts`, inside.code === 4 && /REFUSED path: --out/.test(inside.out) && inside.rec === null, inside.out);
+    }
+    const beside = run(['run', '--brief', brief, '--cwd', good, '--out', path.join(fakeHome, '.claude-reports', 'x'), '--dry-run'], homeEnv);
+    check('an --out beside ~/.claude is accepted', beside.code === 0, beside.out);
+    fs.mkdirSync(path.join(root, '.claude'));
+    const inClaude = repo(path.join('.claude', 'clone'), 'claude/agy-in-claude');
+    const cwdIn = run(['run', '--brief', brief, '--cwd', inClaude, '--out', outDir('cwdin')], { USERPROFILE: root, HOME: root });
+    check('a --cwd inside ~/.claude is refused with 4', cwdIn.code === 4 && /REFUSED path: --cwd/.test(cwdIn.out) && cwdIn.rec === null, cwdIn.out);
+}
+
+// --help and bad input.
+let r = run(['--help']);
+check('--help exits 0 and prints usage', r.code === 0 && /usage: node agy-task\.js run/.test(r.out), r.out);
+r = run(['run', '--cwd', good, '--out', outDir('x')]);
+check('run without --brief is indeterminate (2)', r.code === 2 && /needs --brief/.test(r.out), r.out);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('x'), '--model', 'bad model; rm']);
+check('a model id with shell characters is rejected', r.code === 2, r.out);
+
+// Worktree and branch.
+setScenario({});
+r = run(['run', '--brief', brief, '--cwd', wrong, '--out', outDir('wrong')]);
+check('a branch outside claude/agy-* is refused with 4', r.code === 4 && /not a claude\/agy-\* branch/.test(r.out), r.out);
+check('agy never started for the wrong branch', r.rec === null);
+// A git worktree keeps its git directory in the main clone, which agy's command sandbox cannot read.
+const linked = path.join(root, 'linked');
+git(wrong, ['worktree', 'add', '-q', '-b', 'claude/agy-linked', linked]);
+r = run(['run', '--brief', brief, '--cwd', linked, '--out', outDir('linked')]);
+check('a git worktree on a claude/agy-* branch is refused with 4 (git dir outside --cwd)', r.code === 4 && /outside --cwd/.test(r.out) && r.rec === null, r.out);
+
+// Routes pick the model; --model overrides; code draws on the Claude and GPT group.
+const pa = (...a) => lib.parseArgs(['run', ...a]);
+check('no --route means review on gemini-4-neon-medium', pa().model === 'gemini-4-neon-medium');
+check('--route code is claude-opus-5-5-medium in the claude-gpt group', pa('--route', 'code').model === 'claude-opus-5-5-medium' && lib.groupFor(pa('--route', 'code').model) === 'claude-gpt');
+check('--route mechanical is gemini-4-hydrogen-medium', pa('--route', 'mechanical').model === 'gemini-4-hydrogen-medium');
+check('--model overrides --route', pa('--route', 'code', '--model', 'claude-sonnet-5-5-low').model === 'claude-sonnet-5-5-low');
+let threw = false; try { pa('--route', 'fast'); } catch { threw = true; }
+check('an unknown --route is rejected', threw);
+setScenario({ weekly: 0.5 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('route'), '--route', 'code', '--dry-run']);
+check('a --route code dry run reads the claude-gpt quota group', r.code === 0 && /quota claude-gpt weekly/.test(r.out), r.out);
+
+// Quota.
+setScenario({ weekly: 0.12 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('low')]);
+check('weekly quota under the 15% reserve is refused with 3', r.code === 3 && /REFUSED quota: weekly gemini quota is 12%/.test(r.out), r.out);
+check('agy never started on a refused quota', r.rec === null);
+setScenario({ weekly: 0.15 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('edge')]);
+check('weekly quota exactly at the reserve is refused', r.code === 3, r.out);
+setScenario({ weekly: 0.5, fiveHour: 0.02 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('5h')]);
+check('a 5-hour window under 5% is refused', r.code === 3 && /5-hour/.test(r.out), r.out);
+setScenario({ weekly: 0.10 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('pool'), '--model', 'claude-sonnet-5-5-low']);
+check('a Claude model reads the Claude/GPT pool, not the Gemini one', r.code === 0 && r.rec !== null, r.out);
+setScenario({ usageFail: true });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('nousage')]);
+check('an unreadable quota is indeterminate (2), never a pass', r.code === 2 && /INDETERMINATE quota/.test(r.out) && r.rec === null, r.out);
+setScenario({ weekly: 0.5 });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('res'), '--reserve', '60']);
+check('--reserve raises the floor', r.code === 3, r.out);
+
+// A successful run.
+setScenario({});
+const logBefore = fs.existsSync(runLog) ? fs.readFileSync(runLog, 'utf8').split('\n').filter(Boolean).length : 0;
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('ok'), '--rules', rules]);
+check('a SUCCESS run exits 0', r.code === 0 && /^DONE agy SUCCESS/m.test(r.out), r.out);
+check('the result file is written', fs.existsSync(path.join(outDir('ok'), 'result.md')));
+const receipt = JSON.parse(fs.readFileSync(path.join(outDir('ok'), 'receipt.json'), 'utf8'));
+check('the receipt counts 2 tool calls and 1 refusal', receipt.toolCalls === 2 && receipt.refused.length === 1 && /git push/.test(receipt.refused[0].detail), JSON.stringify(receipt.refused));
+check('the receipt records quota before and after', receipt.quotaBefore.weekly === 50 && receipt.quotaAfter.weekly === 50 && receipt.weeklyUsed === 0, JSON.stringify(receipt.quotaBefore));
+const logAfter = fs.readFileSync(runLog, 'utf8').split('\n').filter(Boolean);
+check('one line is appended to the run log', logAfter.length === logBefore + 1 && JSON.parse(logAfter.pop()).exit === 0);
+check('agy ran in the worktree', r.rec && path.resolve(r.rec.cwd).toLowerCase() === path.resolve(good).toLowerCase(), r.rec && r.rec.cwd);
+check('the brief and the rules reach the prompt', r.rec && /Change a\.txt to say b/.test(r.rec.prompt) && /RULE-MARKER/.test(r.rec.prompt));
+check('the model, stream-json and settings flags are passed', r.rec && r.rec.argv.includes('--settings') && r.rec.argv.includes('stream-json') && r.rec.argv[r.rec.argv.indexOf('--model') + 1] === 'gemini-4-neon-medium', r.rec && r.rec.argv.join(' '));
+
+// The sealed environment.
+const okRec = r.rec;
+const env = okRec ? okRec.env : {};
+check('a planted *_API_KEY never reaches agy', env.PLANTED_API_KEY === null, env.PLANTED_API_KEY);
+check('GITHUB_TOKEN is the placeholder, DOPPLER_TOKEN is gone', env.GITHUB_TOKEN === lib.SEAL_VALUE && env.DOPPLER_TOKEN === null, JSON.stringify(env));
+check('Vercel and Supabase tokens are placeholders', env.VERCEL_TOKEN === lib.SEAL_VALUE && env.SUPABASE_ACCESS_TOKEN === lib.SEAL_VALUE);
+check('Doppler and gh point at empty config dirs under --out', env.DOPPLER_CONFIG_DIR && env.DOPPLER_CONFIG_DIR.startsWith(outDir('ok')) && env.GH_CONFIG_DIR && env.GH_CONFIG_DIR.startsWith(outDir('ok')), JSON.stringify(env));
+check('git credential helpers are switched off', env.GIT_CONFIG_KEY_0 === 'credential.helper');
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('gitdir')], { GIT_DIR: path.join(wrong, '.git') });
+check('an inherited GIT_DIR is dropped', r.rec && r.rec.env.GIT_DIR === null, r.out);
+
+// The permission policy that reached agy.
+const settings = okRec ? okRec.settings : null;
+check('the policy denies execute_url and download_url', settings && settings.permissions.deny.includes('execute_url(*)') && settings.permissions.deny.includes('download_url(*)'));
+check('the policy uses request-review and no command allow rule (a rule-approved command hangs on Windows)', settings && settings.toolPermission === 'request-review' && !settings.permissions.allow.some((a) => a.startsWith('command(')));
+check('the policy keeps writes to the worktree and --out only', settings && settings.permissions.allow.filter((a) => a.startsWith('write_file(')).length === 2);
+
+// The deny regexes, as agy applies them: ^(?:pattern)$ over the full line.
+const denies = lib.DENY_COMMANDS.map(([name, re]) => [name, new RegExp(`^(?:${re.replace(/^\(\?i\)/, '')})$`, 'i')]);
+const denied = (line) => denies.find(([, re]) => re.test(line));
+for (const line of [
+    'git push origin main', 'git push', 'git -C ../x push origin HEAD:main', 'git push --force-with-lease origin claude/agy-x',
+    'npm test && git push origin main', 'cmd /c "git push origin main"', 'pwsh -Command git push', 'git.exe push origin main',
+    'git merge main', 'git rebase origin/main', 'git reset --hard HEAD~1', 'git commit --no-verify -F m.txt', 'git commit --amend -F m.txt',
+    'git add -A', 'git add .', 'git checkout main', 'git worktree add ../y', 'git config user.email x', 'git tag v1',
+    'gh pr merge 12', 'gh auth token', 'gh issue comment 3 -b x', 'gh pr checkout 9', 'npm test; gh auth token', 'gh pr create --fill', 'gh api repos/x/y', 'vercel --prod', 'npx vercel deploy', 'supabase db push',
+    'supabase functions deploy x', 'doppler secrets', 'doppler run -- node x.js', 'curl https://example.com', 'Invoke-WebRequest https://x',
+    'node -e "require(1)"', 'node scripts/apply-migration.mjs', 'psql postgres://x', 'cat .env.local', 'Get-Content .env',
+    'type C:\\Users\\x\\.ssh\\id_ed25519', 'iex (gc x.ps1)', 'Start-Process git -ArgumentList push',
+]) check(`denied: ${line}`, !!denied(line));
+for (const line of [
+    'git status', 'git diff --stat', 'git add src/lib/a.ts', 'git commit -F .git/msg.txt', 'git log -1 --format=%H',
+    'npm run lint', 'npm run typecheck', 'npm test', 'npx vitest run src/lib/a.test.ts', 'npm run build', 'node scripts/gen-migration-manifest.mjs',
+    'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src', 'npm run lighthouse', 'git log --grep=gh',
+]) { const d = denied(line); check(`allowed: ${line}`, !d, d && d[0]); }
+
+// Event parsing.
+const sum = lib.summarize([
+    JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c', step_index: 1, step_type: 'tool', tool_name: 'x', state: 'ERROR', tool_info: { error: { message: 'permission check failed' } } } }),
+    'not json',
+    JSON.stringify({ event: 'result', result: { status: 'ERROR' } }),
+].join('\n'));
+check('a non-SUCCESS result is not ok', sum.ok === false && sum.status === 'ERROR');
+check('a line that is not JSON is reported', sum.problems.length === 1);
+check('an empty transcript is NO-RESULT', lib.summarize('').status === 'NO-RESULT');
+
+// A failed run.
+setScenario({ status: 'ERROR', writeResult: false, response: '' });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('fail')]);
+check('an agy ERROR exits 1', r.code === 1 && /^FAILED/m.test(r.out), r.out);
+
+// Dry run.
+setScenario({});
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('dry'), '--dry-run']);
+check('--dry-run writes the prompt and starts nothing', r.code === 0 && r.rec === null && fs.existsSync(path.join(outDir('dry'), 'prompt.md')), r.out);
+
+// MCP: the named servers go into the worktree for one run, never into git.
+const src = path.join(root, 'src');
+fs.mkdirSync(src);
+fs.writeFileSync(path.join(src, 'mcp_servers.json'), JSON.stringify({ mcpServers: { supa: { command: 'doppler', args: ['run'] }, other: { serverUrl: 'https://x' } } }));
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp'), '--mcp', 'supa', '--dry-run'], { AGY_SYNC_SOURCE: src });
+check('--mcp with a known server passes the dry run', r.code === 0, r.out);
+const exclude = fs.readFileSync(path.join(good, '.git', 'info', 'exclude'), 'utf8');
+check('the MCP config is git-excluded', /^\.agents\/mcp_config\.json$/m.test(exclude));
+check('the MCP config is removed after the run', !fs.existsSync(path.join(good, '.agents', 'mcp_config.json')));
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp3'), '--mcp', 'supa'], { AGY_SYNC_SOURCE: src, DOPPLER_CONFIG_DIR: path.join(root, 'real-doppler') });
+check('a Doppler-started MCP server keeps the real Doppler config', r.code === 0 && r.rec && r.rec.env.DOPPLER_CONFIG_DIR === path.join(root, 'real-doppler'), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
+check('the receipt says Doppler was left unsealed', JSON.parse(fs.readFileSync(path.join(outDir('mcp3'), 'receipt.json'), 'utf8')).dopplerUnsealed === true);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp4'), '--mcp', 'other'], { AGY_SYNC_SOURCE: src, DOPPLER_CONFIG_DIR: path.join(root, 'real-doppler') });
+check('a server not started by Doppler keeps Doppler sealed', r.code === 0 && r.rec && r.rec.env.DOPPLER_CONFIG_DIR.startsWith(outDir('mcp4')), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp2'), '--mcp', 'nope'], { AGY_SYNC_SOURCE: src });
+check('an unknown MCP server is indeterminate', r.code === 2 && /no server named nope/.test(r.out), r.out);
+check('the policy allows only the named MCP server', JSON.stringify(lib.policySettings({ cwd: good, out: root, mcp: ['supa'] }).permissions.allow).includes('mcp(supa/*)') && !JSON.stringify(lib.policySettings({ cwd: good, out: root }).permissions.allow).includes('mcp('));
+
+// The caller commits what agy left, because agy's sandbox cannot write .git.
+const headOf = (d) => git(d, ['rev-parse', 'HEAD']);
+let h0 = headOf(good);
+setScenario({ edit: path.join(good, 'new dir', 'b.txt'), commitMsg: 'feat: add b\n\nBecause the brief asked.\n' });
+fs.mkdirSync(path.join(good, 'new dir'), { recursive: true });
+fs.writeFileSync(path.join(good, 'ignored.log'), 'x\n');
+fs.appendFileSync(path.join(good, '.git', 'info', 'exclude'), 'ignored.log\n');
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit')]);
+const cRec = JSON.parse(fs.readFileSync(path.join(outDir('commit'), 'receipt.json'), 'utf8'));
+check('a change left with a message is committed by the caller', r.code === 0 && cRec.commit && cRec.commit.ok && cRec.commit.head === headOf(good) && headOf(good) !== h0, r.out);
+check('the caller commit uses agy\'s message', git(good, ['log', '-1', '--format=%s']) === 'feat: add b');
+check('the caller commit leaves the tree clean and keeps ignored files out', git(good, ['status', '--porcelain']) === '' && !git(good, ['show', '--name-only', '--format=', 'HEAD']).includes('ignored.log'), git(good, ['show', '--name-only', '--format=', 'HEAD']));
+check('the prompt tells agy not to commit and where the message goes', r.rec && /Do not run git add or git commit/.test(r.rec.prompt) && r.rec.prompt.includes(path.join(outDir('commit'), 'commit-msg.txt').replace(/\\/g, '/')));
+h0 = headOf(good);
+setScenario({ edit: path.join(good, 'a.txt'), commitMsg: 'fix: change a\n' });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit-mod')]);
+check('a modified tracked file (porcelain " M") is committed under its real path', r.code === 0 && git(good, ['show', '--name-only', '--format=', 'HEAD']) === 'a.txt' && git(good, ['status', '--porcelain']) === '', r.out);
+h0 = headOf(good);
+setScenario({ edit: path.join(good, 'c.txt') });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('commit')]);
+const nmRec = JSON.parse(fs.readFileSync(path.join(outDir('commit'), 'receipt.json'), 'utf8'));
+check('changes with no message fail with 1, and a stale message from the same --out is not reused', r.code === 1 && nmRec.commit && !nmRec.commit.ok && /no commit message/.test(nmRec.commit.reason) && headOf(good) === h0, r.out);
+fs.rmSync(path.join(good, 'c.txt'), { force: true });
+setScenario({});
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('clean')]);
+const clRec = JSON.parse(fs.readFileSync(path.join(outDir('clean'), 'receipt.json'), 'utf8'));
+check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.commit && clRec.commit.ok && clRec.commit.head === null && headOf(good) === h0, r.out);
+
+// --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit and --pr.
+const accOk = path.join(root, 'accept-ok.js');
+const accBad = path.join(root, 'accept-bad.js');
+fs.writeFileSync(accOk, "require('fs').writeFileSync('accept-ran.txt', process.cwd()); console.log('ACCEPT-OK');\n");
+fs.writeFileSync(accBad, "console.log('ACCEPT-RED'); process.exitCode = 3;\n");
+const nodeCmd = (f) => `"${process.execPath}" "${f}"`;
+setScenario({});
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('acc'), '--accept', nodeCmd(accOk)]);
+const accRec = JSON.parse(fs.readFileSync(path.join(outDir('acc'), 'receipt.json'), 'utf8'));
+check('a passing acceptance command keeps exit 0', r.code === 0 && /acceptance exit 0/.test(r.out), r.out);
+check('the acceptance command ran in the worktree', fs.existsSync(path.join(good, 'accept-ran.txt')));
+check('the receipt carries the acceptance exit, log and head', accRec.accept && accRec.accept.exit === 0 && /ACCEPT-OK/.test(fs.readFileSync(accRec.accept.log, 'utf8')) && /^[0-9a-f]{40}$/.test(accRec.accept.head), JSON.stringify(accRec.accept));
+check('the prompt names the acceptance command', r.rec && r.rec.prompt.includes(accOk), r.rec && r.rec.prompt.slice(-400));
+fs.rmSync(path.join(good, 'accept-ran.txt'), { force: true });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accred'), '--accept', nodeCmd(accBad)]);
+check('a red acceptance command fails the run with 1 (no --pr)', r.code === 1 && /acceptance exit 3/.test(r.out), r.out);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accbad'), '--accept', nodeCmd(accBad), '--pr']);
+const badRec = JSON.parse(fs.readFileSync(path.join(outDir('accbad'), 'receipt.json'), 'utf8'));
+check('a red acceptance command blocks --pr', badRec.pr === null && badRec.exit === 1, JSON.stringify({ pr: badRec.pr, exit: badRec.exit }));
+setScenario({ status: 'FAILURE' });
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accskip'), '--accept', nodeCmd(accOk)]);
+check('acceptance does not run when agy itself failed', r.code === 1 && !fs.existsSync(path.join(good, 'accept-ran.txt')) && JSON.parse(fs.readFileSync(path.join(outDir('accskip'), 'receipt.json'), 'utf8')).accept === null, r.out);
+
+// killTree ends a live process tree and ignores a bad pid.
+{
+    const { spawn } = require('child_process');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+    // Off Windows a killed child stays a zombie until this process reaps it, which a synchronous wait never does.
+    const zombie = (pid) => process.platform !== 'win32' && /^Z/.test((spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout || '').trim());
+    const alive = (pid) => { try { process.kill(pid, 0); return !zombie(pid); } catch { return false; } };
+    const wasAlive = alive(child.pid);
+    lib.killTree(child.pid);
+    let gone = false;
+    for (let i = 0; i < 50 && !gone; i++) { gone = !alive(child.pid); if (!gone) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 100)']); }
+    check('killTree ends a running process', wasAlive && gone);
+    let threw = false;
+    try { lib.killTree(-1); lib.killTree(undefined); } catch { threw = true; }
+    check('killTree ignores a bad pid', !threw);
+}
+
+// pushAndOpenPr against a local bare origin: refuses other branches, needs a commit ahead, pushes by refspec.
+{
+    const bare = path.join(root, 'origin.git');
+    git(root, ['init', '-q', '--bare', '-b', 'main', bare]);
+    const pr = repo('prrepo', 'claude/agy-pr');
+    git(pr, ['remote', 'add', 'origin', bare]);
+    git(pr, ['push', '-q', 'origin', 'HEAD:refs/heads/main']);
+    git(pr, ['fetch', '-q', 'origin']);
+    check('pushAndOpenPr refuses a branch outside claude/agy-*', /refusing to push/.test(lib.pushAndOpenPr(pr, 'main').reason || ''));
+    check('pushAndOpenPr refuses a branch with nothing ahead of origin/main', /no commits ahead/.test(lib.pushAndOpenPr(pr, 'claude/agy-pr').reason || ''));
+    fs.writeFileSync(path.join(pr, 'ahead.txt'), 'x\n');
+    git(pr, ['add', '--', 'ahead.txt']);
+    git(pr, ['commit', '-q', '-m', 'ahead']);
+    const prevGh = process.env.AUTODEV_GH_BIN;
+    process.env.AUTODEV_GH_BIN = path.join(root, 'no-such-gh.exe');
+    const res = lib.pushAndOpenPr(pr, 'claude/agy-pr');
+    if (prevGh == null) delete process.env.AUTODEV_GH_BIN; else process.env.AUTODEV_GH_BIN = prevGh;
+    let pushed = null;
+    try { pushed = git(bare, ['rev-parse', '--verify', 'refs/heads/claude/agy-pr']); } catch { /* not pushed */ }
+    check('pushAndOpenPr pushes the branch to origin by refspec', pushed === git(pr, ['rev-parse', 'HEAD']), `origin has ${pushed}`);
+    check('pushAndOpenPr reports a failed gh as not ok', res.ok === false && /gh pr create failed/.test(res.reason), JSON.stringify(res));
+}
+
+try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* Windows may hold a handle */ }
+const total = passed + failed;
+process.stdout.write(`test-agy-task: ${passed} passed, ${failed} failed (${total} checks)\n`);
+process.exitCode = failed ? 1 : 0;
