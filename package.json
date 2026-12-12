@@ -77,5 +77,8 @@
     "type": "git",
     "url": "git+https://github.com/djnsty23/claude-auto-dev.git"
   },
-  "homepage": "https://github.com/djnsty23/claude-auto-dev#readme"
+  "homepage": "https://github.com/djnsty23/claude-auto-dev#readme",
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
 }
