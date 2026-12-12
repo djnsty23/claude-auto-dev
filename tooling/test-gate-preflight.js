@@ -182,6 +182,24 @@ function report(res, label) {
     if (ok) { passed++; console.log('PASS  C1. merge-lock.js receiptProblem passes the planted green receipt and refuses the red one'); } else { failed++; console.log('FAIL  C1. merge-lock.js receiptProblem disagrees with the planted receipts'); }
 }
 
+// CLI: the standalone command parses its flags and answers with the same verdicts.
+{
+    const cli = (args) => {
+        const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'gate-preflight.js'), ...args], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+        return { code: r.status, out: `${r.stdout}${r.stderr}` };
+    };
+    const rows = [
+        ['CLI1', '--help prints the usage and exits 0', cli(['--help']), (r) => r.code === 0 && /^usage: node gate-preflight\.js/.test(r.out)],
+        ['CLI2', 'an unknown flag exits 1 and names it', cli(['--bogus']), (r) => r.code === 1 && /unknown argument --bogus/.test(r.out)],
+        ['CLI3', '--base with no value exits 1', cli(['--base']), (r) => r.code === 1 && /--base needs a value/.test(r.out)],
+        ['CLI4', 'a --base that is no branch name exits 1', cli(['--base', 'a b']), (r) => r.code === 1 && /is not a branch name/.test(r.out)],
+        ['CLI5', '--repo on a checkout with no origin: exit 0, "queue it"', cli(['--repo', bare, '--receipts', outside, '--rerun']), (r) => r.code === 0 && /gate-preflight: queue it/.test(r.out)],
+    ];
+    for (const [id, name, r, ok] of rows) {
+        if (ok(r)) { passed++; console.log(`PASS  ${id}. ${name}`); } else { failed++; console.log(`FAIL  ${id}. ${name}  (exit ${r.code}; ${r.out.replace(/\s+/g, ' ').slice(0, 300)})`); }
+    }
+}
+
 const real = cases(SCRIPTS);
 report(real, '');
 
