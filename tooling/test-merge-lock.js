@@ -36,6 +36,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const SUBJECT = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'merge-lock.js');
 const ml = require(SUBJECT);
+const cheapReview = require(path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'cheap-review.js'));
 
 let pass = 0;
 let fail = 0;
@@ -827,6 +828,16 @@ async function main() {
         const escEmpty = carried('rv-esc-empty', '');
         check('G5c4. the older head\'s diff on GitHub is empty: no patch-id, refused, nothing merged',
             escEmpty.exit === 1 && mergedCount('rv-esc-empty') === 0 && /has no patch-id/.test(escEmpty.err) && lockGone(), detail(escEmpty));
+        // G5c6. a binary file in the change is never carried: GitHub's diff names its blob by a 7-hex index, about 28 bits, so a forged blob can match it.
+        const BIN = (idx) => `diff --git a/public/logo.png b/public/logo.png\nindex 1111111..${idx} 100644\nBinary files a/public/logo.png and b/public/logo.png differ\n`;
+        const binNow = DIFF_NOW + BIN('2222222');
+        const binOld = DIFF_REBASED + BIN('2222222');
+        check('G5c6 fixture. the two diffs have one patch-id, so without the binary check the carry would merge',
+            !!cheapReview.patchIdentity(binNow) && cheapReview.patchIdentity(binNow) === cheapReview.patchIdentity(binOld));
+        const escBin = runG('rv-esc-bin', ['--review-receipt', escalated(), '--escalation-receipt', escalationOf({ head: OLD_HEAD })],
+            { files: AUTH_FILES, diffs: { [HEAD]: binNow, [OLD_HEAD]: binOld } });
+        check('G5c6. the carried change has a binary file: refused under the lock, nothing merged',
+            escBin.exit === 1 && mergedCount('rv-esc-bin') === 0 && /has a binary file, whose content no patch-id covers/.test(escBin.err) && lockGone(), detail(escBin));
         const escBadHead = runG('rv-esc-badhead', ['--review-receipt', escalated(), '--escalation-receipt', escalationOf({ head: 'abc123' })]);
         check('G5c5. an opus receipt whose head is not a full sha is refused before gh or the lock',
             refusedEarly('rv-esc-badhead', escBadHead, /verdict is "escalate".*reviewed head "abc123", not a{40}/), detail(escBadHead));

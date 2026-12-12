@@ -435,14 +435,17 @@ function riskClassesOnGitHub(repo, baseSha, head, cmp, env, gh = runGh) {
 
 /**
  * { id } when GitHub's diffs of baseSha...from and baseSha...head have the
- * same stable patch-id, else { problem }. Both ids are derived here, never
- * read from a receipt. Any read failure or empty diff refuses.
+ * same verbatim patch-id, else { problem }. Both ids are derived here, never
+ * read from a receipt. Any read failure, empty diff or binary file refuses:
+ * GitHub names a binary only by a 7-hex blob index, about 28 bits, which a
+ * forged blob can match, so its content is never proved the same.
  */
 function samePatchOnGitHub(repo, baseSha, from, head, env, gh = runGh) {
     const ids = [];
     for (const sha of [from, head]) {
         const r = gh(['api', `repos/${repo}/compare/${baseSha}...${sha}`, '-H', 'Accept: application/vnd.github.v3.diff'], env);
         if (!r.ok) return { problem: `GitHub's diff of ${sha.slice(0, 12)} could not be read (${r.error || String(r.stderr).split('\n')[0].slice(0, 160) || `gh exited ${r.status}`})` };
+        if (/^(?:Binary files .* differ|GIT binary patch)$/m.test(r.stdout)) return { problem: `GitHub's diff of ${sha.slice(0, 12)} has a binary file, whose content no patch-id covers` };
         const id = cheapReview.patchIdentity(r.stdout);
         if (!id) return { problem: `GitHub's diff of ${sha.slice(0, 12)} has no patch-id` };
         ids.push(id);
