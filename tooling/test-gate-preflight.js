@@ -35,7 +35,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SCRIPTS = path.join(__dirname, '..', 'plugins', 'autodev-core', 'scripts');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-preflight-'));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-preflight-')));
 let failed = 0;
 let passed = 0;
 
