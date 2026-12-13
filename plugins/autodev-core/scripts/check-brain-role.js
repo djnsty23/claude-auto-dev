@@ -80,6 +80,9 @@
  *                                                else ~/.claude/brain-role.json)
  *   node check-brain-role.js --sessions-dir <d>  (default $AUTODEV_SESSIONS_DIR,
  *                                                else ~/.claude/sessions)
+ *   node check-brain-role.js --gemini-home <d>   (default $AGY_GEMINI_HOME,
+ *                                                else ~/.gemini; used only when
+ *                                                role.runtime === "antigravity")
  *   store: $CLAUDE_SESSION_STORE, else claude-paths.sessionStore()
  *
  *   const { checkBrainRole } = require('./check-brain-role.js');
@@ -89,6 +92,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const claudePaths = require('./claude-paths.js');
 
 const REQUIRED = ['session_id', 'peer_name', 'desktop_session_id'];
@@ -268,6 +272,10 @@ function checkBrainRole(opts) {
             fault('unreadable', roleFile + ' is present and did not parse as a JSON object');
             return finish('fault', 'the role file did not parse, so there is nothing to check against');
         }
+    }
+
+    if (role.runtime === 'antigravity') {
+        return checkAntigravityBrainRole(role, roleFile, o);
     }
 
     for (const k of REQUIRED) {
@@ -467,6 +475,220 @@ function checkBrainRole(opts) {
     }
 }
 
+/**
+ * Query Antigravity ConversationService/GetConversation synchronously through
+ * sibling agy-fleet.js. CSRF token stays in env (never argv) and is scrubbed
+ * from any error text before returning.
+ */
+function probeAntigravityService(convId, lsAddress, csrfToken, env, timeoutMs) {
+    const fleetScript = path.join(__dirname, 'agy-fleet.js');
+    const childEnv = Object.assign({}, env, {
+        ANTIGRAVITY_LS_ADDRESS: String(lsAddress),
+        ANTIGRAVITY_CSRF_TOKEN: String(csrfToken),
+    });
+    const r = spawnSync(process.execPath, [fleetScript, 'inspect', convId, '--lines', '0', '--json', '--service-only'], {
+        encoding: 'utf8',
+        env: childEnv,
+        timeout: timeoutMs || 5000,
+        windowsHide: true,
+    });
+    if (r.error) {
+        return { ok: false, notFound: false, detail: String(r.error.code || r.error.message || 'spawn error') };
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(r.stdout || ''); } catch { parsed = null; }
+    if (r.status === 0 && parsed && parsed.conversation) {
+        return { ok: true, conversation: parsed.conversation };
+    }
+    if (parsed && (parsed.errorCode === 'not_found' || parsed.statusCode === 404)) {
+        return { ok: false, notFound: true, detail: parsed.message || 'not found' };
+    }
+    const rawDetail = (parsed && parsed.message) || (r.stderr || '').trim() || ('exit ' + r.status);
+    const detail = csrfToken ? String(rawDetail).split(csrfToken).join('[REDACTED]') : String(rawDetail);
+    return { ok: false, notFound: false, detail };
+}
+
+/**
+ * Validate a brain-role record whose `runtime` is `"antigravity"`.
+ * Uses ConversationService/GetConversation when ANTIGRAVITY_LS_ADDRESS and
+ * ANTIGRAVITY_CSRF_TOKEN are set, else checks `<geminiHome>/antigravity/brain/<id>`
+ * on disk so Claude Code sessions without AGY env can still validate it.
+ */
+function checkAntigravityBrainRole(role, roleFile, opts) {
+    const o = opts || {};
+    const env = o.env || process.env;
+    const faults = [];
+    const lines = [];
+    const fault = (code, detail, field, short) => faults.push({
+        code, detail, field: field || null, short: short || code,
+    });
+    const reach = emptyReach();
+    const geminiHome = o.geminiHome
+        || env.AGY_GEMINI_HOME
+        || path.join(claudePaths.homeDir(env), '.gemini');
+    const brainDir = path.join(geminiHome, 'antigravity', 'brain');
+    const lsAddress = o.lsAddress !== undefined ? o.lsAddress : (env.ANTIGRAVITY_LS_ADDRESS || '');
+    const csrfToken = o.csrfToken !== undefined ? o.csrfToken : (env.ANTIGRAVITY_CSRF_TOKEN || '');
+    const convId = typeof role.conversation_id === 'string' ? role.conversation_id.trim() : '';
+
+    const makeResult = (state, pop) => ({
+        state,
+        runtime: 'antigravity',
+        roleFile,
+        role,
+        faults,
+        lines,
+        addresses: {
+            conversation: {
+                value: convId || null,
+                usable: reach.usable.length > 0,
+            },
+        },
+        reach,
+        population: pop,
+    });
+
+    if (!convId) {
+        fault('missing-conversation-id', '`conversation_id` is absent on an antigravity brain-role record', 'conversation_id', 'absent from the record');
+        reach.unusable.push({ field: 'conversation_id', code: 'missing-conversation-id', why: 'absent from the record' });
+        return makeResult('fault', {
+            scanned: false,
+            unreadWhy: 'conversation_id is absent from the antigravity role record',
+            runtime: 'antigravity',
+            mode: 'none',
+            brainDir,
+            brainDirs: 0,
+            brainDirReadable: null,
+            serviceAddress: lsAddress ? String(lsAddress) : null,
+            serviceReachable: null,
+        });
+    }
+
+    if (/[\\/]/.test(convId) || convId === '.' || convId === '..' || convId.includes('..')) {
+        fault('invalid-conversation-id', 'conversation_id contains path characters and cannot be resolved', 'conversation_id', 'invalid conversation id');
+        reach.unusable.push({ field: 'conversation_id', code: 'invalid-conversation-id', why: 'invalid conversation id' });
+        return makeResult('fault', {
+            scanned: false,
+            unreadWhy: 'conversation_id is invalid',
+            runtime: 'antigravity',
+            mode: 'none',
+            brainDir,
+            brainDirs: 0,
+            brainDirReadable: null,
+            serviceAddress: lsAddress ? String(lsAddress) : null,
+            serviceReachable: null,
+        });
+    }
+
+    if (lsAddress && csrfToken) {
+        const probe = probeAntigravityService(convId, lsAddress, csrfToken, env, o.serviceTimeoutMs);
+        if (probe.ok) {
+            const conv = probe.conversation || {};
+            const annotations = conv.annotations || {};
+            const stateObj = conv.state || {};
+            const title = annotations.title || stateObj.summary || '';
+            const runState = stateObj.runState || '';
+            if (annotations.archived) {
+                fault(
+                    'archived-conversation',
+                    'conversation_id ' + convId + ' is ARCHIVED in Antigravity ConversationService' + (title ? ' ("' + title + '")' : ''),
+                    'conversation_id',
+                    'its Antigravity conversation is archived'
+                );
+                reach.unusable.push({ field: 'conversation_id', code: 'archived-conversation', why: 'its Antigravity conversation is archived' });
+                return makeResult('fault', {
+                    scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'service',
+                    brainDir, brainDirs: 0, brainDirReadable: null,
+                    serviceAddress: String(lsAddress), serviceReachable: true,
+                });
+            }
+            lines.push('conversation_id ' + convId + ' -> live antigravity conversation'
+                + (runState ? ' (' + runState + ')' : '')
+                + (title ? ' "' + title + '"' : ''));
+            reach.usable.push({ field: 'conversation_id', value: convId, label: 'antigravity conversation `' + convId + '`' });
+            return makeResult('ok', {
+                scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'service',
+                brainDir, brainDirs: 0, brainDirReadable: null,
+                serviceAddress: String(lsAddress), serviceReachable: true,
+            });
+        }
+        if (probe.notFound) {
+            fault(
+                'unknown-conversation',
+                'conversation_id ' + convId + ' was not found in Antigravity ConversationService',
+                'conversation_id',
+                'no conversation with that id'
+            );
+            reach.unusable.push({ field: 'conversation_id', code: 'unknown-conversation', why: 'no conversation with that id' });
+            return makeResult('fault', {
+                scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'service',
+                brainDir, brainDirs: 0, brainDirReadable: null,
+                serviceAddress: String(lsAddress), serviceReachable: true,
+            });
+        }
+        fault(
+            'service-unreachable',
+            'Antigravity ConversationService at ' + lsAddress + ' could not be reached (' + probe.detail + ')',
+            'conversation_id',
+            'ConversationService unreachable'
+        );
+        reach.unchecked.push({ field: 'conversation_id', value: convId, why: 'ConversationService unreachable (' + probe.detail + ')' });
+        return makeResult('fault', {
+            scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'service',
+            brainDir, brainDirs: 0, brainDirReadable: null,
+            serviceAddress: String(lsAddress), serviceReachable: false,
+        });
+    }
+
+    let entries;
+    try {
+        entries = fs.readdirSync(brainDir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.'));
+    } catch {
+        fault(
+            'antigravity-store-unreadable',
+            'could not read Antigravity brain directory at ' + brainDir + ', so conversation_id ' + convId + ' cannot be verified',
+            'conversation_id',
+            'Antigravity brain directory unreadable'
+        );
+        reach.unchecked.push({ field: 'conversation_id', value: convId, why: 'no readable antigravity brain directory at ' + brainDir });
+        return makeResult('fault', {
+            scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'disk',
+            brainDir, brainDirs: 0, brainDirReadable: false,
+            serviceAddress: null, serviceReachable: null,
+        });
+    }
+
+    const convDir = path.join(brainDir, convId);
+    let dirStat = null;
+    try { dirStat = fs.statSync(convDir); } catch { dirStat = null; }
+    if (!dirStat || !dirStat.isDirectory()) {
+        fault(
+            'unknown-conversation',
+            'conversation_id ' + convId + ' has NO directory under ' + brainDir + ' (' + entries.length + ' conversation dir(s) scanned)',
+            'conversation_id',
+            'no brain directory for that conversation id'
+        );
+        reach.unusable.push({ field: 'conversation_id', code: 'unknown-conversation', why: 'no brain directory for that conversation id' });
+        return makeResult('fault', {
+            scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'disk',
+            brainDir, brainDirs: entries.length, brainDirReadable: true,
+            serviceAddress: null, serviceReachable: null,
+        });
+    }
+
+    const tFile = path.join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
+    let tStat = null;
+    try { tStat = fs.statSync(tFile); } catch { tStat = null; }
+    const mtimeIso = (tStat ? tStat.mtime : dirStat.mtime).toISOString();
+    lines.push('conversation_id ' + convId + ' -> antigravity brain dir present (mtime ' + mtimeIso + ', transcript: ' + (tStat ? 'present' : 'absent') + ')');
+    reach.usable.push({ field: 'conversation_id', value: convId, label: 'antigravity conversation `' + convId + '`' });
+    return makeResult('ok', {
+        scanned: true, unreadWhy: null, runtime: 'antigravity', mode: 'disk',
+        brainDir, brainDirs: entries.length, brainDirReadable: true,
+        serviceAddress: null, serviceReachable: null,
+    });
+}
+
 /* A POPULATION NOBODY READ IS NOT AN EMPTY ONE. `[measured 2026-09-13]` this
    was `emptyPopulation`, with both readable flags `false`, and render() prints
    `false` as "(UNREADABLE)" and "NOT FOUND". So with no role file, and with
@@ -481,7 +703,11 @@ function render(r) {
     const p = r.population;
     const out = [];
     out.push('brain-role: ' + r.state.toUpperCase() + '  (read ' + r.roleFile + ')');
-    if (!p.scanned) out.push('population: not read (' + p.unreadWhy + '); sessions dir ' + p.sessionsDir + ' and desktop store ' + (p.store || '(none located)') + ' were not opened');
+    if (p && p.runtime === 'antigravity') {
+        if (!p.scanned) out.push('population: not read (' + p.unreadWhy + '); antigravity runtime check did not open ConversationService or ' + p.brainDir);
+        else if (p.mode === 'service') out.push('population: antigravity via ConversationService at ' + p.serviceAddress + (p.serviceReachable ? ' (reachable)' : ' (UNREACHABLE)'));
+        else out.push('population: antigravity via disk, ' + p.brainDirs + ' conversation dir(s) under ' + p.brainDir + (p.brainDirReadable ? '' : ' (UNREADABLE)'));
+    } else if (!p.scanned) out.push('population: not read (' + p.unreadWhy + '); sessions dir ' + p.sessionsDir + ' and desktop store ' + (p.store || '(none located)') + ' were not opened');
     else out.push('population: ' + p.sessionFiles + ' session file(s) under ' + p.sessionsDir + (p.sessionsReadable ? '' : ' (UNREADABLE)')
         + ', ' + p.livePids + ' with a live pid, ' + p.deadPids + ' dead; desktop store '
         + (p.storeReadable ? p.storeRecords + ' record(s), ' + p.storeArchived + ' archived, at ' + p.store : 'NOT FOUND' + (p.store ? ' at ' + p.store : '')));
@@ -542,6 +768,10 @@ function render(r) {
             out.push('   not be checked at all, so this is absent coverage rather than a dead address.');
             out.push('   Try the unchecked address before concluding there is no coordinator, and');
             out.push('   rewrite the fields named above either way.');
+        } else if (r.role && r.role.runtime === 'antigravity') {
+            out.push('   Nobody can be reached at this antigravity record, and nothing here resolves a');
+            out.push('   coordinator by cwd. Re-claim with `node plugins/autodev-core/scripts/agy-fleet.js claim-brain`,');
+            out.push('   or delete the role file so the hooks fall silent.');
         } else {
             out.push('   Nobody can be reached at this record, and nothing here resolves a coordinator');
             out.push('   by cwd: a worktree outlives the session in it. Rewrite the record from');
@@ -808,7 +1038,7 @@ function main() {
         return 0;
     }
     if (argv.includes('--selftest')) return selftest() ? 0 : 1;
-    const r = checkBrainRole({ roleFile: val('--role'), sessionsDir: val('--sessions-dir') });
+    const r = checkBrainRole({ roleFile: val('--role'), sessionsDir: val('--sessions-dir'), geminiHome: val('--gemini-home') });
     if (argv.includes('--json')) { console.log(JSON.stringify(r, null, 2)); }
     else process.stdout.write(render(r));
     /* DEGRADED STILL EXITS 2, and the numbers are unchanged for every input:
