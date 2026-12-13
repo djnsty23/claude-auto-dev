@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>panels: crushed composer</title>
+<style>
+  /* The reply row as reported: two 44px icon buttons and two pills share a
+     row with the textarea, which flexes down to about 40px, so its
+     placeholder wraps a few letters per line. Beside it, a note squeezed into
+     a 44px column wraps the same way. A thin scrollbar and a full-width
+     column keep the other two rules quiet, so only CRUSHED-TEXT can fire. */
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: #111; color: #eee; }
+  .chat { position: fixed; inset: auto 24px 24px auto; width: min(440px, calc(100vw - 48px)); height: 360px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; padding: 0 24px 20px; background: #1b1b1f; border-radius: 12px; }
+  .note { display: flex; gap: 8px; }
+  .note b { flex: none; width: 44px; overflow-wrap: anywhere; font-weight: 400; }
+  .note p { flex: 1; margin: 0; }
+  .reply { display: flex; align-items: flex-end; gap: 8px; border: 1px solid #555; border-radius: 8px; padding: 6px; }
+  .reply button { height: 44px; flex: none; border: 0; border-radius: 8px; background: #333; color: inherit; font: inherit; padding: 0 12px; white-space: nowrap; }
+  .reply button.icon { width: 44px; padding: 0; }
+  .reply textarea { flex: 1; min-width: 0; min-height: 44px; resize: none; padding: 10px 8px; border: 0; background: none; color: inherit; font: inherit; overflow: hidden; }
+</style>
+</head>
+<body>
+  <div role="dialog" aria-label="Vibe chat" class="chat">
+    <div class="note"><b>Describe a vibe</b><p>Tip: name a mood, an era and an energy.</p></div>
+    <div class="reply">
+      <button class="icon" type="button" aria-label="Add an image">+</button>
+      <button type="button">30 songs</button>
+      <textarea aria-label="Chat message" placeholder="Describe a vibe, or ask anything"></textarea>
+      <button type="button">Generate</button>
+      <button class="icon" type="button" aria-label="Send">&gt;</button>
+    </div>
+  </div>
+</body>
+</html>

@@ -53,6 +53,9 @@ finding, and overridable on `rendered-layout-gate.js` as `--<name> <n>`.
 | `TRUNCATED-TEXT` | an ellipsis, a line clamp or a nowrap clip is hiding content | content exceeds its box by > 1 |
 | `RHYTHM` | 3+ repeated sibling blocks are spaced unevenly | spread > `rhythmTolPx` 8 |
 | `SLIDER-DRIFT` | a slider or carousel changes its frame size, or moves its previous, next or dot controls, between slides (every slide is activated through its own control) | spread > `sliderDriftTolPx` 1, the slider population printed per width, `--no-sliders` skips it |
+| `CRUSHED-TEXT` | inside a dialog, menu, popover or fixed layer: text or a placeholder wrapping to 3+ lines of under 6 characters, or a text input with under 160px for its text (`maxlength`/`size` up to 12 and numeric `inputmode` are exempt) | `crushedCharsPerLine` 6, `inputMinPx` 160 |
+| `UNDERFILLED` | inside a panel: a scroller, form, list or box holding a text input that fills under 70% of its parent's width, off-centre, with nothing painted in the empty band | `underfillRatio` 0.7 |
+| `NATIVE-SCROLLBAR` | inside a panel: a scroller whose bar is wider than 8px. A drawn gutter is measured. Headless draws none, so the bar is predicted from the style: `scrollbar-width` thin or none is thin, a `::-webkit-scrollbar` width counts only while `scrollbar-color` is auto (Chrome 121+), otherwise a classic 15px | `scrollbarMaxPx` 8, the panel population printed per width, `--no-panels` skips all three |
 | `DOC-SCROLL`, `OVERFLOW-CULPRIT`, `CLIPPED-TEXT`, `TEXT-OCCLUDED` | the existing overflow and occlusion checks | see `rendered-layout-gate.js --how` |
 
 Correct shapes that look like defects are exempt and **counted**: a segmented

@@ -1,5 +1,37 @@
 # Changelog
 
+## [8.207.0]
+
+### Unslop
+
+- **Added:** three rules that look inside dialogs, menus, popovers and fixed
+  layers, where a floating chat panel shipped crushed:
+  - `CRUSHED-TEXT`: text or a placeholder wrapping to 3 or more lines of
+    under 6 characters, or a text input with under 160px for its text.
+  - `UNDERFILLED`: a scroller, form or list using under 70% of its parent's
+    width, off-centre, with nothing beside it.
+  - `NATIVE-SCROLLBAR`: a scrollbar wider than 8px. Headless Chromium draws
+    none, so the bar is predicted from the computed style.
+- Each capture prints its panel population, and the report has a per-width
+  panel table. `--no-panels` skips the three rules.
+- The scrollbar rule reads `::-webkit-scrollbar` widths in rem, em, `calc()`
+  and `var()`, and nested rules. It skips rules in a `@media` or `@supports`
+  block that does not apply. When `scrollbar-color` or `scrollbar-width` is
+  set, every webkit rule is ignored, `display: none` included, as Chrome 121+
+  does. Those widths resolve on a textarea or select too, and in sheets
+  pulled in by `@import`. A `@container` block is left out and counted as
+  unread.
+- Overflow clipped by a scroller no longer counts as content beside a narrow
+  container. Prose with inline code is measured as one block of text. Text
+  beside a button or an icon in the same box is still measured.
+- The panel line names stylesheets it could not read and panels cut off at the
+  item cap. A finding marked `data-unslop-ok` no longer adds to the totals.
+- **Changed:** `--compare` sets the panel and slider codes aside for any pair
+  where either side did not measure that leg. A failed panel leg after a fix
+  no longer reads as a proven drop, and neither does a panel that did not open.
+  A row's total leaves out the set-aside codes. A scorecard written before 8.207.0 has no
+  leg status, so its panel codes are set aside and named in the report.
+
 ## [8.206.0]
 
 ### Cheap review

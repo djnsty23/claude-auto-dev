@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>panels: clean</title>
+<style>
+  /* A chat panel done right, built like a product's floating Vibe chat: a
+     fixed 440px panel from 700px, full screen below, one column that fills
+     the body, a reply box that keeps its width, and a thin scrollbar.
+     Beside it, a menu of short items, chips, a badge, icon buttons, a
+     bounded code input and a centred narrow form: the shapes the panel
+     rules must leave alone. */
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: #111; color: #eee; min-height: 1200px; }
+  .chat { position: fixed; inset: 0; display: flex; flex-direction: column; background: #1b1b1f; z-index: 50; }
+  @media (min-width: 700px) {
+    .chat { inset: auto 24px 24px auto; width: 440px; height: 600px; border: 1px solid #333; border-radius: 12px; }
+  }
+  .head { display: flex; align-items: center; min-height: 72px; padding: 0 10px 0 24px; flex: none; }
+  .head h2 { flex: 1; margin: 0; font-size: 24px; }
+  .head button { min-height: 44px; padding: 0 14px; background: none; border: 0; color: inherit; font: inherit; }
+  .body { flex: 1; min-height: 0; padding: 0 24px 20px; display: flex; flex-direction: column; gap: 16px; }
+  .log { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 86%; padding: 8px 12px; border-radius: 12px; background: #2a2a30; }
+  .msg.user { align-self: flex-end; background: #1db954; color: #000; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { padding: 4px 10px; border: 1px solid #444; border-radius: 999px; font-size: 14px; }
+  .badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 10px; background: #e33; font-size: 12px; text-align: center; }
+  .reply { display: flex; align-items: flex-end; gap: 8px; border: 1px solid #555; border-radius: 8px; padding: 6px; }
+  .reply button { width: 44px; height: 44px; flex: none; border: 0; border-radius: 8px; background: #333; color: inherit; }
+  .reply textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 112px; resize: none; padding: 10px 8px; border: 0; background: none; color: inherit; font: inherit; }
+  .menu { position: absolute; top: 60px; left: 24px; width: 180px; padding: 6px; background: #222; border: 1px solid #444; border-radius: 8px; }
+  .menu [role="menuitem"] { display: block; padding: 8px 10px; }
+  .modal { position: fixed; top: 40px; left: 24px; width: min(640px, calc(100vw - 48px)); padding: 24px; background: #1b1b1f; border-radius: 12px; display: flex; justify-content: center; z-index: 40; }
+  .modal form { width: 280px; display: flex; flex-direction: column; gap: 12px; }
+  .modal input { padding: 10px; font: inherit; }
+  .modal input.code { width: 140px; letter-spacing: 4px; }
+</style>
+</head>
+<body>
+  <main><h1>Clean panels</h1><p>The page behind the layers.</p></main>
+
+  <div role="menu" aria-label="Account" class="menu">
+    <span role="menuitem">Edit</span>
+    <span role="menuitem">Billing <span class="badge">3</span></span>
+    <span role="menuitem">Sign out</span>
+  </div>
+
+  <div role="dialog" aria-label="Verify" class="modal">
+    <form>
+      <label>Email <input type="email" placeholder="you@example.com"></label>
+      <label>Code <input class="code" inputmode="numeric" maxlength="6" placeholder="000000"></label>
+      <button type="button">Verify</button>
+    </form>
+  </div>
+
+  <div role="dialog" aria-label="Vibe chat" class="chat">
+    <div class="head"><h2>VIBE</h2><button type="button">Clear</button><button type="button">Close</button></div>
+    <div class="body">
+      <div class="log">
+        <p class="msg">Evening! Golden hour playlist, dinner vibes, or something else entirely?</p>
+        <p class="msg user">synthwave for a night drive</p>
+        <p class="msg">Late-night synthwave for a long drive: neon, steady pulse, a little melancholy. Want it more upbeat or more dreamy? I can also lean on artists like The Midnight or FM-84 if you like.</p>
+        <p class="msg user">more dreamy please, and longer</p>
+        <p class="msg">Got it, that's on the card.</p>
+        <p class="msg user">add some FM-84</p>
+        <p class="msg">Noted.</p>
+        <p class="msg user">and a bit of Kavinsky</p>
+        <p class="msg">Added. Anything else before I build it?</p>
+        <div class="chips"><span class="chip">Mood</span><span class="chip">Era</span><span class="chip">Energy</span><span class="chip">80s</span></div>
+      </div>
+      <div class="reply">
+        <button type="button" aria-label="Add an image">+</button>
+        <textarea aria-label="Chat message" placeholder="Describe a vibe, or ask anything"></textarea>
+        <button type="button" aria-label="Send">&gt;</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

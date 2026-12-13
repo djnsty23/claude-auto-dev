@@ -1,0 +1,63 @@
+{
+ "page": "defect-crushed",
+ "width": 1280,
+ "panels": {
+  "status": "MEASURED",
+  "reason": null,
+  "found": 1,
+  "controlGutter": 0,
+  "webkitRules": 0,
+  "unreadSheets": 0,
+  "panels": [
+   {
+    "sel": "div[aria-label=\"Vibe chat\"]",
+    "box": {
+     "x": 816,
+     "y": 460,
+     "w": 440,
+     "h": 360
+    },
+    "role": "dialog",
+    "texts": [
+     {
+      "kind": "text",
+      "sel": "div[aria-label=\"Vibe chat\"] > div.note > b",
+      "chars": 15,
+      "lines": 3,
+      "w": 44,
+      "sample": "Describe a vibe",
+      "ok": []
+     }
+    ],
+    "inputs": [
+     {
+      "kind": "textarea",
+      "sel": "textarea[aria-label=\"Chat message\"]",
+      "contentW": 67,
+      "w": 83,
+      "maxlength": null,
+      "size": null,
+      "inputmode": null,
+      "ok": [],
+      "placeholder": {
+       "chars": 32,
+       "lines": 4,
+       "textW": 223,
+       "sample": "Describe a vibe, or ask anything"
+      }
+     }
+    ],
+    "containers": [],
+    "scrollers": [],
+    "truncated": false,
+    "measured": {
+     "texts": 6,
+     "inputs": 1,
+     "containers": 1,
+     "scrollers": 0
+    }
+   }
+  ],
+  "sha": "db6adfb9417d"
+ }
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>panels: none</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+  header { position: fixed; top: 0; left: 0; right: 0; height: 160px; background: #eee; }
+  .narrow { width: 40px; margin-top: 200px; }
+</style>
+</head>
+<body>
+  <!-- No panel: a fixed header is not a layer, and the squeezed text below
+       is page content, which the panel rules do not judge. -->
+  <header><nav>Home Pricing Blog</nav></header>
+  <p class="narrow">Describe a vibe, or ask anything</p>
+</body>
+</html>
