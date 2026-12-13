@@ -832,7 +832,7 @@ function checkNoStaleMutationBackups() {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (e.name === 'node_modules' || e.name === '.git') continue;
+      if (e.name === 'node_modules' || e.name === '.git' || e.name === '.claude') continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) walk(full);
       else if (e.name.endsWith('.vacuity-backup')) found.push(path.relative(ROOT, full));

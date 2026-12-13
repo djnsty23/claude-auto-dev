@@ -146,6 +146,23 @@ check('  and gives a restore command', /restore with: git checkout --/.test(with
 const after = runValidate();
 check('removing the backup clears the failure', after.status === 0);
 
+// Sibling worktrees live under .claude/worktrees/ and are excluded from the
+// walk so validate does not traverse dozens of worktrees or fail on another
+// session's in-progress run.
+{
+    const wtDir = path.join(ROOT, '.claude', 'worktrees', `zz-validate-ignore-${process.pid}`);
+    const wtMarker = path.join(wtDir, '.ignored.js.vacuity-backup');
+    let withWtMarker;
+    try {
+        fs.mkdirSync(wtDir, { recursive: true });
+        fs.writeFileSync(wtMarker, 'placeholder');
+        withWtMarker = runValidate();
+    } finally {
+        fs.rmSync(wtDir, { recursive: true, force: true });
+    }
+    check('a .vacuity-backup inside .claude/worktrees/ is ignored by validate', withWtMarker.status === 0);
+}
+
 // find-untested-hooks.js — a hook wired into hooks.json that no suite drives.
 //
 // Driven against a FIXTURE root, not the real repo. The checker resolves its
