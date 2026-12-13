@@ -906,6 +906,11 @@ try {
         allow();
     }
 
+    // Antigravity Brain claims carry runtime:"antigravity" and conversation_id
+    // (no Claude session_id). Never treat an Antigravity Brain claim as a
+    // machine-wide Claude worker ban on product repos.
+    if (role && role.runtime === 'antigravity') allow();
+
     /* `expandHome` on the CONFIG side, not only the command side.
        #167 taught this guard that `~/product` and `$HOME/product` name a real
        directory rather than one called `~`, and applied it to paths parsed out

@@ -11,11 +11,13 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const FLEET_SCRIPT = path.join(ROOT, 'plugins', 'autodev-core', 'scripts', 'agy-fleet.js');
 const ROLE_SCRIPT = path.join(ROOT, 'plugins', 'autodev-core', 'scripts', 'check-brain-role.js');
+const WRITE_GUARD_HOOK = path.join(ROOT, 'plugins', 'autodev-core', 'hooks', 'coordinator-write-guard.js');
+const STOP_REPORT_HOOK = path.join(ROOT, 'plugins', 'autodev-core', 'hooks', 'stop-brain-report.js');
 
 process.on('uncaughtException', (err) => {
     console.error('FAIL (uncaught): ' + ((err && (err.stack || err.message)) || err));
@@ -40,17 +42,18 @@ function check(label, ok, detail) {
     }
 }
 
-function runNode(scriptPath, args, env) {
+function runNode(scriptPath, args, env, stdinText) {
     return new Promise((resolve) => {
         const child = spawn(process.execPath, [scriptPath].concat(args), {
             env,
-            stdio: ['ignore', 'pipe', 'pipe'],
+            stdio: [stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
             windowsHide: true,
         });
         let out = '';
         let err = '';
         child.stdout.on('data', (d) => { out += d.toString('utf8'); });
         child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+        if (stdinText !== undefined) child.stdin.end(stdinText, 'utf8');
         child.on('close', (code) => resolve({ code, out, err }));
     });
 }
@@ -574,6 +577,155 @@ async function main() {
             chkDiskUnreadable.code === 2 && /FAULT antigravity-store-unreadable/.test(chkDiskUnreadable.out)
             && /NO ADDRESS HERE WAS VERIFIED REACHABLE/.test(chkDiskUnreadable.out),
             chkDiskUnreadable.out);
+
+        // 12. coordinator-write-guard.js: Antigravity Brain claim never bans Claude workers
+        const homeRepo = path.join(ROOT_TMP, 'home-repo');
+        const productRepo = path.join(ROOT_TMP, 'product-repo');
+        fs.mkdirSync(homeRepo, { recursive: true });
+        fs.mkdirSync(productRepo, { recursive: true });
+
+        const guardAgyRole = path.join(ROOT_TMP, 'guard-agy-role.json');
+        writeJson(guardAgyRole, {
+            role: 'brain',
+            runtime: 'antigravity',
+            conversation_id: 'conv-live-1',
+            home_repos: [homeRepo],
+        });
+        const guardMachineWideClaudeRole = path.join(ROOT_TMP, 'guard-claude-wide-role.json');
+        writeJson(guardMachineWideClaudeRole, {
+            role: 'brain',
+            home_repos: [homeRepo],
+        });
+        const guardClaudeExplicitRole = path.join(ROOT_TMP, 'guard-claude-explicit-role.json');
+        writeJson(guardClaudeExplicitRole, {
+            role: 'brain',
+            runtime: 'claude',
+            session_id: 'worker-cli-1',
+            home_repos: [homeRepo],
+        });
+
+        const workerCommitPayload = JSON.stringify({
+            session_id: 'worker-cli-1',
+            cwd: productRepo,
+            tool_name: 'Bash',
+            tool_input: { command: 'git commit -m "worker fix"' },
+        });
+        const guardEnv = (rf, extra) => Object.assign(baseEnv(), {
+            AUTODEV_BRAIN_ROLE_FILE: rf,
+            AI_AGENT: 'claude-code_agent',
+            CLAUDE_CODE_ENTRYPOINT: 'cli',
+        }, extra || {});
+
+        const guardAgy = await runNode(WRITE_GUARD_HOOK, [], guardEnv(guardAgyRole), workerCommitPayload);
+        check('coordinator-write-guard allows Claude worker commits when runtime="antigravity" holds Brain role',
+            guardAgy.code === 0 && guardAgy.err === '',
+            'code=' + guardAgy.code + ' err=' + guardAgy.err);
+
+        const guardControlWide = await runNode(WRITE_GUARD_HOOK, [], guardEnv(guardMachineWideClaudeRole), workerCommitPayload);
+        check('  control: absent runtime with no session_id still blocks foreign product commit (exit 2)',
+            guardControlWide.code === 2 && /Blocked: this session holds the coordinator role/.test(guardControlWide.err),
+            'code=' + guardControlWide.code + ' err=' + guardControlWide.err);
+
+        const guardControlClaude = await runNode(WRITE_GUARD_HOOK, [], guardEnv(guardClaudeExplicitRole), workerCommitPayload);
+        check('  control: runtime="claude" matching session_id still blocks foreign product commit (exit 2)',
+            guardControlClaude.code === 2 && /Blocked: this session holds the coordinator role/.test(guardControlClaude.err),
+            'code=' + guardControlClaude.code + ' err=' + guardControlClaude.err);
+
+        const workerBypassPayload = JSON.stringify({
+            session_id: 'worker-cli-1',
+            cwd: productRepo,
+            tool_name: 'Bash',
+            tool_input: { command: 'git commit --no-verify -m "bypass"' },
+        });
+        const guardAgyBypass = await runNode(WRITE_GUARD_HOOK, [], guardEnv(guardAgyRole), workerBypassPayload);
+        check('  and --no-verify ask still fires when runtime="antigravity"',
+            guardAgyBypass.code === 0 && /"permissionDecision"\s*:\s*"ask"/.test(guardAgyBypass.out),
+            'code=' + guardAgyBypass.code + ' out=' + guardAgyBypass.out);
+
+        // 13. stop-brain-report.js: formats Antigravity conversation_id cleanly
+        const gitRepo = path.join(ROOT_TMP, 'worker-git-repo');
+        fs.mkdirSync(gitRepo, { recursive: true });
+        const gitRun = (args) => execFileSync('git', args, {
+            cwd: gitRepo,
+            encoding: 'utf8',
+            windowsHide: true,
+            env: Object.assign({}, baseEnv(), {
+                GIT_AUTHOR_NAME: 'Test',
+                GIT_AUTHOR_EMAIL: 'test@invalid',
+                GIT_COMMITTER_NAME: 'Test',
+                GIT_COMMITTER_EMAIL: 'test@invalid',
+            }),
+        });
+        gitRun(['init', '-q']);
+        fs.writeFileSync(path.join(gitRepo, 'file.txt'), 'v1\n', 'utf8');
+        gitRun(['add', 'file.txt']);
+        gitRun(['commit', '-q', '-m', 'init']);
+
+        const makeCommit = (content, msg) => {
+            fs.writeFileSync(path.join(gitRepo, 'file.txt'), content, 'utf8');
+            gitRun(['add', 'file.txt']);
+            gitRun(['commit', '-q', '-m', msg]);
+        };
+
+        const runStopWithNewCommit = async (sessionId, rf, envExtra) => {
+            const stateFile = path.join(ROOT_TMP, 'stop-state-' + sessionId + '.json');
+            const env = Object.assign(baseEnv(), {
+                AUTODEV_BRAIN_ROLE_FILE: rf,
+                AUTODEV_BRAIN_REPORT_STATE: stateFile,
+                AUTODEV_BRAIN_REPORT_COOLDOWN_MIN: '0',
+            }, envExtra || {});
+            const payload = JSON.stringify({ session_id: sessionId, cwd: gitRepo });
+            const baseline = await runNode(STOP_REPORT_HOOK, [], env, payload);
+            makeCommit('change-' + sessionId + '\n', 'commit ' + sessionId);
+            const report = await runNode(STOP_REPORT_HOOK, [], env, payload);
+            return { baseline, report };
+        };
+
+        const stopAgyDisk = await runStopWithNewCommit('w-agy-disk', guardAgyRole);
+        const stopAgyDiskCtx = (() => {
+            try { return JSON.parse(stopAgyDisk.report.out).hookSpecificOutput.additionalContext; } catch { return ''; }
+        })();
+        check('stop-brain-report formats live antigravity conversation_id (disk fallback, Claude worker env)',
+            stopAgyDisk.baseline.code === 0 && stopAgyDisk.baseline.out === ''
+            && stopAgyDisk.report.code === 0
+            && /Message it before you go quiet: antigravity conversation `conv-live-1`/.test(stopAgyDiskCtx)
+            && !/undefined|carries no address/.test(stopAgyDiskCtx),
+            stopAgyDisk.report.out + stopAgyDisk.report.err);
+
+        const stopAgySvc = await runStopWithNewCommit('w-agy-svc', guardAgyRole, {
+            ANTIGRAVITY_LS_ADDRESS: stub.address,
+            ANTIGRAVITY_CSRF_TOKEN: SECRET_TOKEN,
+        });
+        const stopAgySvcCtx = (() => {
+            try { return JSON.parse(stopAgySvc.report.out).hookSpecificOutput.additionalContext; } catch { return ''; }
+        })();
+        check('stop-brain-report formats live antigravity conversation_id (ConversationService) without leaking token',
+            stopAgySvc.report.code === 0
+            && /Message it before you go quiet: antigravity conversation `conv-live-1`/.test(stopAgySvcCtx)
+            && noLeak(stopAgySvc.report),
+            stopAgySvc.report.out + stopAgySvc.report.err);
+
+        const stopAgyArch = await runStopWithNewCommit('w-agy-arch', agyArchivedRole, {
+            ANTIGRAVITY_LS_ADDRESS: stub.address,
+            ANTIGRAVITY_CSRF_TOKEN: SECRET_TOKEN,
+        });
+        const stopAgyArchCtx = (() => {
+            try { return JSON.parse(stopAgyArch.report.out).hookSpecificOutput.additionalContext; } catch { return ''; }
+        })();
+        check('stop-brain-report escalates archived antigravity brain with archived-conversation fault',
+            stopAgyArch.report.code === 0
+            && /DOES NOT NAME A LIVE COORDINATOR/.test(stopAgyArchCtx)
+            && /archived-conversation/.test(stopAgyArchCtx),
+            stopAgyArch.report.out + stopAgyArch.report.err);
+
+        const stopClaudeCtrl = await runStopWithNewCommit('w-claude-ctrl', claudeExplicitRole);
+        const stopClaudeCtx = (() => {
+            try { return JSON.parse(stopClaudeCtrl.report.out).hookSpecificOutput.additionalContext; } catch { return ''; }
+        })();
+        check('  control: stop-brain-report with runtime="claude" still formats desktop_session_id and peer_name',
+            stopClaudeCtrl.report.code === 0
+            && /desktop session id `local_desk-live`, peer name `peer-live`/.test(stopClaudeCtx),
+            stopClaudeCtrl.report.out + stopClaudeCtrl.report.err);
     } finally {
         await stub.close();
         try { fs.rmSync(ROOT_TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* temp */ }

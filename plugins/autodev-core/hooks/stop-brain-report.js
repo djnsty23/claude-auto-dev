@@ -308,10 +308,14 @@ try {
    least likely to have decayed since the record was written. `peer_name` stays
    as the convenience it is: a session on the peer protocol cannot resolve a
    `local_<uuid>`, so both are still handed out. */
-const addr = [
-    role.desktop_session_id ? 'desktop session id `' + role.desktop_session_id + '`' : null,
-    role.peer_name ? 'peer name `' + role.peer_name + '`' : null,
-].filter(Boolean).join(', ');
+const addr = role.runtime === 'antigravity'
+    ? (typeof role.conversation_id === 'string' && role.conversation_id.trim()
+        ? 'antigravity conversation `' + role.conversation_id.trim() + '`'
+        : '')
+    : [
+        role.desktop_session_id ? 'desktop session id `' + role.desktop_session_id + '`' : null,
+        role.peer_name ? 'peer name `' + role.peer_name + '`' : null,
+    ].filter(Boolean).join(', ');
 
 const REPORT_SHAPE =
     'Say what landed, what you verified naming the command and what it printed, '
@@ -399,8 +403,9 @@ if (verdict && verdict.state === 'degraded' && reach && reach.usable.length) {
     context = 'YOU HAVE COMMITTED WORK THE COORDINATOR HAS NOT BEEN TOLD ABOUT (' + where + ').\n'
         + (addr
             ? 'Message it before you go quiet: ' + addr + checked + '.\n'
-            : 'The role file at ' + roleFilePath() + ' carries no address (no peer_name, no desktop_session_id), '
-              + 'so there is nobody to message; report to the operator and say so.\n')
+            : 'The role file at ' + roleFilePath() + ' carries no address ('
+              + (role.runtime === 'antigravity' ? 'no conversation_id' : 'no peer_name, no desktop_session_id')
+              + '), so there is nobody to message; report to the operator and say so.\n')
         + REPORT_SHAPE;
 }
 
