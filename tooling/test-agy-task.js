@@ -488,6 +488,11 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
     setScenario({ usageFail: true });
     r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone'), '--pr']);
     check('--pr whose origin leads to no GitHub repo is refused with 4 before agy starts', r.code === 4 && /REFUSED --pr: origin is the local repo .* not a GitHub repo/.test(r.out) && r.rec === null, r.out);
+    // A remote URL can carry a token: refusals print the host and path, never the user:password part.
+    git(lone, ['remote', 'add', 'origin', 'https://bot:tok-PLANTED-7731@gitlab.example/o/r.git']);
+    const lt = lib.prTarget(loneClone);
+    check('a --pr refusal prints the remote without its user:password part', !lt.ok && !/tok-PLANTED-7731|bot:/.test(lt.reason) && /https:\/\/gitlab\.example\/o\/r\.git/.test(lt.reason), JSON.stringify(lt));
+    git(lone, ['remote', 'remove', 'origin']);
     r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone-nopr'), '--dry-run']);
     check('the same clone without --pr is not refused for it', !/REFUSED --pr/.test(r.out), r.out);
 }

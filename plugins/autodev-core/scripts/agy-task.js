@@ -509,6 +509,9 @@ function appendLog(entry, env = process.env) {
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, JSON.stringify(entry) + '\n'); return file; } catch { return null; }
 }
 
+/** `text` with the user:password part of every URL in it removed: a remote URL can carry a token. */
+function redactUrl(text) { return String(text).replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, '$1'); }
+
 /** owner/name when `url` is a GitHub remote (https or ssh), else null. */
 function githubRepo(url) {
     const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
@@ -527,10 +530,10 @@ function prTarget(cwd) {
     // The URL, read before agy runs, not the remote name, which the push would resolve after it.
     if (direct) return { ok: true, pushUrl: o.out, repo: direct };
     const local = localOrigin(cwd);
-    if (!local) return { ok: false, reason: `origin ${o.out} is not a GitHub repo` };
+    if (!local) return { ok: false, reason: `origin ${redactUrl(o.out)} is not a GitHub repo` };
     const up = git(local, ['remote', 'get-url', 'origin']);
     const repo = up.ok ? githubRepo(up.out) : null;
-    if (!repo) return { ok: false, reason: `origin is the local repo ${fwd(local)}, and its own origin ${up.ok && up.out ? up.out : '(none)'} is not a GitHub repo, so gh cannot open a PR. Push from that repo by hand` };
+    if (!repo) return { ok: false, reason: `origin is the local repo ${fwd(local)}, and its own origin ${up.ok && up.out ? redactUrl(up.out) : '(none)'} is not a GitHub repo, so gh cannot open a PR. Push from that repo by hand` };
     return { ok: true, pushUrl: up.out, repo };
 }
 
@@ -541,7 +544,7 @@ function pushAndOpenPr(cwd, branch, target = prTarget(cwd)) {
     const ahead = git(cwd, ['rev-list', '--count', 'origin/main..HEAD']);
     if (!ahead.ok || Number(ahead.out) < 1) return { ok: false, reason: 'the branch has no commits ahead of origin/main' };
     const push = git(cwd, ['push', ...(target.pushUrl === 'origin' ? ['--set-upstream'] : []), target.pushUrl, `HEAD:refs/heads/${branch}`]);
-    if (!push.ok) return { ok: false, reason: `push failed: ${push.err.split('\n').pop()}` };
+    if (!push.ok) return { ok: false, reason: `push failed: ${redactUrl(push.err.split('\n').pop())}` };
     // --fill reads commits through a GitHub remote, which a clone of a folder does not have: name them here.
     const title = git(cwd, ['log', '-1', '--format=%s']).out || branch;
     const body = git(cwd, ['log', '-1', '--format=%b']).out;
@@ -718,4 +721,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, redactUrl, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
