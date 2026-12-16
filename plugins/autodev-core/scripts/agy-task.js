@@ -633,16 +633,16 @@ function prTarget(cwd) {
 }
 
 /** Pushes the branch by explicit refspec to the real GitHub remote and opens a PR there. */
-function pushAndOpenPr(cwd, branch, target = prTarget(cwd)) {
+function pushAndOpenPr(cwd, branch, target = prTarget(cwd), sha = 'HEAD') {
     if (!BRANCH_RE.test(branch)) return { ok: false, reason: `refusing to push ${branch}` };
     if (!target.ok) return { ok: false, reason: target.reason };
-    const ahead = git(cwd, ['rev-list', '--count', 'origin/main..HEAD']);
+    const ahead = git(cwd, ['rev-list', '--count', `origin/main..${sha}`]);
     if (!ahead.ok || Number(ahead.out) < 1) return { ok: false, reason: 'the branch has no commits ahead of origin/main' };
-    const push = git(cwd, ['push', ...(target.pushUrl === 'origin' ? ['--set-upstream'] : []), target.pushUrl, `HEAD:refs/heads/${branch}`]);
+    const push = git(cwd, ['push', ...(target.pushUrl === 'origin' ? ['--set-upstream'] : []), target.pushUrl, `${sha}:refs/heads/${branch}`]);
     if (!push.ok) return { ok: false, reason: `push failed: ${redactUrl(push.err.split('\n').pop())}` };
     // --fill reads commits through a GitHub remote, which a clone of a folder does not have: name them here.
-    const title = git(cwd, ['log', '-1', '--format=%s']).out || branch;
-    const body = git(cwd, ['log', '-1', '--format=%b']).out;
+    const title = git(cwd, ['log', '-1', '--format=%s', sha]).out || branch;
+    const body = git(cwd, ['log', '-1', '--format=%b', sha]).out;
     const gh = ghTool();
     if (!gh.ok) return { ok: false, reason: `gh pr create failed: ${gh.reason}` };
     const ghBin = gh.path;
@@ -814,9 +814,16 @@ async function cmdRun(o) {
     const configOk = !configMoved();
     const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile) : { ok: false, reason: CONFIG_MOVED_COMMIT }) : null;
     if (commit && !commit.ok) code = 1;
+    // The push sends this sha, read before --accept runs, so a commit --accept adds is never pushed unrecorded.
+    const committedHead = code === 0 ? git(cwd, ['rev-parse', 'HEAD']).out : null;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
-    if (o.pr && code === 0) pr = configMoved() ? { ok: false, reason: CONFIG_MOVED_PUSH } : pushAndOpenPr(cwd, branch, target);
+    if (o.pr && code === 0) {
+        const headNow = configMoved() ? null : git(cwd, ['rev-parse', 'HEAD']).out;
+        if (headNow === null) pr = { ok: false, reason: CONFIG_MOVED_PUSH };
+        else if (!committedHead || headNow !== committedHead) pr = { ok: false, reason: `HEAD moved from ${String(committedHead).slice(0, 8)} to ${headNow.slice(0, 8)} after agy-task's commit, so the branch holds commits the receipt does not list: nothing was pushed` };
+        else pr = pushAndOpenPr(cwd, branch, target, committedHead);
+    }
     // A failed push or PR fails the run, and the receipt, run log and summary line all carry that exit.
     if (pr && !pr.ok) code = 1;
     const receipt = {

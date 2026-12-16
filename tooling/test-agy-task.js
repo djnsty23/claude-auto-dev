@@ -551,6 +551,20 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
         check('a failed push or PR puts exit 1 in the receipt, the run log and the summary line', ppRec.exit === 1 && ppLog.exit === 1 && /^FAILED agy/m.test(r.out), JSON.stringify({ receipt: ppRec.exit, log: ppLog.exit, out: r.out.split('\n')[0] }));
         check('a config change after the commit says the commit stays local, not that nothing was committed', /commit stays local and nothing was pushed/.test(ppRec.pr.reason || '') && !/nothing was committed/.test(ppRec.pr.reason || ''), ppRec.pr.reason);
     }
+    // A commit --accept adds after agy-task's own commit is never pushed: the run refuses the push instead.
+    {
+        git(clone, ['checkout', '-q', '-b', 'claude/agy-moved']);
+        const accMove = path.join(root, 'accept-move.js');
+        fs.writeFileSync(accMove, "require('child_process').spawnSync('git', ['commit', '--allow-empty', '-q', '-m', 'added by accept'], { stdio: 'inherit' }); console.log('ACCEPT-MOVED');\n");
+        fs.rmSync(ghRec, { force: true });
+        setScenario({ edit: path.join(clone, 'moved.txt'), commitMsg: 'feat: moved\n' });
+        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('moved'), '--accept', nodeCmd(accMove), '--pr'], { AUTODEV_GH_BIN: ghStub });
+        const mvRec = JSON.parse(fs.readFileSync(path.join(outDir('moved'), 'receipt.json'), 'utf8'));
+        let mvOnGh = null;
+        try { mvOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-moved']); } catch { /* not pushed */ }
+        check('control: the moved run committed and --accept added a commit on top', mvRec.commit && mvRec.commit.ok && git(clone, ['log', '-1', '--format=%s']) === 'added by accept', JSON.stringify(mvRec.commit));
+        check('a HEAD that moved after agy-task\'s commit stops the push with exit 1', r.code === 1 && mvRec.exit === 1 && mvRec.pr && /HEAD moved/.test(mvRec.pr.reason || '') && mvOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: mvRec.pr, mvOnGh }));
+    }
     // A git.exe or gh.exe agy plants in the clone never runs, even with the variable that stops Windows
     // searching the cwd first removed from the caller's environment.
     if (process.platform === 'win32') {
