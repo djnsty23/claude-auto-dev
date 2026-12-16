@@ -370,6 +370,8 @@ check('the prompt names the acceptance command', r.rec && r.rec.prompt.includes(
 fs.rmSync(path.join(good, 'accept-ran.txt'), { force: true });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accred'), '--accept', nodeCmd(accBad)]);
 check('a red acceptance command fails the run with 1 (no --pr)', r.code === 1 && /acceptance exit 3/.test(r.out), r.out);
+// --pr needs a GitHub origin to get past preflight. Nothing is pushed: the red acceptance stops it first.
+git(good, ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git']);
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accbad'), '--accept', nodeCmd(accBad), '--pr']);
 const badRec = JSON.parse(fs.readFileSync(path.join(outDir('accbad'), 'receipt.json'), 'utf8'));
 check('a red acceptance command blocks --pr', badRec.pr === null && badRec.exit === 1, JSON.stringify({ pr: badRec.pr, exit: badRec.exit }));
@@ -402,19 +404,67 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
     git(pr, ['remote', 'add', 'origin', bare]);
     git(pr, ['push', '-q', 'origin', 'HEAD:refs/heads/main']);
     git(pr, ['fetch', '-q', 'origin']);
-    check('pushAndOpenPr refuses a branch outside claude/agy-*', /refusing to push/.test(lib.pushAndOpenPr(pr, 'main').reason || ''));
-    check('pushAndOpenPr refuses a branch with nothing ahead of origin/main', /no commits ahead/.test(lib.pushAndOpenPr(pr, 'claude/agy-pr').reason || ''));
+    // The bare origin stands in for GitHub here: the target is passed, not resolved.
+    const bareTarget = { ok: true, pushUrl: 'origin', repo: 'test-owner/test-repo' };
+    check('pushAndOpenPr refuses a branch outside claude/agy-*', /refusing to push/.test(lib.pushAndOpenPr(pr, 'main', bareTarget).reason || ''));
+    check('pushAndOpenPr refuses a branch with nothing ahead of origin/main', /no commits ahead/.test(lib.pushAndOpenPr(pr, 'claude/agy-pr', bareTarget).reason || ''));
     fs.writeFileSync(path.join(pr, 'ahead.txt'), 'x\n');
     git(pr, ['add', '--', 'ahead.txt']);
     git(pr, ['commit', '-q', '-m', 'ahead']);
     const prevGh = process.env.AUTODEV_GH_BIN;
     process.env.AUTODEV_GH_BIN = path.join(root, 'no-such-gh.exe');
-    const res = lib.pushAndOpenPr(pr, 'claude/agy-pr');
+    const res = lib.pushAndOpenPr(pr, 'claude/agy-pr', bareTarget);
     if (prevGh == null) delete process.env.AUTODEV_GH_BIN; else process.env.AUTODEV_GH_BIN = prevGh;
     let pushed = null;
     try { pushed = git(bare, ['rev-parse', '--verify', 'refs/heads/claude/agy-pr']); } catch { /* not pushed */ }
     check('pushAndOpenPr pushes the branch to origin by refspec', pushed === git(pr, ['rev-parse', 'HEAD']), `origin has ${pushed}`);
     check('pushAndOpenPr reports a failed gh as not ok', res.ok === false && /gh pr create failed/.test(res.reason), JSON.stringify(res));
+}
+
+// --pr from a git clone --local: the clone's origin is a folder, so the push and the PR go to that folder's GitHub origin.
+{
+    const GH_URL = 'https://github.com/test-owner/test-repo.git';
+    check('githubRepo reads https and ssh GitHub remotes and nothing else',
+        lib.githubRepo(GH_URL) === 'test-owner/test-repo' && lib.githubRepo('git@github.com:o/r.git') === 'o/r' && lib.githubRepo('C:/x/repo') === null && lib.githubRepo('https://gitlab.com/o/r.git') === null);
+    // The main clone, whose origin is GitHub. Pushes to that URL land in a bare repo through insteadOf.
+    const gh = path.join(root, 'gh-bare.git');
+    git(root, ['init', '-q', '--bare', '-b', 'main', gh]);
+    const main = repo('pr-main', null);
+    git(main, ['remote', 'add', 'origin', GH_URL]);
+    const clone = path.join(root, 'pr-clone');
+    git(root, ['clone', '-q', '--local', main, clone]);
+    git(clone, ['checkout', '-q', '-b', 'claude/agy-clone']);
+    git(clone, ['config', `url.${gh.replace(/\\/g, '/')}.insteadOf`, GH_URL]);
+    const t = lib.prTarget(clone);
+    check('prTarget follows a folder origin to its GitHub origin', t.ok && t.pushUrl === GH_URL && t.repo === 'test-owner/test-repo', JSON.stringify(t));
+    // A gh stub that records its arguments.
+    const ghStub = path.join(root, 'gh-stub.js');
+    const ghRec = path.join(root, 'gh-args.json');
+    fs.writeFileSync(ghStub, `require('fs').writeFileSync(${JSON.stringify(ghRec)}, JSON.stringify(process.argv.slice(2))); console.log('https://github.com/test-owner/test-repo/pull/1');\n`);
+    fs.writeFileSync(path.join(clone, 'c.txt'), 'c\n');
+    git(clone, ['add', '--', 'c.txt']);
+    git(clone, ['commit', '-q', '-F', brief]);
+    const prev = process.env.AUTODEV_GH_BIN;
+    process.env.AUTODEV_GH_BIN = ghStub;
+    const res = lib.pushAndOpenPr(clone, 'claude/agy-clone');
+    if (prev == null) delete process.env.AUTODEV_GH_BIN; else process.env.AUTODEV_GH_BIN = prev;
+    let onGh = null;
+    try { onGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-clone']); } catch { /* not pushed */ }
+    let inMain = null;
+    try { inMain = git(main, ['rev-parse', '--verify', 'refs/heads/claude/agy-clone']); } catch { /* not pushed */ }
+    check('--pr from a clone pushes to the GitHub origin, not into the local folder', res.ok && onGh === git(clone, ['rev-parse', 'HEAD']) && inMain === null, JSON.stringify({ res, onGh, inMain }));
+    const ghArgs = fs.existsSync(ghRec) ? JSON.parse(fs.readFileSync(ghRec, 'utf8')) : [];
+    check('--pr opens the PR on the GitHub repo with the commit subject as its title', ghArgs[ghArgs.indexOf('--repo') + 1] === 'test-owner/test-repo' && ghArgs[ghArgs.indexOf('--head') + 1] === 'claude/agy-clone' && ghArgs[ghArgs.indexOf('--title') + 1] === 'Change a.txt to say b.', JSON.stringify(ghArgs));
+    // A folder origin with no GitHub origin of its own cannot get a PR: refused before quota is read or agy starts.
+    const lone = repo('pr-lone', null);
+    const loneClone = path.join(root, 'pr-lone-clone');
+    git(root, ['clone', '-q', '--local', lone, loneClone]);
+    git(loneClone, ['checkout', '-q', '-b', 'claude/agy-lone']);
+    setScenario({ usageFail: true });
+    r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone'), '--pr']);
+    check('--pr whose origin leads to no GitHub repo is refused with 4 before agy starts', r.code === 4 && /REFUSED --pr: origin is the local repo .* not a GitHub repo/.test(r.out) && r.rec === null, r.out);
+    r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone-nopr'), '--dry-run']);
+    check('the same clone without --pr is not refused for it', !/REFUSED --pr/.test(r.out), r.out);
 }
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* Windows may hold a handle */ }

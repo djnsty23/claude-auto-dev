@@ -29,6 +29,7 @@ node agy-task.js run --brief <file> --cwd <clone> --out <dir> \
 - `--out` is outside `~/.claude` and `~/.gemini`. agy may not write there, so the run is refused with 4.
 - `--route` picks the model. Use `review` for adversarial review, `code` for overflow code and judgement, and `mechanical` for small, well-specified edits.
 - `--accept` is the acceptance command. agy-task runs it in the clone after agy returns. A non-zero exit fails the run and blocks `--pr`.
+- `--pr` pushes to the real GitHub remote and opens the PR there. A clone's origin is a folder, so agy-task follows it to that folder's own origin and pushes straight to it. When neither is a GitHub repo, the run is refused with 4 before quota is read or agy starts.
 
 **Receipt** (`<out>/receipt.json`, schema 1):
 

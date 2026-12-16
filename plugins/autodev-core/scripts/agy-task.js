@@ -27,7 +27,9 @@
  *      file in the worktree and its local origin, and every URL read are denied.
  *   5. After the run: every tool call agy made is summarised, refused ones
  *      flagged, quota read again, and one line appended to the run log.
- *   6. Push and PR (`--pr`) are done by this script, not by agy: only the
+ *   6. Push and PR (`--pr`) are done by this script, not by agy, to the real
+ *      GitHub remote: a clone's folder origin is followed to that folder's own
+ *      origin, and a run whose PR cannot open is refused (4) before it starts. Only the
  *      worktree's own `claude/agy-*` branch, by explicit refspec, never main.
  *
  * USAGE
@@ -505,16 +507,46 @@ function appendLog(entry, env = process.env) {
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, JSON.stringify(entry) + '\n'); return file; } catch { return null; }
 }
 
-/** Pushes the branch by explicit refspec and opens a PR. Real credentials: runs in the parent env. */
-function pushAndOpenPr(cwd, branch) {
+/** owner/name when `url` is a GitHub remote (https or ssh), else null. */
+function githubRepo(url) {
+    const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
+    return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/**
+ * Where --pr pushes and which GitHub repo the PR opens on: { ok, pushUrl, repo } or { ok:false, reason }.
+ * The worktree is a `git clone --local`, so its origin is usually a folder. gh cannot open a PR from a
+ * folder remote, so that folder's own origin is the real one, and the push goes straight to it.
+ */
+function prTarget(cwd) {
+    const o = git(cwd, ['remote', 'get-url', 'origin']);
+    if (!o.ok || !o.out) return { ok: false, reason: 'the worktree has no origin remote' };
+    const direct = githubRepo(o.out);
+    if (direct) return { ok: true, pushUrl: 'origin', repo: direct };
+    const local = localOrigin(cwd);
+    if (!local) return { ok: false, reason: `origin ${o.out} is not a GitHub repo` };
+    const up = git(local, ['remote', 'get-url', 'origin']);
+    const repo = up.ok ? githubRepo(up.out) : null;
+    if (!repo) return { ok: false, reason: `origin is the local repo ${fwd(local)}, and its own origin ${up.ok && up.out ? up.out : '(none)'} is not a GitHub repo, so gh cannot open a PR. Push from that repo by hand` };
+    return { ok: true, pushUrl: up.out, repo };
+}
+
+/** Pushes the branch by explicit refspec to the real GitHub remote and opens a PR there. */
+function pushAndOpenPr(cwd, branch, target = prTarget(cwd)) {
     if (!BRANCH_RE.test(branch)) return { ok: false, reason: `refusing to push ${branch}` };
+    if (!target.ok) return { ok: false, reason: target.reason };
     const ahead = git(cwd, ['rev-list', '--count', 'origin/main..HEAD']);
     if (!ahead.ok || Number(ahead.out) < 1) return { ok: false, reason: 'the branch has no commits ahead of origin/main' };
-    const push = git(cwd, ['push', '--set-upstream', 'origin', `HEAD:refs/heads/${branch}`]);
+    const push = git(cwd, ['push', ...(target.pushUrl === 'origin' ? ['--set-upstream'] : []), target.pushUrl, `HEAD:refs/heads/${branch}`]);
     if (!push.ok) return { ok: false, reason: `push failed: ${push.err.split('\n').pop()}` };
+    // --fill reads commits through a GitHub remote, which a clone of a folder does not have: name them here.
+    const title = git(cwd, ['log', '-1', '--format=%s']).out || branch;
+    const body = git(cwd, ['log', '-1', '--format=%b']).out;
     const ghBin = process.env.AUTODEV_GH_BIN || 'gh';
-    const pr = spawnSync(ghBin, ['pr', 'create', '--base', 'main', '--head', branch, '--fill'], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000 });
-    if (pr.error || pr.status !== 0) return { ok: false, reason: `gh pr create failed: ${(pr.stderr || '').trim().split('\n').pop()}` };
+    const args = ['pr', 'create', '--repo', target.repo, '--base', 'main', '--head', branch, '--title', title, '--body', body];
+    const [file, argv] = /\.(c|m)?js$/i.test(ghBin) ? [process.execPath, [ghBin, ...args]] : [ghBin, args];
+    const pr = spawnSync(file, argv, { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    if (pr.error || pr.status !== 0) return { ok: false, reason: `gh pr create failed: ${(pr.stderr || String(pr.error || '')).trim().split('\n').pop()}` };
     return { ok: true, url: (pr.stdout || '').trim().split('\n').pop() };
 }
 
@@ -571,6 +603,9 @@ async function cmdRun(o) {
     if (wt) { process.stdout.write(`REFUSED worktree: ${wt}\n`); return 4; }
     const unwritable = writeRefusal(cwd, '--cwd') || writeRefusal(out, '--out');
     if (unwritable) { process.stdout.write(`REFUSED path: ${unwritable}\n`); return 4; }
+    // Decided before quota is read or agy starts: a run whose PR cannot open is not worth its quota.
+    const target = o.pr ? prTarget(cwd) : null;
+    if (target && !target.ok) { process.stdout.write(`REFUSED --pr: ${target.reason}\n`); return 4; }
     const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
 
     const before = readQuota(o.model);
@@ -619,7 +654,7 @@ async function cmdRun(o) {
     if (commit && !commit.ok) code = 1;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
-    if (o.pr && code === 0) pr = pushAndOpenPr(cwd, branch);
+    if (o.pr && code === 0) pr = pushAndOpenPr(cwd, branch, target);
     const receipt = {
         schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
@@ -658,4 +693,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
