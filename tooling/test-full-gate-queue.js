@@ -30,6 +30,7 @@
  *   M11 a signal-0 hit is proof for any pid on Windows         -> a dead holder at F + 1 is never reclaimed
  *   M12 harness borrows the reserved lane when no product waits -> two harness gates hold both of two lanes
  *   M13 the cap is lanes - 1 even on one lane                  -> a one-lane machine never runs a harness gate
+ *   M14 no repo cap                                            -> one repository runs a gate in each of two lanes
  */
 'use strict';
 
@@ -139,10 +140,32 @@ function envFor(fx, extra = {}) {
     return env;
 }
 
-function run(subject, fx, args, extraEnv) {
+function run(subject, fx, args, extraEnv, cwd = repoDir()) {
     const r = spawnSync(process.execPath, [subject, ...args],
-        { cwd: repoDir(), env: envFor(fx, extraEnv), encoding: 'utf8', windowsHide: true, timeout: 120000 });
+        { cwd, env: envFor(fx, extraEnv), encoding: 'utf8', windowsHide: true, timeout: 120000 });
     return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}`, error: r.error };
+}
+
+/**
+ * Checkouts for the repo cap: a second worktree of the product repository
+ * (one repository, two checkouts, as two sessions' gates are) and a second
+ * product repository.
+ */
+let otherCheckouts = null;
+function capCheckouts() {
+    if (otherCheckouts) return otherCheckouts;
+    const shop = repoDir();
+    const worktree = path.join(path.dirname(shop), 'shop-wt');
+    spawnSync('git', ['-C', shop, 'worktree', 'add', '-q', worktree, '-b', 'wt'], { encoding: 'utf8', windowsHide: true });
+    const blog = path.join(path.dirname(shop), 'blog');
+    fs.mkdirSync(blog, { recursive: true });
+    fs.writeFileSync(path.join(blog, 'package.json'), JSON.stringify({ name: 'blog', private: true }));
+    const g = (args) => spawnSync('git', ['-C', blog, ...args], { encoding: 'utf8', windowsHide: true });
+    g(['init', '-q']);
+    g(['add', 'package.json']);
+    g(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-qm', 'fixture']);
+    otherCheckouts = { shop, worktree, blog };
+    return otherCheckouts;
 }
 
 const take = (s, fx, pid, more = [], extraEnv) => run(s, fx, ['take', '--pid', String(pid), '--what', `test waiter ${pid}`, ...more], extraEnv);
@@ -554,6 +577,69 @@ function scenarioReserve(subject) {
     return rows;
 }
 
+/**
+ * Two lanes, real takes from real checkouts. One repository runs one gate at a
+ * time by default: its second gate waits while another repository takes the
+ * free lane. `[measured 2026-12-16]` two gates of one product repository ran
+ * at once, one per lane, and the second one's test workers crashed.
+ */
+function scenarioRepoCap(subject) {
+    const rows = [];
+    const co = capCheckouts();
+    const takeIn = (cwd, fx, pid) => run(subject, fx, ['take', '--pid', String(pid), '--what', `test waiter ${pid}`], undefined, cwd);
+    {
+        const fx = fixture();
+        fs.writeFileSync(path.join(fx.dir, 'full-gate.lanes'), '2\n');
+        const lane2 = path.join(fx.dir, 'full-gate-2.lock');
+        const queue2 = path.join(fx.dir, 'full-gate-2.queue');
+        const [a, b, c] = [sleeper(), sleeper(), sleeper()];
+        const ra = takeIn(co.shop, fx, a);
+        rows.push(['shop gate A takes the free lane 1 (exit 0)', ra.code === 0 && lockPid(fx) === a, ra.out]);
+        const rb = takeIn(co.worktree, fx, b);
+        rows.push(['shop gate B, from another worktree of the same clone, with lane 2 free: waits (exit 3, no lane 2 lock)',
+            rb.code === 3 && !fs.existsSync(lane2), `${rb.out}\nlane 2: ${linesOf(lane2).join(' | ')}`]);
+        rows.push(['B is told why: "waiting: same repo running in lane 1"', /waiting: same repo running in lane 1\b/.test(rb.out), rb.out]);
+        const st = run(subject, fx, ['status']);
+        rows.push(['status shows B waiting for its own repository in lane 2, and the cap',
+            new RegExp(`pid ${b}, product, [^\\n]*\\[waiting: same repo running in lane 1 \\(shop runs at most 1 gate\\(s\\) at once\\)\\]`).test(st.out)
+                && /repos: {2}at most 1 gate\(s\) at once per repository \(from default\)/.test(st.out), st.out]);
+        let parsed = null;
+        try { parsed = JSON.parse(run(subject, fx, ['status', '--json']).out); } catch { /* reported below */ }
+        const q2 = parsed && parsed.lanes && parsed.lanes[1] ? parsed.lanes[1].queue : [];
+        const tb = q2.find((t) => t.pid === b);
+        rows.push(['status --json: B in lane 2 carries repoBlocked { lanes: [1], max: 1 }, and repoCap.def is 1',
+            Boolean(tb && tb.repoBlocked) && tb.repoBlocked.lanes.join() === '1' && tb.repoBlocked.max === 1 && parsed.repoCap.def === 1, JSON.stringify(parsed)]);
+        const rc = takeIn(co.blog, fx, c);
+        rows.push(['blog gate C, queued behind B in lane 2, takes lane 2 (exit 0)',
+            rc.code === 0 && pidIn(lane2) === c && lockPid(fx) === a, rc.out]);
+        rows.push(['B keeps its tickets in both lanes', ticketLine(fx.queue, b, 1) === String(b) && ticketLine(queue2, b, 1) === String(b),
+            `${tickets(fx).join(', ')} | ${fs.existsSync(queue2) ? fs.readdirSync(queue2).join(', ') : ''}`]);
+        const relC = release(subject, fx, c);
+        rows.push(['C releases lane 2 with only B waiting: not handed to B, which says why, renamed aside',
+            relC.code === 0 && !fs.existsSync(lane2) && new RegExp(`not handed to pid ${b}, waiting: same repo running in lane 1`).test(relC.out), relC.out]);
+        const relA = release(subject, fx, a);
+        rows.push(['A releases lane 1: it is handed to B, the same repository\'s waiting gate',
+            relA.code === 0 && lockPid(fx) === b, `${relA.out}\nlane 1: ${lockPid(fx)}`]);
+    }
+    {
+        const fx = fixture();
+        fs.writeFileSync(path.join(fx.dir, 'full-gate.lanes'), '2\nmaxConcurrent shop 2\n');
+        const lane2 = path.join(fx.dir, 'full-gate-2.lock');
+        const [a, b] = [sleeper(), sleeper()];
+        takeIn(co.shop, fx, a);
+        const rb = takeIn(co.worktree, fx, b);
+        rows.push(['"maxConcurrent shop 2" in the lanes file: a second shop gate takes lane 2 (exit 0)',
+            rb.code === 0 && pidIn(lane2) === b && lockPid(fx) === a, rb.out]);
+        const set = run(subject, fx, ['lanes', '3']);
+        const text = fs.readFileSync(path.join(fx.dir, 'full-gate.lanes'), 'utf8');
+        rows.push(['"lanes 3" rewrites line 1 and keeps the maxConcurrent line', set.code === 0 && text === '3\nmaxConcurrent shop 2\n', JSON.stringify(text)]);
+        const show = run(subject, fx, ['lanes']);
+        rows.push(['"lanes" prints the count from line 1 and the cap with its exception',
+            /3 lane\(s\), from full-gate\.lanes/.test(show.out) && /at most 1 gate\(s\) at once per repository \(from default\), except shop 2/.test(show.out), show.out]);
+    }
+    return rows;
+}
+
 /** One lane: the cap is that lane, so with nobody else waiting a harness gate takes it. */
 function scenarioOneLane(subject) {
     const fx = fixture();
@@ -768,6 +854,7 @@ async function main() {
     report('older version', scenarioOlderVersion(SUBJECT));
     report('harness cap', scenarioReserve(SUBJECT));
     report('one lane', scenarioOneLane(SUBJECT));
+    report('repo cap', scenarioRepoCap(SUBJECT));
 
     // The class a take queues as: --class, then AUTODEV_GATE_CLASS, then product.
     {
@@ -957,6 +1044,8 @@ async function main() {
     if (m13) expectRed('M13', 'the cap is lanes - 1 even on one lane', scenarioOneLane(m13));
     const m10 = mutant('M10', 'if (front.classed || front === oldest) return false;', 'return false;');
     if (m10) expectRed('M10', 'no hand-over to a classless front', scenarioOlderVersion(m10));
+    const m14 = mutant('M14', 'return lanes.length >= max ? { lanes, max, repo: repoLabel(repo) } : null;', 'return null;');
+    if (m14) expectRed('M14', 'no repo cap', scenarioRepoCap(m14));
 
     // The default pid. Under Git Bash node's parent is a stub that dies with the call.
     {
