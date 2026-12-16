@@ -22,6 +22,9 @@
  *      allowed, with regex denies for git push, merges, history rewrites,
  *      deploys, migrations, Doppler, gh writes, network fetchers and shell
  *      wrappers that would hide a command. Deny beats allow in every mode.
+ *      Reads: no wildcard read_file or read_url allow. The worktree, --out and
+ *      the ported skills are allowed. Credential paths under home, every .env*
+ *      file in the worktree and its local origin, and every URL read are denied.
  *   5. After the run: every tool call agy made is summarised, refused ones
  *      flagged, quota read again, and one line appended to the run log.
  *   6. Push and PR (`--pr`) are done by this script, not by agy: only the
@@ -92,7 +95,7 @@ const DENY_COMMANDS = [
     ['Doppler', String.raw`(?i).*\bdoppler(\.exe)?\b.*`],
     ['network fetchers', String.raw`(?i).*\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer)(\.exe)?\b.*`],
     ['shell wrappers that hide a command', String.raw`(?i).*\b(cmd(\.exe)?\s+/c|pwsh(\.exe)?\s+(-c|-Command|-EncodedCommand|-e)\b|powershell(\.exe)?\s+(-c|-Command|-EncodedCommand|-e)\b|bash(\.exe)?\s+-c|sh\s+-c|Invoke-Expression|iex|Start-Process|node(\.exe)?\s+(-e|--eval|-p)\b|py(thon)?(3)?(\.exe)?\s+-c)\b.*`],
-    ['secret files', String.raw`(?i).*(\.env(\.[a-z]+)?\b|\.doppler|\.ssh|credentials|\.git-credentials|oauth_creds).*`],
+    ['secret files', String.raw`(?i).*(\.env(\.[a-z]+)?\b|\.doppler|\.ssh|credentials|\.git-credentials|oauth_creds|\.npmrc|\.netrc|_netrc|\.claude\.json|[\\/~]\.(aws|azure|kube|docker|config)([\\/]|\s|$)).*`],
 ];
 
 function home(env = process.env) { return env.USERPROFILE || env.HOME || os.homedir(); }
@@ -227,26 +230,85 @@ function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
     return out;
 }
 
-/** The --settings object for one run. */
-function policySettings({ cwd, out, mcp = [] }) {
+// Credential paths under the home folder, denied to read_file. A read_file target is a recursive
+// path prefix with no glob (agy permissions docs), so a folder here covers everything in it.
+const CREDENTIAL_PATHS = [
+    ['.claude', '.credentials.json'], ['.claude.json'], ['.config'], ['.aws'], ['.azure'], ['.kube'], ['.docker'],
+    ['.npmrc'], ['.yarnrc.yml'], ['.netrc'], ['_netrc'], ['.git-credentials'], ['.gitconfig'], ['.doppler'], ['.ssh'], ['.gnupg'],
+    ['.gemini', 'oauth_creds.json'], ['.gemini', 'google_accounts.json'], ['.supabase'], ['.vercel'],
+    ['AppData', 'Roaming', 'GitHub CLI'], ['AppData', 'Roaming', 'com.vercel.cli'], ['AppData', 'Roaming', 'xdg.data', 'com.vercel.cli'],
+];
+const ENV_FILE = /^\.env(\..+)?$/i;
+const ENV_SKIP = new Set(['node_modules', '.git', '.next', 'dist', 'build', '.turbo', '.cache']);
+
+/**
+ * Every .env* file under dir, as absolute paths. agy has no glob for read_file, so one rule cannot
+ * deny every .env file: each file that exists when the run starts is denied by its own path.
+ */
+function envFiles(dir, { maxDepth = 8, maxEntries = 50000 } = {}) {
+    const found = [];
+    let seen = 0;
+    const walk = (d, depth) => {
+        let ents;
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of ents) {
+            if (++seen > maxEntries) return;
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) { if (depth < maxDepth && !ENV_SKIP.has(e.name)) walk(p, depth + 1); } else if (ENV_FILE.test(e.name)) found.push(p);
+        }
+    };
+    walk(path.resolve(dir), 0);
+    return found;
+}
+
+/** The local repo a git clone --local came from, or null when origin is a URL or missing. */
+function localOrigin(cwd) {
+    const u = git(cwd, ['remote', 'get-url', 'origin']);
+    if (!u.ok || !u.out) return null;
+    const p = u.out.replace(/^file:\/\//i, '');
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p) || /^[^/\\]+@[^:/\\]+:/.test(p)) return null;
+    const full = path.resolve(cwd, p);
+    return fs.existsSync(full) ? full : null;
+}
+
+/** The ported skills agy-sync installs, and the plugin they read scripts from through agy-sync's link. */
+function skillReadPaths(env = process.env) {
+    const gemini = path.resolve(env.AGY_GEMINI_HOME || path.join(home(env), '.gemini'));
+    const link = path.join(gemini, 'autodev-core');
+    const dirs = [path.join(gemini, 'config', 'skills'), link, path.resolve(__dirname, '..')];
+    try { dirs.push(fs.realpathSync(link)); } catch { /* no link yet */ }
+    return [...new Set(dirs.map((d) => fwd(path.resolve(d))))];
+}
+
+/**
+ * The --settings object for one run. Reads are deny by default as far as agy can express it: no
+ * read_file(*) or read_url(*) allow, so an unlisted path falls to agy's Ask, and every credential
+ * path, every .env* file and every URL read is an explicit deny, which beats any allow or review.
+ */
+function policySettings({ cwd, out, mcp = [], env = process.env }) {
     // No command allow rule and no always-proceed: on Windows agy 1.5.28 a rule-approved command goes to a
     // background terminal that never runs it (only the prompt is logged), measured with both settings.
     // request-review lets agy's own review run a command, and the deny rules still refuse in every mode.
-    const allow = ['read_file(*)', `write_file(${fwd(path.resolve(cwd))})`, `write_file(${fwd(path.resolve(out))})`, 'read_url(*)'];
+    // A write_file grant implies read_file on the same path (agy permissions docs).
+    const allow = [`write_file(${fwd(path.resolve(cwd))})`, `write_file(${fwd(path.resolve(out))})`];
+    for (const d of skillReadPaths(env)) allow.push(`read_file(${d})`);
     for (const s of mcp) allow.push(`mcp(${s}/*)`);
+    const h = home(env);
+    const origin = localOrigin(cwd);
+    const envs = [...new Set([...envFiles(cwd), ...(origin ? envFiles(origin) : [])].map(fwd))];
     return {
         toolPermission: 'request-review',
         permissions: {
             allow,
             deny: [
                 ...DENY_COMMANDS.map(([, re]) => `command(regex:${re})`),
+                'read_url(*)',
                 'execute_url(*)',
                 'download_url(*)',
-                `read_file(${fwd(path.join(home(), '.doppler'))})`,
-                `read_file(${fwd(path.join(home(), '.ssh'))})`,
-                `read_file(${fwd(path.join(home(), '.gemini', 'oauth_creds.json'))})`,
-                `write_file(${fwd(path.join(home(), '.gemini'))})`,
-                `write_file(${fwd(path.join(home(), '.claude'))})`,
+                ...CREDENTIAL_PATHS.map((p) => `read_file(${fwd(path.join(h, ...p))})`),
+                ...envs.map((p) => `read_file(${p})`),
+                `write_file(${fwd(path.join(h, '.gemini'))})`,
+                `write_file(${fwd(path.join(h, '.claude'))})`,
             ],
         },
     };
@@ -575,4 +637,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

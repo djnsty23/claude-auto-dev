@@ -202,6 +202,38 @@ check('the policy denies execute_url and download_url', settings && settings.per
 check('the policy uses request-review and no command allow rule (a rule-approved command hangs on Windows)', settings && settings.toolPermission === 'request-review' && !settings.permissions.allow.some((a) => a.startsWith('command(')));
 check('the policy keeps writes to the worktree and --out only', settings && settings.permissions.allow.filter((a) => a.startsWith('write_file(')).length === 2);
 
+// Reads are deny by default: no wildcard read or URL allow, and every credential path and .env* file denied by path.
+{
+    const fakeHome = path.join(root, 'policy-home');
+    const f = (...p) => path.join(fakeHome, ...p).replace(/\\/g, '/');
+    const fp = (...p) => path.join(...p).replace(/\\/g, '/');
+    const upstream = repo('env-upstream', null);
+    fs.writeFileSync(path.join(upstream, '.env.production'), 'PLANTED=1\n');
+    const clone = path.join(root, 'env-clone');
+    git(root, ['clone', '-q', '--local', upstream, clone]);
+    git(clone, ['checkout', '-q', '-b', 'claude/agy-env']);
+    fs.appendFileSync(path.join(clone, '.git', 'info', 'exclude'), '.env*\nnode_modules/\n');
+    fs.writeFileSync(path.join(clone, '.env.local'), 'PLANTED=1\n');
+    fs.mkdirSync(path.join(clone, 'pkg', 'node_modules', 'x'), { recursive: true });
+    fs.writeFileSync(path.join(clone, 'pkg', '.env'), 'PLANTED=1\n');
+    fs.writeFileSync(path.join(clone, 'pkg', 'node_modules', 'x', '.env'), 'PLANTED=1\n');
+    setScenario({});
+    const pr = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('policy')], { USERPROFILE: fakeHome, HOME: fakeHome, AGY_GEMINI_HOME: '' });
+    const ps = pr.rec ? pr.rec.settings.permissions : { allow: [], deny: [] };
+    check('the policy allows no read_file(*) and no read_url(*)', pr.code === 0 && !ps.allow.includes('read_file(*)') && !ps.allow.includes('read_url(*)'), pr.out + JSON.stringify(ps.allow));
+    check('the policy denies read_url(*)', ps.deny.includes('read_url(*)'), JSON.stringify(ps.deny.slice(-40)));
+    check('the policy allows reading the ported skills', ps.allow.includes('read_file(' + f('.gemini', 'config', 'skills') + ')'), JSON.stringify(ps.allow));
+    // Hand-written, not read from the script's own list, so shrinking that list turns these red.
+    const wantDenied = [
+        f('.claude', '.credentials.json'), f('.claude.json'), f('.config'), f('.aws'), f('.npmrc'), f('.git-credentials'),
+        f('.doppler'), f('.ssh'), f('.gemini', 'oauth_creds.json'),
+    ];
+    for (const p of wantDenied) check('the policy denies read_file on ~' + p.slice(fakeHome.length), ps.deny.includes('read_file(' + p + ')'), JSON.stringify(ps.deny.filter((d) => d.startsWith('read_file('))));
+    check('the policy denies each .env* file in the worktree by path', ps.deny.includes('read_file(' + fp(clone, '.env.local') + ')') && ps.deny.includes('read_file(' + fp(clone, 'pkg', '.env') + ')'), JSON.stringify(ps.deny.filter((d) => /\.env/.test(d))));
+    check('the policy denies the .env* files of the local repo the clone came from', ps.deny.includes('read_file(' + fp(upstream, '.env.production') + ')'), JSON.stringify(ps.deny.filter((d) => /\.env/.test(d))));
+    check('the .env walk skips node_modules', !ps.deny.some((d) => d.includes('node_modules')));
+}
+
 // The deny regexes, as agy applies them: ^(?:pattern)$ over the full line.
 const denies = lib.DENY_COMMANDS.map(([name, re]) => [name, new RegExp(`^(?:${re.replace(/^\(\?i\)/, '')})$`, 'i')]);
 const denied = (line) => denies.find(([, re]) => re.test(line));
@@ -214,11 +246,13 @@ for (const line of [
     'supabase functions deploy x', 'doppler secrets', 'doppler run -- node x.js', 'curl https://example.com', 'Invoke-WebRequest https://x',
     'node -e "require(1)"', 'node scripts/apply-migration.mjs', 'psql postgres://x', 'cat .env.local', 'Get-Content .env',
     'type C:\\Users\\x\\.ssh\\id_ed25519', 'iex (gc x.ps1)', 'Start-Process git -ArgumentList push',
+    'cat ~/.aws/config', 'type C:\\Users\\x\\.npmrc', 'cat ~/.config/gh/hosts.yml', 'Get-Content $HOME/.claude.json', 'type C:\\Users\\x\\.docker\\config.json',
 ]) check(`denied: ${line}`, !!denied(line));
 for (const line of [
     'git status', 'git diff --stat', 'git add src/lib/a.ts', 'git commit -F .git/msg.txt', 'git log -1 --format=%H',
     'npm run lint', 'npm run typecheck', 'npm test', 'npx vitest run src/lib/a.test.ts', 'npm run build', 'node scripts/gen-migration-manifest.mjs',
     'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src', 'npm run lighthouse', 'git log --grep=gh',
+    'npx vite build --config vite.config.ts', 'cat tsconfig.json', 'npx eslint --config eslint.config.mjs src',
 ]) { const d = denied(line); check(`allowed: ${line}`, !d, d && d[0]); }
 
 // Event parsing.
