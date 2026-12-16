@@ -263,6 +263,25 @@ function envFiles(dir, { maxDepth = 8, maxEntries = 50000 } = {}) {
     return found;
 }
 
+/** Every .git file or folder under `cwd` other than its own: submodule checkouts and nested repos. */
+function nestedGitEntries(cwd, { maxDepth = 8, maxEntries = 50000 } = {}) {
+    const top = path.resolve(cwd);
+    const found = [];
+    let seen = 0;
+    const walk = (d, depth) => {
+        let ents;
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of ents) {
+            if (++seen > maxEntries) return;
+            const p = path.join(d, e.name);
+            if (e.name === '.git') { if (d !== top) found.push(p); continue; }
+            if (e.isDirectory() && depth < maxDepth && e.name !== 'node_modules') walk(p, depth + 1);
+        }
+    };
+    walk(top, 0);
+    return found.sort();
+}
+
 /** The local repo a git clone --local came from, or null when origin is a URL or missing. */
 function localOrigin(cwd) {
     const u = git(cwd, ['remote', 'get-url', 'origin']);
@@ -313,6 +332,10 @@ function policySettings({ cwd, out, mcp = [], env = process.env }) {
                 `write_file(${fwd(path.join(h, '.claude'))})`,
                 // The caller's git reads this folder's config after agy returns: agy may not write it.
                 `write_file(${fwd(path.join(path.resolve(cwd), '.git'))})`,
+                // A write grant is a prefix with no glob, so each nested .git that exists now is denied by path.
+                // One agy creates during the run changes the config digest, which stops the commit.
+                ...nestedGitEntries(cwd).map((p) => `write_file(${fwd(p)})`),
+                `write_file(${fwd(path.join(path.resolve(cwd), '.gitmodules'))})`,
             ],
         },
     };
@@ -564,13 +587,41 @@ function pushAndOpenPr(cwd, branch, target = prTarget(cwd)) {
 // insteadOf, pushurl and the rest. Compared whole, so no list of dangerous keys can fall behind.
 const GIT_CONFIG_FILES = ['config', 'config.worktree', path.join('info', 'attributes')];
 
-/** A digest of those files in `gitDir`, read with fs only: running git to read them would obey them. */
-function gitConfigDigest(gitDir) {
+/** Every file under `dir` that git reads as config: config, config.worktree and info/attributes. */
+function configFilesUnder(dir, { maxDepth = 12, maxEntries = 20000 } = {}) {
+    const found = [];
+    let seen = 0;
+    const walk = (d, depth) => {
+        let ents;
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of ents) {
+            if (++seen > maxEntries) return;
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) { if (depth < maxDepth && e.name !== 'objects') walk(p, depth + 1); } else if (e.name === 'config' || e.name === 'config.worktree' || (e.name === 'attributes' && path.basename(d) === 'info')) found.push(p);
+        }
+    };
+    walk(dir, 0);
+    return found.sort();
+}
+
+/**
+ * A digest of every git config the caller's git may read in `cwd`, read with fs only: running git to
+ * read them would obey them. That is the top git dir, each submodule's git dir under modules/,
+ * .gitmodules, and every nested .git file or folder. The paths are hashed too, so a nested .git
+ * that appears during the run changes the digest even when it holds no config yet.
+ */
+function gitConfigDigest(cwd, gitDir) {
+    const files = GIT_CONFIG_FILES.map((rel) => path.join(gitDir, rel));
+    files.push(...configFilesUnder(path.join(gitDir, 'modules')), path.join(cwd, '.gitmodules'));
+    for (const n of nestedGitEntries(cwd)) {
+        files.push(n);
+        for (const rel of GIT_CONFIG_FILES) files.push(path.join(n, rel));
+    }
     const h = crypto.createHash('sha256');
-    for (const rel of GIT_CONFIG_FILES) {
+    for (const f of files) {
         let b = null;
-        try { b = fs.readFileSync(path.join(gitDir, rel)); } catch { /* absent */ }
-        h.update(`${rel}\0${b ? b.length : -1}\0`);
+        try { b = fs.readFileSync(f); } catch { /* absent, or a folder */ }
+        h.update(`${fwd(f)}\0${b ? b.length : -1}\0`);
         if (b) h.update(b);
     }
     return h.digest('hex');
@@ -664,8 +715,8 @@ async function cmdRun(o) {
     const args = ['--print=', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', `${Math.ceil(o.timeout)}s`, '--settings', settingsFile, '--model', o.model];
     const input = JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n';
     const eventsFile = path.join(out, 'events.jsonl');
-    const configBefore = gitConfigDigest(gitDir);
-    const configMoved = () => gitConfigDigest(gitDir) !== configBefore;
+    const configBefore = gitConfigDigest(cwd, gitDir);
+    const configMoved = () => gitConfigDigest(cwd, gitDir) !== configBefore;
     const CONFIG_MOVED = `the git config in ${fwd(gitDir)} changed during the run, so its settings may run commands: nothing was committed or pushed. Inspect it by hand`;
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
     if (mcp.file) fs.rmSync(mcp.file, { force: true });
@@ -721,4 +772,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, redactUrl, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, redactUrl, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

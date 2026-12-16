@@ -56,6 +56,11 @@ process.stdin.on('end', () => {
     if (sc.edit) fs.writeFileSync(sc.edit, 'edited by the stub\n');
     if (sc.plantConfig) fs.appendFileSync(process.cwd() + '/.git/config', sc.plantConfig);
     if (sc.plantAttr) fs.writeFileSync(process.cwd() + '/.gitattributes', sc.plantAttr);
+    for (const [rel, text] of sc.appendFiles || []) {
+        const f = process.cwd() + '/' + rel;
+        fs.mkdirSync(f.slice(0, f.lastIndexOf('/')), { recursive: true });
+        fs.appendFileSync(f, text);
+    }
     const cm = /write a commit message to (\S+) \(/.exec(prompt);
     if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
     const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -377,6 +382,30 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     const dt = lib.prTarget(good);
     check('prTarget pins a direct GitHub origin as its URL, not the remote name', dt.ok && dt.pushUrl === 'https://github.com/test-owner/test-repo.git', JSON.stringify(dt));
     git(good, ['remote', 'remove', 'origin']);
+}
+
+// Nested .git: each one that exists is denied to agy, and a config change in any git dir the caller's git reads stops the commit.
+{
+    const fp = (p) => p.replace(/\\/g, '/');
+    const nr = repo('nestrepo', 'claude/agy-nest');
+    // A nested repo, and a submodule git dir under .git/modules, made by hand: the guard reads files, not git.
+    git(nr, ['init', '-q', path.join(nr, 'sub')]);
+    fs.mkdirSync(path.join(nr, '.git', 'modules', 'm'), { recursive: true });
+    fs.writeFileSync(path.join(nr, '.git', 'modules', 'm', 'config'), '[core]\n\tbare = false\n');
+    fs.appendFileSync(path.join(nr, '.git', 'info', 'exclude'), 'sub/\nnewrepo/\n');
+    // Control: with nothing planted the same repo commits, so a refusal below is the planted change, not the fixture.
+    setScenario({ edit: path.join(nr, 'b.txt'), commitMsg: 'feat: b\n' });
+    r = run(['run', '--brief', brief, '--cwd', nr, '--out', outDir('nest-ok')]);
+    check('control: the nested-repo fixture commits when nothing is planted', r.code === 0 && /committed 1 file/.test(r.out), r.out);
+    const nd = r.rec ? r.rec.settings.permissions.deny : [];
+    check('the policy denies agy writes to each nested .git and to .gitmodules', nd.includes(`write_file(${fp(path.join(nr, 'sub', '.git'))})`) && nd.includes(`write_file(${fp(path.join(nr, '.gitmodules'))})`), JSON.stringify(nd.filter((d) => d.startsWith('write_file('))));
+    for (const [name, rel] of [['a nested repo config', 'sub/.git/config'], ['a submodule config under .git/modules', '.git/modules/m/config'], ['a nested repo agy creates', 'newrepo/.git/config']]) {
+        const h0n = headOf(nr);
+        setScenario({ edit: path.join(nr, 'b.txt'), commitMsg: 'feat: b again\n', appendFiles: [[rel, '\n[core]\n\tfsmonitor = planted\n']] });
+        r = run(['run', '--brief', brief, '--cwd', nr, '--out', outDir('nest-' + rel.replace(/[/.]/g, '_'))]);
+        const nrec = JSON.parse(fs.readFileSync(path.join(outDir('nest-' + rel.replace(/[/.]/g, '_')), 'receipt.json'), 'utf8'));
+        check(`a change to ${name} during the run fails with 1 and commits nothing`, r.code === 1 && nrec.commit && /changed during the/.test(nrec.commit.reason || '') && headOf(nr) === h0n, r.out);
+    }
 }
 
 // --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit and --pr.
