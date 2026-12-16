@@ -669,7 +669,18 @@ function gitConfigDigest(cwd, gitDir) {
  * named one by one (gitignored files stay out), with agy's message via -F. A clean tree is ok with
  * head null. Changes with no message are a failure: nobody said what they are.
  */
-function commitLeftChanges(cwd, msgFile) {
+/**
+ * A changed path agy-task will not commit. CI workflows under .github run on the coordinator's push with
+ * the repo's secrets, and .gitmodules, .gitattributes, .gitignore, any nested .git and the MCP config
+ * change what the next git or agy run executes. Any name starting .git counts, except an empty-folder .gitkeep.
+ */
+function forbiddenCommitPath(rel, { mcp = false } = {}) {
+    const parts = String(rel).replace(/\\/g, '/').toLowerCase().split('/');
+    if (!mcp && parts.join('/') === '.agents/mcp_config.json') return true;
+    return parts.some((p) => p.startsWith('.git') && p !== '.gitkeep');
+}
+
+function commitLeftChanges(cwd, msgFile, { mcp = false } = {}) {
     // Read status untrimmed: git() trims, which would eat the leading space of " M a.txt" and stage ".txt".
     const st = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { trim: false });
     if (!st.ok) return { ok: false, reason: `git status failed: ${st.err}` };
@@ -681,6 +692,8 @@ function commitLeftChanges(cwd, msgFile) {
         if (/[RC]/.test(xy)) files.push(parts[++i]); // a rename carries its old path next
     }
     if (!files.length) return { ok: true, head: null, files: [] };
+    const blocked = files.filter((f) => forbiddenCommitPath(f, { mcp }));
+    if (blocked.length) return { ok: false, reason: `refusing to commit ${blocked.join(', ')}: CI, submodule, MCP and git config files are the coordinator's to change, so nothing was committed`, files };
     let msg = '';
     try { msg = fs.readFileSync(msgFile, 'utf8').trim(); } catch { /* none */ }
     if (!msg) return { ok: false, reason: `${files.length} changed file(s) left but no commit message at ${fwd(msgFile)}`, files };
@@ -786,7 +799,7 @@ async function cmdRunIn(o, priv) {
     let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
     // Checked before the first git call after agy: a git config agy changed would steer that call.
     const configOk = !configMoved();
-    const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile) : { ok: false, reason: CONFIG_MOVED_COMMIT }) : null;
+    const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile, { mcp: o.mcp.length > 0 }) : { ok: false, reason: CONFIG_MOVED_COMMIT }) : null;
     if (commit && !commit.ok) code = 1;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
@@ -828,4 +841,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

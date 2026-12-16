@@ -47,7 +47,7 @@ node agy-task.js run --brief <file> --cwd <clone> --out <dir> \
 
 The agy terminal sandbox denies writes under `.git`, `index.lock` included. This was measured on agy 1.5.29, Windows: `Set-Content .git/x` and `git add` both returned "Permission denied" on three of three attempts.
 
-So the prompt tells agy to leave its changes in the tree and write `<out>/commit-msg.txt`. agy-task then stages each changed path by name and commits with `-F`. Changes left without a message fail the run.
+So the prompt tells agy to leave its changes in the tree and write `<out>/commit-msg.txt`. agy-task then stages each changed path by name and commits with `-F`. Changes left without a message fail the run. So does a changed path under `.github/`, any name starting `.git` except `.gitkeep` (`.gitmodules`, `.gitattributes`, `.gitignore`, a nested `.git`), or `.agents/mcp_config.json` without `--mcp`: agy-task commits none of it, and the coordinator makes those changes itself.
 
 ## Safety
 

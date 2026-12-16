@@ -444,6 +444,27 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     }
 }
 
+// agy-task does not commit CI workflows, submodule, MCP or git config files: the coordinator changes those.
+{
+    const fr = repo('forbidrepo', 'claude/agy-forbid');
+    for (const rel of ['.github/workflows/ci.yml', '.agents/mcp_config.json', '.gitattributes', 'lib/.gitignore', '.gitmodules']) {
+        const h0f = headOf(fr);
+        const tag = 'forbid-' + rel.replace(/[/.]/g, '_');
+        setScenario({ edit: path.join(fr, 'b.txt'), commitMsg: 'feat: b\n', appendFiles: [[rel, 'planted\n']] });
+        r = run(['run', '--brief', brief, '--cwd', fr, '--out', outDir(tag)]);
+        const frec = JSON.parse(fs.readFileSync(path.join(outDir(tag), 'receipt.json'), 'utf8'));
+        const why = (frec.commit && frec.commit.reason) || '';
+        // .gitmodules is also in the config hash, which stops the commit first.
+        const named = rel === '.gitmodules' ? /changed during the run|refusing to commit/.test(why) : why.startsWith('refusing to commit') && why.includes(rel);
+        check(`a changed ${rel} fails the run with 1 and commits nothing`, r.code === 1 && frec.commit.ok === false && named && headOf(fr) === h0f, r.out);
+        fs.rmSync(path.join(fr, rel), { force: true });
+    }
+    check('a refused commit stages nothing', git(fr, ['diff', '--cached', '--name-only']) === '');
+    setScenario({ edit: path.join(fr, 'b.txt'), commitMsg: 'feat: b\n', appendFiles: [['lib/.gitkeep', '']] });
+    r = run(['run', '--brief', brief, '--cwd', fr, '--out', outDir('forbid-ok')]);
+    check('control: the same repo commits b.txt and an empty-folder .gitkeep', r.code === 0 && /committed 2 file/.test(r.out), r.out);
+}
+
 // --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit.
 const accOk = path.join(root, 'accept-ok.js');
 const accBad = path.join(root, 'accept-bad.js');
