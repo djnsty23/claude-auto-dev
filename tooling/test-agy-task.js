@@ -236,6 +236,12 @@ check('the policy keeps writes to the worktree and --out only', settings && sett
         f('.doppler'), f('.ssh'), f('.gemini', 'oauth_creds.json'),
     ];
     for (const p of wantDenied) check('the policy denies read_file on ~' + p.slice(fakeHome.length), ps.deny.includes('read_file(' + p + ')'), JSON.stringify(ps.deny.filter((d) => d.startsWith('read_file('))));
+    // Git's global config steers the caller's git like the repo's does, so agy may not write it.
+    for (const p of [f('.gitconfig'), f('.config', 'git')]) check('the policy denies write_file on ~' + p.slice(fakeHome.length), ps.deny.includes('write_file(' + p + ')'), JSON.stringify(ps.deny.filter((d) => d.startsWith('write_file('))));
+    const xdg = path.join(root, 'xdg-config');
+    const gcg = path.join(root, 'global-gitconfig');
+    const pxs = lib.policySettings({ cwd: clone, out: outDir('policy-xdg'), env: { USERPROFILE: fakeHome, HOME: fakeHome, XDG_CONFIG_HOME: xdg, GIT_CONFIG_GLOBAL: gcg } }).permissions.deny;
+    check('the policy denies write_file on $XDG_CONFIG_HOME/git and $GIT_CONFIG_GLOBAL when set', pxs.includes('write_file(' + fp(xdg, 'git') + ')') && pxs.includes('write_file(' + fp(gcg) + ')'), JSON.stringify(pxs.filter((d) => d.startsWith('write_file('))));
     check('the policy denies each .env* file in the worktree by path', ps.deny.includes('read_file(' + fp(clone, '.env.local') + ')') && ps.deny.includes('read_file(' + fp(clone, 'pkg', '.env') + ')'), JSON.stringify(ps.deny.filter((d) => /\.env/.test(d))));
     check('the policy denies the .env* files of the local repo the clone came from', ps.deny.includes('read_file(' + fp(upstream, '.env.production') + ')'), JSON.stringify(ps.deny.filter((d) => /\.env/.test(d))));
     check('the .env walk skips node_modules', !ps.deny.some((d) => d.includes('node_modules')));

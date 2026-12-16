@@ -316,6 +316,15 @@ function skillReadPaths(env = process.env) {
  * read_file(*) or read_url(*) allow, so an unlisted path falls to agy's Ask, and every credential
  * path, every .env* file and every URL read is an explicit deny, which beats any allow or review.
  */
+/** The global git config files: ~/.gitconfig, ~/.config/git, $XDG_CONFIG_HOME/git and $GIT_CONFIG_GLOBAL when set. */
+function gitGlobalConfigPaths(env = process.env) {
+    const h = home(env);
+    const out = [path.join(h, '.gitconfig'), path.join(h, '.config', 'git')];
+    if (env.XDG_CONFIG_HOME) out.push(path.join(path.resolve(env.XDG_CONFIG_HOME), 'git'));
+    if (env.GIT_CONFIG_GLOBAL) out.push(path.resolve(env.GIT_CONFIG_GLOBAL));
+    return [...new Set(out)];
+}
+
 function policySettings({ cwd, out, mcp = [], env = process.env }) {
     // No command allow rule and no always-proceed: on Windows agy 1.5.28 a rule-approved command goes to a
     // background terminal that never runs it (only the prompt is logged), measured with both settings.
@@ -340,6 +349,8 @@ function policySettings({ cwd, out, mcp = [], env = process.env }) {
                 ...envs.map((p) => `read_file(${p})`),
                 `write_file(${fwd(path.join(h, '.gemini'))})`,
                 `write_file(${fwd(path.join(h, '.claude'))})`,
+                // Git's global config: the caller's git obeys it as much as the repo's, and no hash covers it.
+                ...gitGlobalConfigPaths(env).map((p) => `write_file(${fwd(p)})`),
                 // The caller's git reads this folder's config after agy returns: agy may not write it.
                 `write_file(${fwd(path.join(path.resolve(cwd), '.git'))})`,
                 // A write grant is a prefix with no glob, so each nested .git that exists now is denied by path.
