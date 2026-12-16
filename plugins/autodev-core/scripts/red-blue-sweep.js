@@ -2257,6 +2257,24 @@ Answer with ONLY a JSON object: {"verdict": "confirm"|"reject", "reason": one se
 /** Blue makes at most this many attempts on one finding without a readable answer. */
 const BLUE_ATTEMPT_CAP = 3;
 
+/**
+ * The view blue is sent, with the real path replaced by its shown form in every
+ * string field. Field by field, so a quote or backslash in the path cannot break
+ * a JSON string and leave the raw path in the payload.
+ */
+function maskedView(v, p) {
+  const from = String(p);
+  if (!from) return v;
+  const to = shownPath(p);
+  const walk = (x) => {
+    if (typeof x === 'string') return x.split(from).join(to);
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, val]) => [k, walk(val)]));
+    return x;
+  };
+  return walk(v);
+}
+
 async function blue(id, opts) {
   let f = loadFinding(id);
   const target = requireTarget(f.target);
@@ -2286,7 +2304,7 @@ async function blue(id, opts) {
       const code = target.kind === 'repo' && f.line ? excerpt(target.path, f.path, f.line, 40) : { numbered: '' };
       // Blue sees the same masked path red saw, in the finding, the reproduction note and the header.
       const mask = (v) => String(v).split(String(f.path)).join(shownPath(f.path));
-      const sent = JSON.parse(mask(JSON.stringify(view)));
+      const sent = maskedView(view, f.path);
       const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(sent, null, 2)}\n\nReproduction result: ${mask(rep.detail)}\n\n${code.numbered ? `=== ${shownPath(f.path)}\n${code.numbered}` : ''}`, { files: code.numbered ? 1 : 0, target: f.target });
       if (text === null) {
         result.verdict = 'undecided';
@@ -2564,4 +2582,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation, clientRemoteProblem };
+module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation, clientRemoteProblem, maskedView };
