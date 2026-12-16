@@ -509,6 +509,23 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
     check('--pr from a clone pushes to the GitHub origin, not into the local folder', res.ok && onGh === git(clone, ['rev-parse', 'HEAD']) && inMain === null, JSON.stringify({ res, onGh, inMain }));
     const ghArgs = fs.existsSync(ghRec) ? JSON.parse(fs.readFileSync(ghRec, 'utf8')) : [];
     check('--pr opens the PR on the GitHub repo with the commit subject as its title', ghArgs[ghArgs.indexOf('--repo') + 1] === 'test-owner/test-repo' && ghArgs[ghArgs.indexOf('--head') + 1] === 'claude/agy-clone' && ghArgs[ghArgs.indexOf('--title') + 1] === 'Change a.txt to say b.', JSON.stringify(ghArgs));
+    // The pre-push check: --accept runs after the commit and before the push, so a config it changes stops the push.
+    {
+        git(clone, ['checkout', '-q', '-b', 'claude/agy-prepush']);
+        git(clone, ['config', 'user.email', 'test@example.invalid']);
+        git(clone, ['config', 'user.name', 'test']);
+        const accCfg = path.join(root, 'accept-config.js');
+        fs.writeFileSync(accCfg, "require('fs').appendFileSync('.git/config', '\\n[agy]\\n\\tplanted = 1\\n'); console.log('ACCEPT-CFG');\n");
+        fs.rmSync(ghRec, { force: true });
+        setScenario({ edit: path.join(clone, 'prepush.txt'), commitMsg: 'feat: prepush\n' });
+        const h0p = git(clone, ['rev-parse', 'HEAD']);
+        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('prepush'), '--accept', nodeCmd(accCfg), '--pr'], { AUTODEV_GH_BIN: ghStub });
+        const ppRec = JSON.parse(fs.readFileSync(path.join(outDir('prepush'), 'receipt.json'), 'utf8'));
+        let ppOnGh = null;
+        try { ppOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-prepush']); } catch { /* not pushed */ }
+        check('control: the pre-push run committed locally and its acceptance passed', ppRec.commit && ppRec.commit.ok && ppRec.accept && ppRec.accept.exit === 0 && git(clone, ['rev-parse', 'HEAD']) !== h0p, JSON.stringify({ commit: ppRec.commit, accept: ppRec.accept && ppRec.accept.exit }));
+        check('a git config changed by --accept stops the push and the PR, and the run fails with 1', r.code === 1 && ppRec.pr && ppRec.pr.ok === false && /changed during the/.test(ppRec.pr.reason || '') && ppOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: ppRec.pr, ppOnGh }));
+    }
     // A folder origin with no GitHub origin of its own cannot get a PR: refused before quota is read or agy starts.
     const lone = repo('pr-lone', null);
     const loneClone = path.join(root, 'pr-lone-clone');
