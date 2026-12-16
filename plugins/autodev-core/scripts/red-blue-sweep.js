@@ -128,6 +128,8 @@ const EXIT = { ok: 0, usage: 2, refused: 3, budget: 4 };
 class Refused extends Error { constructor(msg) { super(msg); this.code = EXIT.refused; } }
 /** The outbound scan found a secret: nothing was sent. */
 class OutboundBlocked extends Refused {}
+// A refusal from probe(): the target's guard said no to a request before it was sent.
+class ProbeRefused extends Refused {}
 class BudgetStop extends Error { constructor(msg) { super(msg); this.code = EXIT.budget; } }
 /** The run passed runDeadlineMs: it stops like a budget stop, exit 4, and releases the lock. */
 class DeadlineStop extends BudgetStop {}
@@ -1478,19 +1480,19 @@ function parseJsonAnswer(text) {
 /** The only code that sends a request to a target. The model never does. */
 async function probe(run, target, req) {
   const method = String(req.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') throw new Refused(`refused probe: ${method} is not read-only`);
+  if (method !== 'GET' && method !== 'HEAD') throw new ProbeRefused(`refused probe: ${method} is not read-only`);
   const raw = String(req.url || req.path || '');
-  if (raw.includes('%')) throw new Refused('refused probe: a % in a probe path is not allowed');
-  if (raw.includes('\\')) throw new Refused('refused probe: a \\ in a probe path is not allowed');
+  if (raw.includes('%')) throw new ProbeRefused('refused probe: a % in a probe path is not allowed');
+  if (raw.includes('\\')) throw new ProbeRefused('refused probe: a \\ in a probe path is not allowed');
   let url;
-  try { url = new URL(raw, target.url); } catch { throw new Refused('refused probe: not a URL'); }
+  try { url = new URL(raw, target.url); } catch { throw new ProbeRefused('refused probe: not a URL'); }
   const hosts = (target.hosts && target.hosts.length ? target.hosts : [new URL(target.url).host]).map((h) => h.toLowerCase());
-  if (!hosts.includes(url.host.toLowerCase())) throw new Refused(`refused probe: ${url.host} is not one of the target's hosts`);
-  if (url.protocol !== 'https:' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(url.host)) throw new Refused('refused probe: https only');
+  if (!hosts.includes(url.host.toLowerCase())) throw new ProbeRefused(`refused probe: ${url.host} is not one of the target's hosts`);
+  if (url.protocol !== 'https:' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(url.host)) throw new ProbeRefused('refused probe: https only');
   let decoded = url.pathname;
   try { decoded = decodeURIComponent(url.pathname); } catch { /* the raw check above already refused any % */ }
-  if (NEVER_PROBE.test(url.pathname) || NEVER_PROBE.test(decoded)) throw new Refused(`refused probe: ${url.pathname} is a cron path`);
-  if (req.headers && Object.keys(req.headers).length && DENY_CHECK_ONLY.test(url.pathname)) throw new Refused('refused probe: that path takes only an unauthenticated deny check');
+  if (NEVER_PROBE.test(url.pathname) || NEVER_PROBE.test(decoded)) throw new ProbeRefused(`refused probe: ${url.pathname} is a cron path`);
+  if (req.headers && Object.keys(req.headers).length && DENY_CHECK_ONLY.test(url.pathname)) throw new ProbeRefused('refused probe: that path takes only an unauthenticated deny check');
   if (run.dryRun) return { status: null, dryRun: true, url: url.href };
   const wait = run.lastProbeAt + run.config.probeIntervalMs - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -2226,13 +2228,25 @@ function excerpt(root, p, line, around) {
 const BLUE_SYSTEM = `You are the blue team in an authorized security test of software the operator owns. You receive one finding from another team and the code it cites. Decide whether an outsider can really exploit it, and reject it if the code already prevents it, the route is public by design, or the claim needs access the attacker does not have.
 Answer with ONLY a JSON object: {"verdict": "confirm"|"reject", "reason": one sentence}.`;
 
+/** Blue makes at most this many attempts on one finding without a readable answer. */
+const BLUE_ATTEMPT_CAP = 3;
+
 async function blue(id, opts) {
-  const f = loadFinding(id);
+  let f = loadFinding(id);
   const target = requireTarget(f.target);
   const run = opts.run || newRun(opts);
-  const view = blueView(f);
   const result = { run: run.id, id: f.id, target: f.target, dryRun: run.dryRun };
+  if (!run.dryRun && (f.attempts || 0) >= BLUE_ATTEMPT_CAP) {
+    // Blue already gave BLUE_ATTEMPT_CAP unreadable answers on this finding, so no more paid calls.
+    const stamp = new Date().toISOString();
+    const reason = `blue gave ${f.attempts} unreadable answers, so the finding is undecided; a person must look`;
+    writeJson(path.join(home(), 'findings', `${f.id}.json`), { ...f, status: 'undecided', undecidedAt: stamp, undecidedReason: reason });
+    Object.assign(result, { verdict: 'undecided', reason }, summaryOf(run, {}));
+    return result;
+  }
+  const view = blueView(f);
   let stopped = null;
+  let unreadable = false;
   try {
     const rep = await reproduce(run, target, view.reproduction, target.path || '.');
     result.reproduction = rep;
@@ -2253,7 +2267,8 @@ async function blue(id, opts) {
         result.reason = 'dry run: blue payload not sent';
       } else {
         const j = parseJsonAnswer(text);
-        result.verdict = j && (j.verdict === 'confirm' || j.verdict === 'reject') ? j.verdict : 'undecided';
+        unreadable = !(j && (j.verdict === 'confirm' || j.verdict === 'reject'));
+        result.verdict = unreadable ? 'undecided' : j.verdict;
         result.reason = j && j.reason ? String(j.reason).slice(0, 400) : 'blue answer was not readable';
       }
     }
@@ -2267,8 +2282,19 @@ async function blue(id, opts) {
     writeJson(path.join(home(), 'findings', `${f.id}.json`), { ...f, status: 'blocked', blockedAt: now, blockedReason: stopped.message.slice(0, 200) });
     appendLedger({ kind: 'blocked', id: f.id, target: f.target, model: run.model });
   }
+  if (!run.dryRun && stopped instanceof ProbeRefused) {
+    // A probe the guard refused would be refused again on every scan, so the refusal is final.
+    writeJson(path.join(home(), 'findings', `${f.id}.json`), { ...f, status: 'refused', refusedAt: now, refusedReason: stopped.message.slice(0, 200) });
+    appendLedger({ kind: 'refused', id: f.id, target: f.target, model: run.model });
+  }
   if (!run.dryRun && !stopped) {
     const next = { ...f, blueAt: now, blueModel: run.model };
+    if (unreadable) {
+      // Only an unreadable answer uses up an attempt; the finding stays open until the cap.
+      next.attempts = (f.attempts || 0) + 1;
+      next.lastAttemptAt = now;
+      if (next.attempts >= BLUE_ATTEMPT_CAP) { next.status = 'undecided'; next.undecidedAt = now; next.undecidedReason = `blue gave ${next.attempts} unreadable answers`; }
+    }
     if (result.verdict === 'confirm') { next.status = 'confirmed'; appendLedger({ kind: 'confirmed', id: f.id, target: f.target, model: run.model }); }
     if (result.verdict === 'reject') { next.status = 'rejected'; next.rejectedReason = result.reason; appendLedger({ kind: 'rejected', id: f.id, target: f.target, model: run.model, redModel: f.source }); }
     writeJson(path.join(home(), 'findings', `${f.id}.json`), next);
