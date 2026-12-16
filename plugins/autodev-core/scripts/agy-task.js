@@ -775,12 +775,46 @@ function commitLeftChanges(cwd, msgFile, { mcp = false } = {}) {
     return { ok: true, head: git(cwd, ['rev-parse', 'HEAD']).out, files };
 }
 
+/** The files agy-task reads or writes in --out. agy may write --out, so it could leave a link at any of these paths. */
+const OUT_FILES = ['result.md', 'receipt.json', 'commit-msg.txt', 'prompt.md', 'settings.json', 'events.jsonl', 'accept.log'];
+
+/**
+ * Why agy-task may not read `file`, or null when it is absent or a regular file with one name. A symlink, a
+ * junction or a hard link would point agy-task's read, or `git commit -F`, at a file agy chose.
+ */
+function outFileRefusal(file) {
+    let st;
+    try { st = fs.lstatSync(file); } catch (e) { return e.code === 'ENOENT' ? null : `${fwd(file)} cannot be checked (${e.code || e.message})`; }
+    if (st.isSymbolicLink()) return `${fwd(file)} is a symlink or junction`;
+    if (!st.isFile()) return `${fwd(file)} is not a plain file`;
+    if (st.nlink > 1) return `${fwd(file)} is a hard link (${st.nlink} names)`;
+    return null;
+}
+
+/** Why --out cannot be trusted any more: the folder itself was swapped for a link, or one of OUT_FILES is a link. */
+function outRefusal(out, realBefore) {
+    let st;
+    try { st = fs.lstatSync(out); } catch (e) { return `${fwd(out)} cannot be checked (${e.code || e.message})`; }
+    if (st.isSymbolicLink() || !st.isDirectory()) return `${fwd(out)} is no longer a plain folder`;
+    let real = null;
+    try { real = fs.realpathSync(out); } catch { /* compared below */ }
+    if (realBefore && real !== realBefore) return `${fwd(out)} now resolves to ${real ? fwd(real) : 'nothing'}`;
+    for (const f of OUT_FILES) { const why = outFileRefusal(path.join(out, f)); if (why) return why; }
+    return null;
+}
+
+/** Write a file in --out without following whatever is at its path: remove the path, then create the file exclusively. */
+function writeOutFile(file, text) {
+    fs.rmSync(file, { force: true });
+    fs.writeFileSync(file, text, { flag: 'wx' });
+}
+
 /** Run the caller's acceptance command in the worktree; the caller wrote it, agy did not. */
 function runAccept(cmd, cwd, env, out, timeoutS) {
     const log = path.join(out, 'accept.log');
     const r = spawnSync(cmd, { cwd, env, shell: true, encoding: 'utf8', windowsHide: true, timeout: timeoutS * 1000, maxBuffer: 32 * 1024 * 1024 });
     const timedOut = !!(r.error && r.error.code === 'ETIMEDOUT');
-    fs.writeFileSync(log, `$ ${cmd}\n${r.stdout || ''}${r.stderr || ''}${r.error ? `\n[${r.error.code || r.error.message}]\n` : ''}exit ${r.status}\n`);
+    writeOutFile(log, `$ ${cmd}\n${r.stdout || ''}${r.stderr || ''}${r.error ? `\n[${r.error.code || r.error.message}]\n` : ''}exit ${r.status}\n`);
     return { cmd, exit: typeof r.status === 'number' ? r.status : -1, timedOut, log: fwd(log), head: git(cwd, ['rev-parse', 'HEAD']).out };
 }
 
@@ -800,7 +834,7 @@ async function cmdRunIn(o, priv) {
     const out = path.resolve(o.out);
     // A reused --out must never show the last run's result or receipt as this run's, whatever this run does next.
     // So they go first, before any refusal, and never inside ~/.claude or ~/.gemini, where --out is refused.
-    if (!writeRefusal(out, '--out')) for (const f of ['result.md', 'receipt.json']) { try { fs.rmSync(path.join(out, f), { force: true }); } catch { /* not a file: left alone */ } }
+    if (!writeRefusal(out, '--out')) for (const f of OUT_FILES) { try { fs.rmSync(path.join(out, f), { force: true }); } catch { /* not a file: left alone */ } }
     // agy-task commits locally and never pushes: the coordinator reviews the diff and pushes through merge-lock.
     if (o.pr) { process.stdout.write('REFUSED --pr: agy-task never pushes or opens a PR, the coordinator reviews the commit and pushes it\n'); return 4; }
     let brief;
@@ -838,6 +872,9 @@ async function cmdRunIn(o, priv) {
     const commitMsgFile = path.join(out, 'commit-msg.txt');
     // A message left by an earlier run in the same --out must not commit this run's changes.
     fs.rmSync(commitMsgFile, { force: true });
+    // A link an earlier run left in --out that the removal above could not clear stops the run here.
+    const outReal = fs.realpathSync(out);
+    { const why = outRefusal(out, outReal); if (why) { process.stdout.write(`REFUSED out: ${why}, so agy did not start\n`); return 1; } }
     // agy's settings and the seal folders live outside every agy grant: agy may write --out, and --accept
     // reads its gh config from the seal. The folder is fresh, denied to agy, and removed by cmdRun.
     priv.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-task-run-'));
@@ -851,10 +888,10 @@ async function cmdRunIn(o, priv) {
     fs.writeFileSync(settingsFile, settingsText);
     // A copy for the record only: agy reads the private one, so editing this copy changes nothing.
     const settingsRecord = path.join(out, 'settings.json');
-    fs.writeFileSync(settingsRecord, settingsText);
+    writeOutFile(settingsRecord, settingsText);
     const briefText = o.accept ? `${brief.replace(/\s*$/, '')}\n\nAcceptance: after you finish, the fleet runs \`${o.accept}\` in this worktree. It must exit 0. Run it yourself before you stop.\n` : brief;
     const prompt = buildPrompt({ brief: briefText, rules, cwd, branch, resultFile, commitMsgFile });
-    fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
+    writeOutFile(path.join(out, 'prompt.md'), prompt);
     if (o.dryRun) {
         if (mcp.file) fs.rmSync(mcp.file, { force: true });
         process.stdout.write(`dry run: quota ${before.group} weekly ${before.weekly}%, prompt ${Buffer.byteLength(prompt)} bytes, settings ${fwd(settingsRecord)}\n`);
@@ -873,10 +910,17 @@ async function cmdRunIn(o, priv) {
     const CONFIG_MOVED_COMMIT = configChanged('nothing was committed');
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
     if (mcp.file) fs.rmSync(mcp.file, { force: true });
+    // agy may write --out: a link it left there would point the reads and writes below at a file it chose.
+    const outMoved = outRefusal(out, outReal);
+    if (outMoved) {
+        process.stdout.write(`REFUSED out: ${outMoved}. agy-task read, committed and wrote nothing after the run, and wrote no receipt\n`);
+        appendLog({ at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, exit: 1, refusedOut: outMoved, durationMs: Date.now() - started });
+        return 1;
+    }
     let text = '';
     try { text = fs.readFileSync(eventsFile, 'utf8'); } catch { /* none */ }
     const sum = summarize(text);
-    if (!fs.existsSync(resultFile) && sum.response) fs.writeFileSync(resultFile, sum.response.endsWith('\n') ? sum.response : sum.response + '\n');
+    if (!fs.existsSync(resultFile) && sum.response) writeOutFile(resultFile, sum.response.endsWith('\n') ? sum.response : sum.response + '\n');
     const after = readQuota(o.model);
     let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
     // Checked before the first git call after agy: a git config agy changed would steer that call.
@@ -899,7 +943,7 @@ async function cmdRunIn(o, priv) {
         mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept, afterAccept,
         headBefore: headBefore.out, headAfter: configFinal ? git(cwd, ['rev-parse', 'HEAD']).out : null,
     };
-    fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
+    writeOutFile(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
     const log = appendLog({ at: receipt.at, cwd: receipt.cwd, branch, model: o.model, exit: code, agyStatus: sum.status, durationMs: receipt.durationMs, quotaBefore: before.weekly, quotaAfter: after.ok ? after.weekly : null, weeklyUsed: receipt.weeklyUsed, toolCalls: sum.tools.length, refused: sum.refused.length });
     process.stdout.write([
         `${code === 0 ? 'DONE' : 'FAILED'} agy ${sum.status} in ${Math.round(receipt.durationMs / 1000)} s, ${sum.tools.length} tool calls (${sum.refused.length} refused), ${sum.events} events read`,
@@ -935,4 +979,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, historyRefusal, nestedGitScan, rawEntries, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, historyRefusal, outFileRefusal, OUT_FILES, nestedGitScan, rawEntries, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

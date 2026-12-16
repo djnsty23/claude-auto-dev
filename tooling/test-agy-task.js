@@ -65,6 +65,11 @@ process.stdin.on('end', () => {
     for (const a of sc.gitCmds || []) require('child_process').spawnSync('git', a, { cwd: process.cwd(), stdio: 'ignore' });
     const cm = /write a commit message to (\S+) \(/.exec(prompt);
     if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
+    for (const [name, kind, target] of sc.outLinks || []) {
+        const p = m[1].slice(0, m[1].lastIndexOf('/')) + '/' + name;
+        fs.rmSync(p, { force: true });
+        if (kind === 'hard') fs.linkSync(target, p); else fs.symlinkSync(target, p, 'junction');
+    }
     const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
     ev({ event: 'init', session_id: 's1' });
     ev({ event: 'step_update', step_update: { conversation_id: 'c', step_index: 1, step_type: 'tool', tool_name: 'run_command', state: 'DONE', tool_info: { input: { command: 'npm test' } } } });
@@ -563,6 +568,46 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
         const lrec = JSON.parse(fs.readFileSync(path.join(outDir(`link-${i}`), 'receipt.json'), 'utf8'));
         check(`${name} fails the run with 1, commits nothing and leaves nothing staged`, r.code === 1 && re.test((lrec.commit && lrec.commit.reason) || '') && git(gr, ['status', '--porcelain']).includes('b.txt') && git(gr, ['diff', '--cached', '--name-only']) === '', r.out);
     });
+}
+
+// A link agy leaves in --out stops the run: agy-task reads, commits and writes nothing through it.
+{
+    const lr = repo('outlinkrepo', 'claude/agy-outlink');
+    const secret = path.join(root, 'secret-msg.txt');
+    fs.writeFileSync(secret, 'feat: x\n\nSECRET-BODY-MARKER\n');
+    const victim = path.join(root, 'victim.txt');
+    fs.writeFileSync(victim, 'victim\n');
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    const cases = [
+        ['a hard link at commit-msg.txt to a file agy chose', [['commit-msg.txt', 'hard', secret]], 'commit-msg.txt', (st) => st.nlink > 1],
+        ['a junction or symlink at result.md', [['result.md', 'junction', elsewhere]], 'result.md', (st) => st.isSymbolicLink()],
+        ['a hard link at receipt.json to a file agy chose', [['receipt.json', 'hard', victim]], 'receipt.json', (st) => st.nlink > 1],
+    ];
+    cases.forEach(([name, outLinks, file, planted], i) => {
+        const h0 = headOf(lr);
+        setScenario({ edit: path.join(lr, 'b.txt'), commitMsg: 'feat: b\n', outLinks });
+        r = run(['run', '--brief', brief, '--cwd', lr, '--out', outDir(`outlink-${i}`)]);
+        let st = null;
+        try { st = fs.lstatSync(path.join(outDir(`outlink-${i}`), file)); } catch { /* checked below */ }
+        check(`control: the stub planted ${name}`, !!st && planted(st), JSON.stringify(st));
+        check(`${name} fails the run with 1, commits nothing and changes no file it points at`, r.code === 1 && /REFUSED out: .*(junction|hard link)/.test(r.out) && headOf(lr) === h0 && fs.readFileSync(victim, 'utf8') === 'victim\n' && !/SECRET-BODY-MARKER/.test(git(lr, ['log', '--format=%B'])), r.out);
+    });
+    // A folder where a file belongs survives the removal at the start, so the run stops before agy starts.
+    const pre = outDir('outlink-pre');
+    fs.mkdirSync(path.join(pre, 'result.md'), { recursive: true });
+    setScenario({ edit: path.join(lr, 'b.txt'), commitMsg: 'feat: b\n' });
+    r = run(['run', '--brief', brief, '--cwd', lr, '--out', pre]);
+    check('a folder at result.md before the run is refused with 1 before agy starts', r.code === 1 && /REFUSED out: .*result\.md is not a plain file, so agy did not start/.test(r.out) && r.rec === null, r.out);
+    // --accept runs code agy may have edited: a link it plants at accept.log is replaced, never written through.
+    const accOut = outDir('outlink-accept');
+    const accLink = path.join(root, 'accept-link.js');
+    fs.writeFileSync(accLink, `const fs = require('fs'); const p = ${JSON.stringify(path.join(accOut, 'accept.log'))}; fs.rmSync(p, { force: true }); fs.linkSync(${JSON.stringify(victim)}, p); console.log('ACCEPT-LINK');\n`);
+    git(lr, ['checkout', '-q', '--', '.']);
+    setScenario({ edit: path.join(lr, 'c.txt'), commitMsg: 'feat: c\n' });
+    r = run(['run', '--brief', brief, '--cwd', lr, '--out', accOut, '--accept', nodeCmd(accLink)]);
+    const accSt = fs.lstatSync(path.join(accOut, 'accept.log'));
+    check('a hard link --accept plants at accept.log is replaced: the file it pointed at is untouched', r.code === 0 && fs.readFileSync(victim, 'utf8') === 'victim\n' && accSt.nlink === 1 && /ACCEPT-LINK/.test(fs.readFileSync(path.join(accOut, 'accept.log'), 'utf8')), r.out);
 }
 
 // killTree ends a live process tree and ignores a bad pid.
