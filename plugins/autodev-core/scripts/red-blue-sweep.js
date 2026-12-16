@@ -246,16 +246,31 @@ function loadTargets() {
 }
 
 /**
- * The origin url from the repo's own .git/config, read as a file. A .git that
- * is a file (a worktree or a submodule) points elsewhere, so it has no
- * readable origin here.
+ * The origin url of a repo, read from its git config. A worktree or submodule
+ * has a .git FILE that points at its git dir, and the origin lives in the
+ * common dir's config (named by its `commondir` file). `readable` is false
+ * when a .git exists but that config cannot be reached, so the caller refuses.
  */
 function originOf(dir) {
   let st;
-  try { st = fs.lstatSync(path.join(dir, '.git')); } catch { return { url: null, gitFile: false }; }
-  if (!st.isDirectory()) return { url: null, gitFile: true };
-  const text = readInside(dir, '.git/config');
-  if (text === null) return { url: null, gitFile: false };
+  try { st = fs.lstatSync(path.join(dir, '.git')); } catch { return { url: null, gitFile: false, readable: true }; }
+  // A plain repo's config is read through readInside, which refuses symlinks and paths outside the repo.
+  let text = st.isDirectory() ? readInside(dir, '.git/config') : null;
+  let configFile = null;
+  if (!st.isDirectory()) {
+    const pointer = readInside(dir, '.git');
+    const m = pointer === null ? null : /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
+    if (!m) return { url: null, gitFile: true, readable: false };
+    const gitDir = path.resolve(dir, m[1]);
+    if (!fs.existsSync(gitDir)) return { url: null, gitFile: true, readable: false };
+    let common = gitDir;
+    if (fs.existsSync(path.join(gitDir, 'commondir'))) {
+      common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+    }
+    configFile = path.join(common, 'config');
+    try { text = fs.readFileSync(configFile, 'utf8'); } catch { text = null; }
+  }
+  if (text === null) return { url: null, gitFile: !st.isDirectory(), readable: false };
   let inOrigin = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -263,9 +278,20 @@ function originOf(dir) {
     if (sec) { inOrigin = sec[1] === 'origin'; continue; }
     if (/^\[/.test(line)) { inOrigin = false; continue; }
     const kv = /^url\s*=\s*(.+)$/i.exec(line);
-    if (inOrigin && kv) return { url: kv[1].trim().replace(/^"|"$/g, ''), gitFile: false };
+    if (inOrigin && kv) return { url: kv[1].trim().replace(/^"|"$/g, ''), gitFile: !st.isDirectory(), readable: true };
   }
-  return { url: null, gitFile: false };
+  return { url: null, gitFile: !st.isDirectory(), readable: true };
+}
+
+/**
+ * Why a repo cannot be a target on client-work grounds, or null. Fails closed:
+ * a .git whose origin cannot be read is refused, because client work cannot be ruled out.
+ */
+function clientRemoteProblem(dir) {
+  const o = originOf(dir);
+  if (!o.readable) return 'is a worktree or submodule whose origin cannot be read, so client work cannot be ruled out';
+  if (o.url && /bitbucket\.org/i.test(o.url)) return 'has a bitbucket remote, which marks client work';
+  return null;
 }
 
 /** The allowlist check. Anything not listed, or listed without proof, is refused. */
@@ -275,8 +301,8 @@ function requireTarget(name) {
   if (t.kind === 'repo' && !(t.proof && t.proof.kind)) throw new Refused(`refused: "${name}" has no proof of ownership recorded`);
   if (t.url && !(t.hostProof && t.hostProof.kind)) throw new Refused(`refused: "${name}" has no proof of ownership for its host yet`);
   if (t.kind === 'repo') {
-    const { url } = originOf(t.path);
-    if (url && /bitbucket\.org/i.test(url)) throw new Refused(`refused: "${name}" has a bitbucket remote, which marks client work`);
+    const problem = clientRemoteProblem(t.path);
+    if (problem) throw new Refused(`refused: "${name}" ${problem}`);
   }
   return t;
 }
@@ -2538,4 +2564,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation };
+module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation, clientRemoteProblem };
