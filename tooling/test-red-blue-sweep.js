@@ -118,6 +118,7 @@ function providers(base) {
     slow: a('/slow'),
     err: a('/err'),
     redir: a('/redir'),
+    unreadable: a('/unreadable'),
     oai: { kind: 'openai', baseUrl: base, model: 'fake-oai', keyEnv: 'FAKE_KEY', priceIn: 1, priceOut: 1 },
     freehttp: a('', { free: true }),
     cli: { kind: 'claude-cli', bin: 'claude', model: 'x', priceIn: 1, priceOut: 1 },
@@ -177,7 +178,7 @@ function provider(req, res, body) {
   fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role, path: req.url, prompt, maxTokens: j.max_tokens, hasKey: !!(req.headers['x-api-key'] || req.headers.authorization) }) + '\\n');
   if (prefix === '/err') { res.writeHead(500); return res.end('{}'); }
   if (prefix === '/redir') { res.writeHead(307, { location: '/v1/messages' }); return res.end(); }
-  const text = role === 'red' ? RED : role === 'blue' ? '{"verdict":"confirm","reason":"' + (openai ? 'http openai' : 'http anthropic') + '"}' : '[]';
+  const text = role === 'red' ? RED : role === 'blue' ? (prefix === '/unreadable' ? 'this answer is not json' : '{"verdict":"confirm","reason":"' + (openai ? 'http openai' : 'http anthropic') + '"}') : '[]';
   let usage = { input_tokens: 1000, output_tokens: 100 };
   if (prefix === '/nousage') usage = undefined;
   if (prefix === '/negusage') usage = { input_tokens: -5000, output_tokens: -5 };
@@ -648,6 +649,65 @@ async function main() {
     check('blue refuses a malformed finding id', r.code === 3, r.err);
     r = run(['blue', 'abcdef012345']);
     check('blue refuses a finding that does not exist', r.code === 3, r.err);
+
+    // H: terminal states and the review fixes (PR 670, round 4). Each check
+    // names the defect it plants, and runs against the code as it stands.
+    const findingFile = (id) => path.join(HOME, 'findings', `${id}.json`);
+    const storedAt = (id) => json(read(findingFile(id)));
+    const sid = idOf(staticHit);
+    fs.writeFileSync(findingFile(sid), JSON.stringify({ ...storedAt(sid), status: 'open', attempts: 0 }));
+    reset();
+    for (let i = 0; i < 4; i += 1) r = run(['blue', sid, '--provider', 'unreadable', '--json']);
+    const capped = storedAt(sid);
+    const unreadableCalls = calls().filter((c) => c.role === 'blue' && c.path.startsWith('/unreadable')).length;
+    check('H1: an unreadable blue answer is tried 3 times at most, then the finding is undecided and not sent again', capped.status === 'undecided' && capped.attempts === 3 && unreadableCalls === 3, `status ${capped.status} attempts ${capped.attempts} blue calls ${unreadableCalls}`);
+
+    const rid = 'b1b1b1b1b1b1';
+    fs.writeFileSync(findingFile(rid), JSON.stringify({ id: rid, target: 'fx', status: 'open', severity: 'high', kind: 'live-api-open', layer: 'live', path: 'api/x.js', line: 1, claim: 'c', createdAt: '2026-01-01T00:00:00.000Z', reproduction: { kind: 'http', method: 'GET', path: '/a%2Fb' } }));
+    reset();
+    r = run(['blue', rid, '--json']);
+    const refusedF = storedAt(rid);
+    check('H2: a probe refused inside blue ends the finding as refused, with the reason, and makes no model call', refusedF.status === 'refused' && /%/.test(refusedF.refusedReason || '') && calls().length === 0, `status ${refusedF.status} reason ${refusedF.refusedReason} calls ${calls().length}`);
+
+    process.env.RED_BLUE_HOME = HOME;
+    const sweep = require(SCRIPT);
+    const keep = 'c1c1c1c1c1c1';
+    for (const st of ['rejected', 'confirmed', 'blocked', 'refused', 'undecided']) {
+      fs.writeFileSync(findingFile(keep), JSON.stringify({ id: keep, target: 'fx', status: st, severity: 'high', kind: 'k', layer: 'static', path: 'app/x.js', line: 1, claim: 'c', createdAt: '2026-01-01T00:00:00.000Z', rejectedReason: 'why' }));
+      const again = sweep.saveFinding({ id: keep, target: 'fx', status: 'open', severity: 'high', kind: 'k', layer: 'static', path: 'app/x.js', line: 1, claim: 'c', createdAt: '2026-02-01T00:00:00.000Z' });
+      const got = storedAt(keep);
+      check(`H3: a finding found again keeps its ${st} status`, got.status === st && again.isNew === false && got.rejectedReason === 'why', `status ${got.status} isNew ${again.isNew}`);
+    }
+
+    const weird = 'a"b.js';
+    const maskedText = typeof sweep.maskedView === 'function' ? JSON.stringify(sweep.maskedView({ claim: `in ${weird}`, nested: { p: [weird] } }, weird)) : 'missing maskedView';
+    check('H4: a path holding a quote is masked field by field, not as JSON text', maskedText !== 'missing maskedView' && !maskedText.includes('a"b.js') && !maskedText.includes('a\\"b.js'), maskedText);
+
+    const mainRepo = path.join(tmp, 'h5-main');
+    fs.mkdirSync(path.join(mainRepo, '.git', 'worktrees', 'wt'), { recursive: true });
+    fs.writeFileSync(path.join(mainRepo, '.git', 'config'), '[remote "origin"]\n\turl = https://bitbucket.org/acme/client.git\n');
+    fs.writeFileSync(path.join(mainRepo, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+    const wt = path.join(tmp, 'h5-wt');
+    fs.mkdirSync(wt, { recursive: true });
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(mainRepo, '.git', 'worktrees', 'wt')}\n`);
+    const dangling = path.join(tmp, 'h5-dangling');
+    fs.mkdirSync(dangling, { recursive: true });
+    fs.writeFileSync(path.join(dangling, '.git'), `gitdir: ${path.join(tmp, 'nowhere')}\n`);
+    const wtProblem = typeof sweep.clientRemoteProblem === 'function' ? sweep.clientRemoteProblem(wt) : 'missing';
+    const danglingProblem = typeof sweep.clientRemoteProblem === 'function' ? sweep.clientRemoteProblem(dangling) : 'missing';
+    check('H5: a worktree whose origin is bitbucket is refused as client work', typeof wtProblem === 'string' && wtProblem !== 'missing' && /bitbucket/.test(wtProblem), String(wtProblem));
+    check('H5: a .git file that cannot be resolved is refused, fail closed', typeof danglingProblem === 'string' && danglingProblem !== 'missing', String(danglingProblem));
+
+    const pdir = path.join(tmp, 'h6-parser');
+    fs.mkdirSync(path.join(pdir, 'tooling'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'red-blue-parser.js'), path.join(pdir, 'tooling', 'red-blue-parser.js'));
+    const parserEnv = { ...process.env };
+    delete parserEnv.RED_BLUE_TYPESCRIPT;
+    const pr = spawnSync(process.execPath, ['-e', "require('./tooling/red-blue-parser').useRepoParser();"], { cwd: pdir, encoding: 'utf8', env: parserEnv, windowsHide: true });
+    check('H6: a missing typescript fails with one clear message that names npm install', pr.status !== 0 && /npm install/.test(pr.stderr || ''), `exit ${pr.status} ${String(pr.stderr).slice(0, 200)}`);
+
+    const ig = spawnSync('git', ['check-ignore', '-q', 'tooling/h7-fixture/package-lock.json'], { cwd: path.join(__dirname, '..'), windowsHide: true });
+    check('H7: the .gitignore lockfile rule is anchored to the repo root', ig.status === 1, `check-ignore exit ${ig.status}`);
 
     // score
     r = run(['score', '--json']);
