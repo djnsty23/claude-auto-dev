@@ -381,7 +381,7 @@ function gitGlobalConfigPaths(env = process.env) {
     return [...new Set(out)];
 }
 
-function policySettings({ cwd, out, mcp = [], env = process.env }) {
+function policySettings({ cwd, out, mcp = [], env = process.env, privateDir = null }) {
     // No command allow rule and no always-proceed: on Windows agy 1.5.28 a rule-approved command goes to a
     // background terminal that never runs it (only the prompt is logged), measured with both settings.
     // request-review lets agy's own review run a command, and the deny rules still refuse in every mode.
@@ -407,6 +407,8 @@ function policySettings({ cwd, out, mcp = [], env = process.env }) {
                 `write_file(${fwd(path.join(h, '.claude'))})`,
                 // Git's global config: the caller's git obeys it as much as the repo's, and no hash covers it.
                 ...gitGlobalConfigPaths(env).map((p) => `write_file(${fwd(p)})`),
+                // The folder holding this file and the seals: agy's model has no business there.
+                ...(privateDir ? [`read_file(${fwd(privateDir)})`, `write_file(${fwd(privateDir)})`] : []),
                 // The caller's git reads this folder's config after agy returns: agy may not write it.
                 `write_file(${fwd(path.join(path.resolve(cwd), '.git'))})`,
                 // A write grant is a prefix with no glob, so each nested .git that exists now is denied by path.
@@ -750,7 +752,17 @@ function runAccept(cmd, cwd, env, out, timeoutS) {
     return { cmd, exit: typeof r.status === 'number' ? r.status : -1, timedOut, log: fwd(log), head: git(cwd, ['rev-parse', 'HEAD']).out };
 }
 
+/** Runs one job. The private folder that holds agy's settings and the seals is removed however the run ends. */
 async function cmdRun(o) {
+    const priv = { dir: null };
+    try {
+        return await cmdRunIn(o, priv);
+    } finally {
+        if (priv.dir) { try { fs.rmSync(priv.dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+    }
+}
+
+async function cmdRunIn(o, priv) {
     for (const k of ['brief', 'cwd', 'out']) if (!o[k]) { process.stderr.write(`agy-task: run needs --${k}\n${USAGE}\n`); return 2; }
     const cwd = path.resolve(o.cwd);
     const out = path.resolve(o.out);
@@ -788,18 +800,26 @@ async function cmdRun(o) {
     const commitMsgFile = path.join(out, 'commit-msg.txt');
     // A message left by an earlier run in the same --out must not commit this run's changes.
     fs.rmSync(commitMsgFile, { force: true });
-    const sealDir = path.join(out, 'sealed');
+    // agy's settings and the seal folders live outside every agy grant: agy may write --out, and --accept
+    // reads its gh config from the seal. The folder is fresh, denied to agy, and removed by cmdRun.
+    priv.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-task-run-'));
+    if ([cwd, out].some((d) => isInside(priv.dir, d))) { process.stdout.write(`REFUSED path: the private folder ${fwd(priv.dir)} is inside --cwd or --out\n`); return 4; }
+    const sealDir = path.join(priv.dir, 'sealed');
     const mcp = writeMcp(cwd, o.mcp);
     if (!mcp.ok) { process.stdout.write(`INDETERMINATE mcp: ${mcp.reason}\n`); return 2; }
     const env = sealEnv(process.env, sealDir, { keepDoppler: !!mcp.usesDoppler });
-    const settingsFile = path.join(out, 'settings.json');
-    fs.writeFileSync(settingsFile, JSON.stringify(policySettings({ cwd, out, mcp: o.mcp }), null, 2) + '\n');
+    const settingsFile = path.join(priv.dir, 'settings.json');
+    const settingsText = JSON.stringify(policySettings({ cwd, out, mcp: o.mcp, privateDir: priv.dir }), null, 2) + '\n';
+    fs.writeFileSync(settingsFile, settingsText);
+    // A copy for the record only: agy reads the private one, so editing this copy changes nothing.
+    const settingsRecord = path.join(out, 'settings.json');
+    fs.writeFileSync(settingsRecord, settingsText);
     const briefText = o.accept ? `${brief.replace(/\s*$/, '')}\n\nAcceptance: after you finish, the fleet runs \`${o.accept}\` in this worktree. It must exit 0. Run it yourself before you stop.\n` : brief;
     const prompt = buildPrompt({ brief: briefText, rules, cwd, branch, resultFile, commitMsgFile });
     fs.writeFileSync(path.join(out, 'prompt.md'), prompt);
     if (o.dryRun) {
         if (mcp.file) fs.rmSync(mcp.file, { force: true });
-        process.stdout.write(`dry run: quota ${before.group} weekly ${before.weekly}%, prompt ${Buffer.byteLength(prompt)} bytes, settings ${fwd(settingsFile)}\n`);
+        process.stdout.write(`dry run: quota ${before.group} weekly ${before.weekly}%, prompt ${Buffer.byteLength(prompt)} bytes, settings ${fwd(settingsRecord)}\n`);
         return 0;
     }
 

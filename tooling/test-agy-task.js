@@ -202,7 +202,7 @@ const env = okRec ? okRec.env : {};
 check('a planted *_API_KEY never reaches agy', env.PLANTED_API_KEY === null, env.PLANTED_API_KEY);
 check('GITHUB_TOKEN is the placeholder, DOPPLER_TOKEN is gone', env.GITHUB_TOKEN === lib.SEAL_VALUE && env.DOPPLER_TOKEN === null, JSON.stringify(env));
 check('Vercel and Supabase tokens are placeholders', env.VERCEL_TOKEN === lib.SEAL_VALUE && env.SUPABASE_ACCESS_TOKEN === lib.SEAL_VALUE);
-check('Doppler and gh point at empty config dirs under --out', env.DOPPLER_CONFIG_DIR && env.DOPPLER_CONFIG_DIR.startsWith(outDir('ok')) && env.GH_CONFIG_DIR && env.GH_CONFIG_DIR.startsWith(outDir('ok')), JSON.stringify(env));
+check('Doppler and gh point at the seal folders of the private run folder, not --out', [env.DOPPLER_CONFIG_DIR, env.GH_CONFIG_DIR].every((d) => d && /agy-task-run-/.test(d) && !d.startsWith(outDir('ok'))), JSON.stringify(env));
 check('git credential helpers are switched off', env.GIT_CONFIG_KEY_0 === 'credential.helper');
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('gitdir')], { GIT_DIR: path.join(wrong, '.git') });
 check('an inherited GIT_DIR is dropped', r.rec && r.rec.env.GIT_DIR === null, r.out);
@@ -306,7 +306,23 @@ r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp3'), '--mcp
 check('a Doppler-started MCP server keeps the real Doppler config', r.code === 0 && r.rec && r.rec.env.DOPPLER_CONFIG_DIR === path.join(root, 'real-doppler'), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
 check('the receipt says Doppler was left unsealed', JSON.parse(fs.readFileSync(path.join(outDir('mcp3'), 'receipt.json'), 'utf8')).dopplerUnsealed === true);
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp4'), '--mcp', 'other'], { AGY_SYNC_SOURCE: src, DOPPLER_CONFIG_DIR: path.join(root, 'real-doppler') });
-check('a server not started by Doppler keeps Doppler sealed', r.code === 0 && r.rec && r.rec.env.DOPPLER_CONFIG_DIR.startsWith(outDir('mcp4')), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
+check('a server not started by Doppler keeps Doppler sealed', r.code === 0 && r.rec && /agy-task-run-/.test(r.rec.env.DOPPLER_CONFIG_DIR) && r.rec.env.DOPPLER_CONFIG_DIR !== path.join(root, 'real-doppler'), r.rec && r.rec.env.DOPPLER_CONFIG_DIR);
+// agy's settings and the seals live in a private folder outside every agy grant, removed after the run.
+{
+    const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+    setScenario({});
+    r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('priv')]);
+    const sArg = r.rec ? r.rec.argv[r.rec.argv.indexOf('--settings') + 1] : '';
+    const privDir = path.dirname(sArg);
+    const seals = r.rec ? [r.rec.env.DOPPLER_CONFIG_DIR, r.rec.env.GH_CONFIG_DIR] : [];
+    check('agy reads its settings from a private folder outside --cwd and --out', r.code === 0 && /agy-task-run-/.test(privDir) && !inside(sArg, outDir('priv')) && !inside(sArg, good), sArg);
+    check('the Doppler and gh seals sit in that private folder', seals.length === 2 && seals.every((s) => s && inside(s, privDir)), JSON.stringify(seals));
+    check('the private folder is removed after the run', r.code === 0 && !fs.existsSync(privDir), privDir);
+    const pdeny = r.rec ? r.rec.settings.permissions.deny : [];
+    const pf = privDir.replace(/\\/g, '/');
+    check('the policy denies agy reads and writes of the private folder', pdeny.includes(`read_file(${pf})`) && pdeny.includes(`write_file(${pf})`), JSON.stringify(pdeny.slice(-6)));
+    check('a record copy of the settings stays in --out', fs.existsSync(path.join(outDir('priv'), 'settings.json')));
+}
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('mcp2'), '--mcp', 'nope'], { AGY_SYNC_SOURCE: src });
 check('an unknown MCP server is indeterminate', r.code === 2 && /no server named nope/.test(r.out), r.out);
 check('the policy allows only the named MCP server', JSON.stringify(lib.policySettings({ cwd: good, out: root, mcp: ['supa'] }).permissions.allow).includes('mcp(supa/*)') && !JSON.stringify(lib.policySettings({ cwd: good, out: root }).permissions.allow).includes('mcp('));
