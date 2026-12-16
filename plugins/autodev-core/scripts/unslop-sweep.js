@@ -55,7 +55,7 @@ const RULE_WEIGHT = {
     'DOC-SCROLL': 5, 'OVERFLOW-CULPRIT': 4, 'TEXT-OCCLUDED': 4, 'CLIPPED-TEXT': 3,
     'GLUED-CONTROLS': 3, 'DOUBLE-BORDER': 3, 'NO-GUTTER': 3, 'SHORT-BAR': 2,
     'ROW-HEIGHT': 2, 'ROW-CENTER': 2, 'ROW-BORDER': 2, 'ROW-RADIUS': 2, 'ROW-PADDING': 2,
-    'TAP-TARGET': 2, 'TRUNCATED-TEXT': 2, 'RHYTHM': 1, 'SLIDER-DRIFT': 3,
+    'TAP-TARGET': 2, 'TRUNCATED-TEXT': 2, 'RHYTHM': 1, 'SLIDER-DRIFT': 3, 'RAGGED-GROUP': 2,
 };
 // The overflow, occlusion and clipping family, counted together on the scorecard.
 const OOC = new Set(['DOC-SCROLL', 'OVERFLOW-CULPRIT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED']);
@@ -558,8 +558,8 @@ function scorePairs(key, verdicts) {
 const RUBRIC = ['hierarchy', 'alignment', 'control-consistency', 'spacing-rhythm', 'copy', 'empty-error-states', 'unfinished'];
 // The rule family each rubric item overlaps, for dedupe against the measured findings.
 const RUBRIC_RULES = {
-    alignment: ['ROW-CENTER', 'NO-GUTTER', 'SHORT-BAR', 'OVERFLOW-CULPRIT'],
-    'control-consistency': ['ROW-HEIGHT', 'ROW-BORDER', 'ROW-RADIUS', 'ROW-PADDING', 'GLUED-CONTROLS', 'DOUBLE-BORDER', 'TAP-TARGET'],
+    alignment: ['ROW-CENTER', 'NO-GUTTER', 'SHORT-BAR', 'OVERFLOW-CULPRIT', 'RAGGED-GROUP'],
+    'control-consistency': ['ROW-HEIGHT', 'ROW-BORDER', 'ROW-RADIUS', 'ROW-PADDING', 'GLUED-CONTROLS', 'DOUBLE-BORDER', 'TAP-TARGET', 'RAGGED-GROUP'],
     'spacing-rhythm': ['RHYTHM', 'GLUED-CONTROLS', 'NO-GUTTER'],
     unfinished: ['SHORT-BAR', 'TRUNCATED-TEXT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED', 'DOUBLE-BORDER'],
     copy: ['TRUNCATED-TEXT', 'CLIPPED-TEXT'],

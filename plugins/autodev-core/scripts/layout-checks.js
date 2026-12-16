@@ -138,6 +138,9 @@ const DEFAULTS = {
     // Repeated siblings whose spacing spreads wider than this break rhythm.
     rhythmTolPx: 8,
     rhythmMinRepeats: 3,
+    // A group of sibling controls that wraps onto two or more lines: the k-th
+    // control on each line should start and end at the same x, within this.
+    groupAlignTolPx: 2,
 
     // ---- slider rule, judged from snapshot.sliders (slider-drift.js)
     // A slider's frame height or width, or a control's position, spreading
@@ -177,6 +180,7 @@ const CODES = {
     TAP_TARGET: 'TAP-TARGET',
     TRUNCATED_TEXT: 'TRUNCATED-TEXT',
     RHYTHM: 'RHYTHM',
+    RAGGED_GROUP: 'RAGGED-GROUP',
     SLIDER_DRIFT: 'SLIDER-DRIFT',
 };
 
@@ -185,7 +189,7 @@ const CODES = {
 const COMPONENT_CODES = [
     CODES.ROW_HEIGHT, CODES.ROW_CENTER, CODES.ROW_BORDER, CODES.ROW_RADIUS, CODES.ROW_PADDING,
     CODES.GLUED_CONTROLS, CODES.DOUBLE_BORDER, CODES.SHORT_BAR, CODES.NO_GUTTER,
-    CODES.TAP_TARGET, CODES.TRUNCATED_TEXT, CODES.RHYTHM,
+    CODES.TAP_TARGET, CODES.TRUNCATED_TEXT, CODES.RHYTHM, CODES.RAGGED_GROUP,
 ];
 const TOUCH_ONLY = new Set([CODES.NO_GUTTER, CODES.TAP_TARGET]);
 // counts.components key per code.
@@ -194,6 +198,7 @@ const COUNT_KEY = {
     'ROW-RADIUS': 'rowRadius', 'ROW-PADDING': 'rowPadding', 'GLUED-CONTROLS': 'glued',
     'DOUBLE-BORDER': 'doubleBorder', 'SHORT-BAR': 'shortBar', 'NO-GUTTER': 'noGutter',
     'TAP-TARGET': 'tapTarget', 'TRUNCATED-TEXT': 'truncated', 'RHYTHM': 'rhythm',
+    'RAGGED-GROUP': 'raggedGroup',
 };
 
 function unmeasured(reason, detail, snapshot) {
@@ -654,6 +659,114 @@ function isRowContainer(e) {
 }
 
 /**
+ * Lines of a set of boxes: items overlapping vertically by at least half the
+ * shorter one share a line. Lines come out top first, items left first.
+ */
+function linesOf(items) {
+    const lines = [];
+    for (const it of items.slice().sort((a, b) => a.box.t - b.box.t)) {
+        const line = lines.find((ln) => ln.some((o) => {
+            const ov = Math.min(o.box.b, it.box.b) - Math.max(o.box.t, it.box.t);
+            return ov >= 0.5 * Math.min(o.box.h, it.box.h);
+        }));
+        if (line) line.push(it); else lines.push([it]);
+    }
+    for (const ln of lines) ln.sort((a, b) => a.box.l - b.box.l);
+    return lines;
+}
+
+// What a reader presses as a button or a link. Tabs, menu items, options and
+// form fields have their own layout conventions and are not judged here.
+const GROUP_KINDS = new Set(['a', 'button', 'role:button']);
+
+/**
+ * RAGGED-GROUP's population: every flex-row or grid container holding two or
+ * more control-sized buttons or links as its children (through unboxed
+ * wrappers such as an li, one control per child), with the outcome for each.
+ * Exported so a suite reads the grouping the check used rather than a copy.
+ *
+ * NOT the ROW-* membership. A row root there is at most rowMaxHeightPx tall
+ * and an item is boxed and at most controlMaxHeightPx tall. A wrapped group is
+ * taller than one row by construction, and the defect this exists for mixes a
+ * 66px pill with unframed links, so both filters exclude exactly that shape.
+ *
+ * Outcome per group: `reasons` (non-empty means it fires) or `exempt`, one of
+ *   nav          the container sits in a nav: menus wrap by design
+ *   inline       a member is an inline link inside running text
+ *   singleLine   one line: the ROW-* rules judge it
+ *   noBoxed      no member is framed or filled: a list of text links
+ *   stack        one control per line, one width
+ *   aligned      equal counts, aligned columns, one treatment, one height
+ *
+ * @returns {Array<{root, items, lines, reasons, exempt, detail}>}
+ */
+function controlGroups(els, T, cw) {
+    const kids = new Map();
+    for (const e of els) {
+        if (e.p == null) continue;
+        if (!kids.has(e.p)) kids.set(e.p, []);
+        kids.get(e.p).push(e);
+    }
+    const childrenOf = (e) => kids.get(e.i) || [];
+    const onScreen = (b) => b.r > 0 && b.l < cw;
+    const sized = (e) => e.box.h >= T.controlMinPx && e.box.h <= T.rowMaxHeightPx &&
+        e.box.w >= T.controlMinPx && e.box.w <= T.controlMaxWidthPx;
+    // The one control a child of the root stands for, or null. A wrapper is
+    // descended only while it is unboxed and not a row container of its own
+    // (that one is judged as its own group), and only when it holds exactly
+    // one control, so a compound child is not split into two siblings.
+    const controlIn = (node, depth) => {
+        if (node.ia) return GROUP_KINDS.has(node.ia) && !node.rail && sized(node) && onScreen(node.box) ? node : null;
+        if (depth <= 0 || boxedOf(node) || isRowContainer(node)) return null;
+        const found = childrenOf(node).map((c) => controlIn(c, depth - 1)).filter(Boolean);
+        return found.length === 1 ? found[0] : null;
+    };
+    const treatment = (e) => (boxedOf(e) ? 'boxed' : 'unframed');
+    const inNav = (e) => {
+        for (let a = e; a; a = a.p == null ? null : els[a.p]) if (a.tag === 'nav') return true;
+        return /^nav\b/.test(e.lm || '');
+    };
+
+    const groups = [];
+    for (const root of els) {
+        if (!isRowContainer(root) || !onScreen(root.box)) continue;
+        const items = childrenOf(root).map((c) => controlIn(c, 2)).filter(Boolean);
+        if (items.length < 2) continue;
+        const lines = linesOf(items);
+        const g = { root, items, lines, reasons: [], exempt: null, detail: null };
+        groups.push(g);
+        if (inNav(root)) { g.exempt = 'nav'; continue; }
+        if (items.some((e) => e.inl)) { g.exempt = 'inline'; continue; }
+        if (lines.length < 2) { g.exempt = 'singleLine'; continue; }
+        if (!items.some(boxedOf)) { g.exempt = 'noBoxed'; continue; }
+        const ws = items.map((e) => e.box.w);
+        if (lines.every((ln) => ln.length === 1) && spread(ws) <= T.groupAlignTolPx) { g.exempt = 'stack'; continue; }
+
+        const perLine = lines.map((ln) => ln.length);
+        const cols = [];
+        for (let k = 0; k < Math.min(...perLine); k++) {
+            const col = lines.map((ln) => ln[k]);
+            cols.push({ k, leftSpreadPx: r2(spread(col.map((e) => e.box.l))), rightSpreadPx: r2(spread(col.map((e) => e.box.r))) });
+        }
+        const hs = items.map((e) => e.box.h);
+        const kinds = [...new Set(items.map(treatment))];
+        if (spread(perLine) > 0) g.reasons.push('counts');
+        if (cols.some((c) => c.leftSpreadPx > T.groupAlignTolPx || c.rightSpreadPx > T.groupAlignTolPx)) g.reasons.push('columns');
+        if (kinds.length > 1) g.reasons.push('treatment');
+        if (spread(hs) > T.rowHeightTolPx) g.reasons.push('height');
+        g.detail = {
+            perLine, columns: cols, treatments: kinds, heightSpreadPx: r2(spread(hs)),
+            items: lines.map((ln) => ln.map((e) => ({
+                sel: e.sel, text: e.txt || null, l: e.box.l, t: e.box.t, w: e.box.w, h: e.box.h,
+                treatment: paintedOf(e) ? 'filled' : frameOf(e) > 0 ? 'outlined' : 'unframed',
+            }))),
+        };
+        if (!g.reasons.length) g.exempt = 'aligned';
+    }
+    return groups;
+}
+
+/**
  * @param {object} snapshot  carries `components` from harvestComponents()
  * @param {object} T         thresholds (DEFAULTS merged with overrides)
  * @returns {null | {findings, counts, population}}  null when unmeasured
@@ -693,12 +806,14 @@ function analyseComponents(snapshot, T) {
     const exempt = {
         markedOk: 0, consistentGroup: 0, selectedSegment: 0, pillRadius: 0, narrowAccent: 0, barTrack: 0,
         rail: 0, fullBleed: 0, inlineLink: 0, wrappedByTarget: 0, disabled: 0, notInteractive: 0, honeypot: 0,
+        // RAGGED-GROUP, one per group, by the shape that excused it.
+        groupNav: 0, groupInline: 0, groupSingleLine: 0, groupNoBoxed: 0, groupStack: 0, groupAligned: 0,
     };
     const population = {
         recorded: comp.recorded, considered: comp.considered, droppedForCap: comp.droppedForCap,
         truncated: !!comp.truncated, rowContainers: 0, rowLines: 0, rowItems: 0, framedPairs: 0,
         barCandidates: 0, gutterCandidates: touch ? 0 : null, tapCandidates: touch ? 0 : null,
-        truncCandidates: 0, rhythmRuns: 0,
+        truncCandidates: 0, rhythmRuns: 0, controlGroups: 0, wrappedGroups: 0,
     };
 
     const push = (code, sel, detail, note, threshold, okOn) => {
@@ -730,17 +845,8 @@ function analyseComponents(snapshot, T) {
         population.rowContainers++;
         const visible = items.filter((c) => onScreen(c.box));
         // Lines: items overlapping vertically by at least half the shorter one.
-        const lines = [];
-        for (const it of visible.sort((a, b) => a.box.t - b.box.t)) {
-            const line = lines.find((ln) => ln.some((o) => {
-                const ov = Math.min(o.box.b, it.box.b) - Math.max(o.box.t, it.box.t);
-                return ov >= 0.5 * Math.min(o.box.h, it.box.h);
-            }));
-            if (line) line.push(it); else lines.push([it]);
-        }
-        for (const whole of lines) {
+        for (const whole of linesOf(visible)) {
             if (whole.length < 2) continue;
-            whole.sort((a, b) => a.box.l - b.box.l);
             // The ROW-* rules compare CONTROLS: something the reader presses.
             // A framed status chip is boxed and inside the size band, but a
             // 22px "Active" pill beside a 44px button is a label beside a
@@ -824,6 +930,32 @@ function analyseComponents(snapshot, T) {
                 `gap < ${T.gluedGapPx}px between controls that differ in height, frame or fill`, [a, b]);
             }
         }
+    }
+
+    // ------------------------------------------------------- ragged groups
+    //
+    // One group of sibling buttons and links that wraps onto two or more
+    // lines is one width and one height, in aligned columns, each line full:
+    // a grid, not a wrapping flex row. `[measured 2026-12-16]` a product's
+    // action row shipped at 390 as a 66px filled pill and an unframed icon
+    // link on line 1, an unframed icon link and bare text on line 2, the
+    // second column starting at two x positions. Every ROW-* rule and
+    // GLUED-CONTROLS was silent: the row was too tall to be a row root and no
+    // member was a control by their definition. Filled beside outlined alone
+    // is a hierarchy, as ROW-BORDER says, so the treatment trigger is boxed
+    // beside unframed.
+    const EXEMPT_KEY = {
+        nav: 'groupNav', inline: 'groupInline', singleLine: 'groupSingleLine',
+        noBoxed: 'groupNoBoxed', stack: 'groupStack', aligned: 'groupAligned',
+    };
+    for (const g of controlGroups(els, T, cw)) {
+        population.controlGroups++;
+        if (g.lines.length >= 2) population.wrappedGroups++;
+        if (g.exempt) { exempt[EXEMPT_KEY[g.exempt]]++; continue; }
+        push(CODES.RAGGED_GROUP, g.root.sel, Object.assign({ reasons: g.reasons }, g.detail),
+            `${g.items.length} controls in one group wrap onto ${g.lines.length} lines (${g.detail.perLine.join(' + ')}): ${g.reasons.join(', ')}`,
+            `wrapped group with unequal line counts, a column edge off by > ${T.groupAlignTolPx}px, boxed beside unframed, or height spread > ${T.rowHeightTolPx}px`,
+            [g.root, ...g.items]);
     }
 
     // --------------------------------------------------------- double borders
@@ -1069,7 +1201,7 @@ function summarise(results) {
 }
 
 module.exports = {
-    analyse, analyseComponents, summarise, DEFAULTS, CODES, COMPONENT_CODES, TOUCH_ONLY, COUNT_KEY,
+    analyse, analyseComponents, controlGroups, linesOf, summarise, DEFAULTS, CODES, COMPONENT_CODES, TOUCH_ONLY, COUNT_KEY,
     REFUSALS, SCROLLS, CLIPS, PINNED,
 };
 
