@@ -698,6 +698,23 @@ async function main() {
     check('H5: a worktree whose origin is bitbucket is refused as client work', typeof wtProblem === 'string' && wtProblem !== 'missing' && /bitbucket/.test(wtProblem), String(wtProblem));
     check('H5: a .git file that cannot be resolved is refused, fail closed', typeof danglingProblem === 'string' && danglingProblem !== 'missing', String(danglingProblem));
 
+    // H5, walk-up: a subfolder of a checkout is judged by the checkout's remotes.
+    const subdir = path.join(mainRepo, 'app', 'sub');
+    fs.mkdirSync(subdir, { recursive: true });
+    const subProblem = String(sweep.clientRemoteProblem(subdir));
+    check('H5: a subfolder of a bitbucket checkout is refused as client work', /bitbucket/.test(subProblem), subProblem);
+    const upRepo = path.join(tmp, 'h5-upstream');
+    fs.mkdirSync(path.join(upRepo, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(upRepo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n[remote "upstream"]\n\turl = https://bitbucket.org/acme/client.git\n');
+    const upProblem = String(sweep.clientRemoteProblem(upRepo));
+    check('H5: a bitbucket remote under another name is refused as client work', /bitbucket/.test(upProblem), upProblem);
+    const noOrigin = path.join(tmp, 'h5-noorigin');
+    fs.mkdirSync(path.join(noOrigin, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(noOrigin, '.git', 'config'), '[core]\n\tbare = false\n');
+    const lostOrigin = sweep.clientRemoteProblem(noOrigin, 'git-remote');
+    check('H5: a repo that had a git remote and has no origin now is refused, fail closed', typeof lostOrigin === 'string', String(lostOrigin));
+    check('H5: a repo attested without a remote is still allowed', sweep.clientRemoteProblem(noOrigin, 'attested') === null, String(sweep.clientRemoteProblem(noOrigin, 'attested')));
+
     const pdir = path.join(tmp, 'h6-parser');
     fs.mkdirSync(path.join(pdir, 'tooling'), { recursive: true });
     fs.copyFileSync(path.join(__dirname, 'red-blue-parser.js'), path.join(pdir, 'tooling', 'red-blue-parser.js'));
@@ -708,6 +725,47 @@ async function main() {
 
     const ig = spawnSync('git', ['check-ignore', '-q', 'tooling/h7-fixture/package-lock.json'], { cwd: path.join(__dirname, '..'), windowsHide: true });
     check('H7: the .gitignore lockfile rule is anchored to the repo root', ig.status === 1, `check-ignore exit ${ig.status}`);
+
+    // P1: an attempt is claimed before the paid request, so a call that fails spends it.
+    fs.writeFileSync(findingFile(sid), JSON.stringify({ ...storedAt(sid), status: 'open', attempts: 0 }));
+    reset();
+    r = run(['blue', sid, '--provider', 'err', '--json']);
+    const afterErr = storedAt(sid);
+    check('P1: a provider error spends the attempt, and the finding stays open', afterErr.attempts === 1 && afterErr.status === 'open', `code ${r.code} attempts ${afterErr.attempts} status ${afterErr.status} ${r.err.slice(-200)}`);
+    {
+      // A run killed after the claim, while its request is out, has spent the attempt.
+      fs.writeFileSync(findingFile(sid), JSON.stringify({ ...storedAt(sid), status: 'open', attempts: 0 }));
+      reset();
+      const child = spawn(process.execPath, [SCRIPT, 'blue', sid, '--provider', 'slow', '--json'], { env: { ...process.env, RED_BLUE_HOME: HOME, FAKE_KEY: KEY }, stdio: 'ignore', windowsHide: true });
+      const childExit = new Promise((res) => child.on('exit', res));
+      const sent = await waitFor(() => calls().some((c) => c.role === 'blue'), 20000);
+      child.kill();
+      await Promise.race([childExit, sleep(10000)]);
+      const killed = storedAt(sid);
+      check('P1: a run killed after the claim, with its request out, has spent the attempt', sent && killed.attempts === 1 && killed.status === 'open', `sent ${sent} attempts ${killed.attempts} status ${killed.status}`);
+    }
+
+    // P2: a probe that never got an answer is undecided and spends an attempt. It is not a rejection.
+    {
+      const DH = path.join(tmp, 'home-dead');
+      fs.mkdirSync(path.join(DH, 'findings'), { recursive: true });
+      fs.writeFileSync(path.join(DH, 'targets.json'), JSON.stringify({ owners: [], targets: [{ name: 'dead', kind: 'site', url: 'http://127.0.0.1:1', hosts: ['127.0.0.1:1'], hostProof: { kind: 'well-known', at: 'x' }, api: [] }] }));
+      writeConfig({}, DH);
+      const did = 'd1d1d1d1d1d1';
+      fs.writeFileSync(path.join(DH, 'findings', `${did}.json`), JSON.stringify({ id: did, target: 'dead', status: 'open', severity: 'high', kind: 'live-api-open', layer: 'live', path: 'api/x.js', line: 1, claim: 'c', createdAt: '2026-01-01T00:00:00.000Z', reproduction: { kind: 'http', method: 'GET', path: '/x' } }));
+      reset();
+      r = run(['blue', did, '--json'], { RED_BLUE_HOME: DH });
+      const dead = json(read(path.join(DH, 'findings', `${did}.json`)));
+      check('P2: a probe with no answer is undecided and spends an attempt, never rejected', dead.status === 'open' && dead.attempts === 1 && calls().length === 0, `code ${r.code} status ${dead.status} attempts ${dead.attempts} blue calls ${calls().length} ${r.err.slice(-200)}`);
+    }
+
+    // P2: the addTarget refusal names the gitdir problem, not an old message.
+    {
+      const AH = path.join(tmp, 'home-add');
+      fs.mkdirSync(AH, { recursive: true });
+      r = run(['add', 'h5dangle', '--repo', dangling], { RED_BLUE_HOME: AH });
+      check('P2: addTarget refuses an unresolvable worktree and says why, in terms of its gitdir', r.code === 3 && /gitdir/.test(r.err), `code ${r.code} ${r.err.slice(-200)}`);
+    }
 
     // score
     r = run(['score', '--json']);
