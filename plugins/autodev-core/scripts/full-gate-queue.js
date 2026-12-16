@@ -53,6 +53,23 @@
  * finds the lane free hands it over as a release would. Otherwise the older
  * waiter and the harness ticket ahead of it would each wait for the other.
  *
+ * REPO CAP. One repository runs at most `maxConcurrent` gates at once, 1 by
+ * default. `[measured 2026-12-16]` two full gates of one product repository
+ * ran at once, one per lane, and on three runs the second gate's test workers
+ * crashed ("Worker exited unexpectedly"), turning green PRs red. The same
+ * suites passed when the gate ran alone, on a machine with memory to spare.
+ *   - A repository is the ticket's and the lock's `repo` record: its origin,
+ *     else its git common dir, so every worktree of one clone is one repository.
+ *     A ticket or lock with no record (an older version, or by hand) matches none.
+ *   - A ticket whose repository already holds its cap in other lanes is taken
+ *     out of that lane's serving order, so a ticket from another repository
+ *     behind it may take the free lane. It keeps its place and its arrival, and
+ *     goes first again once its repository's gate ends.
+ *   - The cap lives in the lanes file after the lane count on line 1:
+ *     `maxConcurrent N` for every repository, `maxConcurrent <repo> N` for one,
+ *     named by origin, git common dir or short name. A reader older than this
+ *     version that finds those lines reads the file as no lane count, so 1 lane.
+ *
  * WHAT IT NEVER DOES. Delete a lock, kill a process, or move a lock whose holder
  * any probe says is alive. A dead holder's lock is renamed to `.stale-HHMM`, and
  * only by the head of the queue, under the same `.takeover` file other lock
@@ -82,7 +99,7 @@
  *   node full-gate-queue.js release [--pid N]                 0 released or handed over, 1 not ours
  *   node full-gate-queue.js leave   [--pid N]                 0 no ticket of --pid is left, 1 one is
  *   node full-gate-queue.js status  [--json]                  read-only, every lane
- *   node full-gate-queue.js lanes   [N]                       print, or set, the machine's lane count
+ *   node full-gate-queue.js lanes   [N]                       print, or set, the machine's lane count (and print the repo cap)
  *   node full-gate-queue.js --help
  *   --lanes N on take, wait, release, leave and status overrides the lane count for one call.
  *
@@ -157,6 +174,8 @@ const MAX_LANES = 8;
 const PRODUCT = 'product';
 const HARNESS = 'harness';
 const CLASS_LINE_RE = /^class (product|harness)$/;
+const DEFAULT_MAX_CONCURRENT = 1;
+const MAX_CONCURRENT_RE = /^maxConcurrent(?:\s+(\S+))?\s+(\S+)$/;
 
 // ---------------------------------------------------------------------------
 // Paths and small helpers.
@@ -181,7 +200,10 @@ function lanePaths(base, count) {
     return Array.from({ length: count }, (_, i) => lanePath(base, i + 1));
 }
 
-/** `full-gate.lock` -> `full-gate.lanes`: the machine's lane count, one number. */
+/**
+ * `full-gate.lock` -> `full-gate.lanes`: the machine's lane count on line 1,
+ * then any `maxConcurrent` lines (REPO CAP in the header).
+ */
 function lanesFileFor(base) {
     return /\.lock$/.test(base) ? base.replace(/\.lock$/, '.lanes') : `${base}.lanes`;
 }
@@ -212,11 +234,84 @@ function laneCount(base, env, flag) {
         if (e.code !== 'ENOENT') notes.push(`${path.basename(file)} unreadable (${e.code}); ignored`);
     }
     if (text !== null) {
-        const n = parseLanes(text);
+        const n = parseLanes(text.split(/\r?\n/)[0]);
         if (n) return { count: n, source: path.basename(file), notes };
         notes.push(`${path.basename(file)} does not hold 1 to ${MAX_LANES}; ignored`);
     }
     return { count: 1, source: 'default', notes };
+}
+
+/**
+ * How many gates one repository may run at once (REPO CAP in the header):
+ * a `maxConcurrent N` line after line 1 of the lanes file sets the default,
+ * and a `maxConcurrent <repo> N` line sets one repository's. A line that is
+ * neither is named in `notes` and skipped. Returns { def, source, repos, notes }.
+ */
+function repoCaps(base) {
+    const out = { def: DEFAULT_MAX_CONCURRENT, source: 'default', repos: [], notes: [] };
+    const file = lanesFileFor(base);
+    let text = null;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { return out; }
+    const name = path.basename(file);
+    text.split(/\r?\n/).slice(1).forEach((raw, i) => {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) return;
+        const m = MAX_CONCURRENT_RE.exec(line);
+        const n = m ? parseLanes(m[2]) : null;
+        if (n === null) { out.notes.push(`${name} line ${i + 2} is not "maxConcurrent [repo] N" with N from 1 to ${MAX_LANES}; ignored`); return; }
+        if (m[1]) out.repos.push({ repo: m[1], max: n });
+        else { out.def = n; out.source = name; }
+    });
+    return out;
+}
+
+/** The key two gates share when they run in the same repository: its origin, else its git common dir. */
+function repoKey(repo) {
+    const k = repo && (repo.origin || repo.commonDir);
+    return k ? String(k).toLowerCase() : null;
+}
+
+/** A repository's short name: the last part of its origin, else the folder its .git sits in. */
+function repoLabel(repo) {
+    if (!repo) return null;
+    if (repo.origin) return String(repo.origin).split('/').pop();
+    if (!repo.commonDir) return null;
+    const p = path.normalize(String(repo.commonDir));
+    return path.basename(p) === '.git' ? path.basename(path.dirname(p)) : path.basename(p);
+}
+
+/** The cap for `repo`: the last `maxConcurrent <repo> N` naming its origin, common dir or short name, else the default. */
+function capFor(caps, repo) {
+    const names = [repo && repo.origin, repo && repo.commonDir, repoLabel(repo)].filter(Boolean).map((s) => String(s).toLowerCase());
+    const hits = caps.repos.filter((r) => names.includes(r.repo.toLowerCase()));
+    return hits.length ? hits[hits.length - 1].max : caps.def;
+}
+
+/**
+ * Null when `ticket` may take `lockPath` as far as its repository goes, else
+ * { lanes, max, repo }: gates of the same repository already run in `lanes`
+ * (1-based), and `max` is all its cap allows. A lane counts while its holder
+ * is not known to be dead. `lockPath` itself never counts: whoever takes it
+ * replaces its holder. A ticket or lock with no repository record (an older
+ * version, or written by hand) matches nothing.
+ */
+function repoBlock(lockPaths, lockPath, ticket, caps) {
+    const repo = ticket && ticket.meta && ticket.meta.repo;
+    const key = repoKey(repo);
+    if (!key) return null;
+    const lanes = [];
+    lockPaths.forEach((lp, i) => {
+        if (lp === lockPath) return;
+        const h = readLock(lp);
+        if (h && h.pid !== ticket.pid && repoKey(h.meta && h.meta.repo) === key && holderAlive(h, lockPaths[0]) !== false) lanes.push(i + 1);
+    });
+    const max = capFor(caps, repo);
+    return lanes.length >= max ? { lanes, max, repo: repoLabel(repo) } : null;
+}
+
+/** Why a ticket waits for its own repository, in one phrase. */
+function repoBlockedLine(b) {
+    return `waiting: same repo running in lane ${b.lanes.join(' and ')} (${b.repo || 'this repo'} runs at most ${b.max} gate(s) at once)`;
 }
 
 function parseClass(v) {
@@ -802,10 +897,11 @@ function ownStartMatches(pid, start) {
  * and is not the oldest, an older version behind it would never take the lane,
  * so the lock is written naming the front's pid, which every version reads as
  * handed to it. Skipped when the front already holds a lane. True when the
- * lock now names the front.
+ * lock now names the front. `front` is the first ticket the repo cap lets
+ * through; the oldest is judged over every live ticket, as the older version
+ * judges it.
  */
-function handToOlderVersion({ lockPath, lockPaths, live, held, log }) {
-    const front = live[0];
+function handToOlderVersion({ lockPath, lockPaths, live, front = live[0], held, log }) {
     const oldest = live.reduce((a, t) => (t.name < a.name ? t : a));
     if (front.classed || front === oldest) return false;
     if (lockPaths.some((lp) => { const h = readLock(lp); return Boolean(h) && h.pid === front.pid; })) return false;
@@ -842,11 +938,20 @@ function takeTurn({ lockPath, lockPaths = [lockPath], pid, what, cls = PRODUCT, 
         const own = ensureTicket(queueDir, pid, what, cls,
             { runId: runId || mintRunId(pid), cls, bootId: boot ? boot.id : null, owner: { pid, startUtc: null, bootId: boot ? boot.id : null }, repo,
               ...(capacity ? { capacity } : {}) }, arrivedMs);
-        const live = servingOrder(liveQueue(queueDir, staleMs, log, lockPaths[0]));
+        const all = servingOrder(liveQueue(queueDir, staleMs, log, lockPaths[0]));
+        // The repo cap (REPO CAP in the header) takes a ticket out of the
+        // serving order for this lane, so it never stands in front of a ticket
+        // from another repository that may run here.
+        const caps = repoCaps(lockPaths[0]);
+        const blocks = new Map(all.map((t) => [t, repoBlock(lockPaths, lockPath, t, caps)]));
+        const live = all.filter((t) => !blocks.get(t));
+        const mineAll = all.findIndex((t) => t.pid === pid);
+        const repoBlocked = mineAll >= 0 ? blocks.get(all[mineAll]) : null;
         const mine = live.findIndex((t) => t.pid === pid);
-        const queued = (holder, extra) => ({ acquired: false, position: mine + 1, of: live.length, holder, ...extra });
+        const queued = (holder, extra) => ({ acquired: false, position: (mine >= 0 ? mine : mineAll) + 1, of: all.length, holder,
+            ...(repoBlocked ? { repoBlocked } : {}), ...extra });
         const open = () => !held || holderDead(held, lockPaths[0]);
-        if (mine > 0 && !live[0].classed && open() && handToOlderVersion({ lockPath, lockPaths, live, held, log })) {
+        if (live.length && live[0].pid !== pid && !live[0].classed && open() && handToOlderVersion({ lockPath, lockPaths, live: all, front: live[0], held, log })) {
             return queued(readLock(lockPath));
         }
         if (mine !== 0) return queued(held);
@@ -891,7 +996,14 @@ function releaseLock({ lockPath, lockPaths = [lockPath], pid, staleMs, log, runI
         const settled = settleCapacity(held.meta && held.meta.capacityId, lockPaths);
         if (!settled.released) log(`${TAG} the capacity reservation ${held.meta.capacityId} was not settled: ${settled.why}`);
         const queueDir = queueDirFor(lockPath);
-        const live = servingOrder(liveQueue(queueDir, staleMs, log, lockPaths[0]).filter((t) => t.pid !== pid));
+        const all = servingOrder(liveQueue(queueDir, staleMs, log, lockPaths[0]).filter((t) => t.pid !== pid));
+        const caps = repoCaps(lockPaths[0]);
+        const firstBlocked = { ticket: null, block: null };
+        const live = all.filter((t) => {
+            const b = repoBlock(lockPaths, lockPath, t, caps);
+            if (b && !firstBlocked.ticket) Object.assign(firstBlocked, { ticket: t, block: b });
+            return !b;
+        });
         const aside = asideName(lockPath, 'released');
         const next = live[0];
         const reserved = next && next.cls === HARNESS ? harnessReserve(lockPaths, lockPath) : null;
@@ -899,7 +1011,8 @@ function releaseLock({ lockPath, lockPaths = [lockPath], pid, staleMs, log, runI
         const c = next && !reserved ? admitCapacity(next.meta && next.meta.capacity, next.pid, lockPaths) : { admitted: true, id: null };
         if (!next || reserved || !c.admitted) {
             records.renameRetry(lockPath, aside);
-            return { released: true, to: null, aside, reserved, waiting: reserved || !c.admitted ? next : null, ...(c.admitted ? {} : { capacity: c }) };
+            const repoWait = !next && firstBlocked.ticket ? { waiting: firstBlocked.ticket, repoBlocked: firstBlocked.block } : {};
+            return { released: true, to: null, aside, reserved, waiting: reserved || !c.admitted ? next : null, ...repoWait, ...(c.admitted ? {} : { capacity: c }) };
         }
         fs.copyFileSync(lockPath, aside, fs.constants.COPYFILE_EXCL);
         const meta = admissionMeta({ ticket: next, lockPath, lockPaths, cls: next.cls, capacityId: c.id });
@@ -943,8 +1056,9 @@ function releaseLanes({ lockPaths, pid, staleMs, log, keep = null, runId = null,
  * waiter never sits on two lanes. Returns { acquired, lockPath, token, runId }
  * or, queued, the lane where it stands best (a lane kept from its class first
  * among equal places, since that is the one that would otherwise be free):
- * { acquired: false, lockPath, position, of, holder, reserved?, capacity?, lanes }.
- * `capacity` is the deferral when capacity admission refused the front.
+ * { acquired: false, lockPath, position, of, holder, reserved?, repoBlocked?, capacity?, lanes }.
+ * `capacity` is the deferral when capacity admission refused the front, and
+ * `repoBlocked` names the lanes its own repository already runs in.
  */
 function takeAnyLane({ lockPaths, pid, what, cls = PRODUCT, body, staleMs, log, runId = null, repo = null, arrivedMs = null, capacity = null }) {
     const capMemo = { deferred: null };
@@ -974,19 +1088,25 @@ function takeAnyLane({ lockPaths, pid, what, cls = PRODUCT, body, staleMs, log, 
             if (r.acquired) return settle(lane, r);
             queued.push({ ...r, lockPath: lane });
         }
-        const best = queued.slice().sort((a, b) => a.position - b.position || Number(Boolean(b.reserved)) - Number(Boolean(a.reserved)))[0];
+        const kept = (r) => Number(Boolean(r.reserved || (r.repoBlocked && !r.holder)));
+        const best = queued.slice().sort((a, b) => a.position - b.position || kept(b) - kept(a))[0];
         return { ...best, lanes: queued, ...(capMemo.deferred ? { capacity: capMemo.deferred } : {}) };
     });
 }
 
-/** One lane, read-only: its holder and its queue in serving order, each with its class. */
-function readStatus(lockPath, staleMs, base = lockPath) {
+/**
+ * One lane, read-only: its holder and its queue in serving order, each with
+ * its class, and for a ticket its repo cap keeps out of this lane, why
+ * (`repoBlocked`). `lockPaths` is every lane, for that count.
+ */
+function readStatus(lockPath, staleMs, base = lockPath, lockPaths = [lockPath]) {
     const queueDir = queueDirFor(lockPath);
     const held = readLock(lockPath);
     const now = Date.now();
     const { tickets, other } = readTickets(queueDir);
     const boot = tickets.some((t) => t.meta && t.meta.bootId) ? bootNow(base) : null;
     const alive = held ? holderAlive(held, base) : null;
+    const caps = repoCaps(base);
     return {
         lockPath,
         queueDir,
@@ -998,6 +1118,8 @@ function readStatus(lockPath, staleMs, base = lockPath) {
             pid: t.pid, class: t.cls, arrived: t.arrived, heartbeatAgeS: Math.round((now - t.mtimeMs) / 1000),
             alive: isAlive(t.pid), dropReason: deadReason(t, staleMs, now, boot), what: t.what,
             runId: t.meta ? t.meta.runId : undefined,
+            repo: repoLabel(t.meta && t.meta.repo) || undefined,
+            repoBlocked: repoBlock(lockPaths, lockPath, t, caps) || undefined,
         })),
     };
 }
@@ -1031,7 +1153,9 @@ ticket at the front may take a lane's lock, and a release hands the lock
 straight to it, so a newcomer cannot jump its class. Harness gates hold at
 most lanes - 1 lanes (the one lane, on a one-lane machine) at all times, so
 one lane stays open to product gates even before one arrives. A running
-holder is never preempted.
+holder is never preempted. One repository runs at most maxConcurrent gates at
+once (default 1): its next ticket waits, and a ticket from another repository
+behind it may take the free lane.
 
   take     one attempt. Exit 0: --pid holds a lane. Exit 3: queued, place printed.
            Exit 4 (take and wait): not queued, because HEAD does not contain
@@ -1046,7 +1170,8 @@ holder is never preempted.
            from outside whose shell lives on. Never touches a lock. Exit 0 when
            no ticket of --pid is left, 1 when one could not be removed.
   status   every lane's holder and queue in order, read-only. --json for a machine.
-  lanes    print the machine's lane count; "lanes N" sets it (1 to ${MAX_LANES}).
+  lanes    print the machine's lane count and repo cap; "lanes N" sets the
+           count (1 to ${MAX_LANES}) and keeps the maxConcurrent lines.
 
   --pid N         the process that runs the gate and outlives it (default: the
                   calling shell). The lock and the ticket name this pid.
@@ -1073,6 +1198,12 @@ holder is never preempted.
 
 Lane 1 is the lock; lane k is <name>-k.lock beside it, with its own queue.
 A waiter queues in every lane and takes the first it reaches the head of.
+
+The lanes file (<name>.lanes beside the lock) holds the lane count on line 1.
+Later lines set the repo cap, by origin, git common dir or short name:
+  maxConcurrent 1                          every repository (the default)
+  maxConcurrent github.com/owner/app 2     one repository
+A repository is its origin, else its git common dir, so its worktrees share one.
 
 When \`npm run gate\` takes the lock itself (tooling/gate-lock.js), run it
 alone: it queues through this script. Otherwise, in ONE background script
@@ -1145,7 +1276,7 @@ function printLane(s, k, count) {
     console.log(`${label}queue:  ${s.queue.length} ticket(s) in ${s.queueDir}, in the order they are served` +
         (s.otherFiles ? `, plus ${s.otherFiles} file(s) that are not tickets` : ''));
     s.queue.forEach((t, i) => {
-        const note = t.dropReason ? ` [will be dropped: ${t.dropReason}]` : '';
+        const note = (t.dropReason ? ` [will be dropped: ${t.dropReason}]` : '') + (t.repoBlocked ? ` [${repoBlockedLine(t.repoBlocked)}]` : '');
         console.log(`  ${i + 1}. pid ${t.pid}, ${t.class}, arrived ${t.arrived}, heartbeat ${t.heartbeatAgeS} s ago${note}: ${t.what}`);
     });
 }
@@ -1154,6 +1285,7 @@ function printStatus(s, json) {
     if (json) { console.log(JSON.stringify(s, null, 2)); return; }
     console.log(`lanes:  ${s.laneCount} (from ${s.laneSource})`);
     console.log(`order:  product gates first, then harness, first come within each. Harness gates hold at most ${s.harnessCap} of ${s.laneCount} lane(s)`);
+    console.log(`repos:  ${repoCapLine(s.repoCap)}`);
     for (const n of s.notes) console.log(`note:   ${n}`);
     s.lanes.forEach((lane, i) => printLane(lane, i + 1, s.laneCount));
 }
@@ -1164,8 +1296,16 @@ function capacityKind(c) {
     return c.breaker ? 'breaker' : c.resuming ? 'resuming' : c.unknown ? 'unknown' : 'short';
 }
 
+/** The repo cap in one line: the default, its source and any per-repository settings. */
+function repoCapLine(c) {
+    const each = c.repos.map((r) => `${r.repo} ${r.max}`).join(', ');
+    return `at most ${c.def} gate(s) at once per repository (from ${c.source})${each ? `, except ${each}` : ''}`;
+}
+
 function holderLine(r) {
     if (r.reserved) return `nobody (free, but ${reservedLine(r.reserved)})`;
+    if (r.repoBlocked && !r.holder) return `nobody (free, but ${repoBlockedLine(r.repoBlocked)})`;
+    if (r.repoBlocked) return `pid ${r.holder.pid}: ${r.holder.what} (and ${repoBlockedLine(r.repoBlocked)})`;
     if (r.capacity && r.position === 1 && !r.holder) return `nobody (free, but capacity admission deferred it: ${r.capacity.why})`;
     return r.holder ? `pid ${r.holder.pid}: ${r.holder.what}` : 'nobody (free, but a ticket ahead goes first)';
 }
@@ -1191,13 +1331,18 @@ async function main() {
             const n = parseLanes(args.arg);
             if (n === null) { console.error(`${TAG} lanes needs a whole number from 1 to ${MAX_LANES}, got ${args.arg}`); process.exitCode = 1; return; }
             fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, `${n}\n`);
+            // Line 1 only: the maxConcurrent lines after it are kept as they are.
+            let rest = [];
+            try { rest = fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(1).filter((l) => l.trim()); } catch { /* a new file */ }
+            fs.writeFileSync(file, `${[String(n), ...rest].join('\n')}\n`);
             log(`${TAG} ${n} lane(s) on this machine, written to ${file}`);
             return;
         }
         const lc = laneCount(base, env, null);
+        const rc = repoCaps(base);
         log(`${TAG} ${lc.count} lane(s), from ${lc.source}`);
-        for (const n of lc.notes) log(`${TAG} note: ${n}`);
+        log(`${TAG} ${repoCapLine(rc)}`);
+        for (const n of [...lc.notes, ...rc.notes]) log(`${TAG} note: ${n}`);
         return;
     }
 
@@ -1206,8 +1351,10 @@ async function main() {
     const inLane = (lp) => (lanes.count > 1 ? ` (lane ${lockPaths.indexOf(lp) + 1} of ${lanes.count})` : '');
 
     if (args.cmd === 'status') {
-        printStatus({ laneCount: lanes.count, laneSource: lanes.source, harnessCap: harnessCap(lanes.count), notes: lanes.notes,
-                      lanes: lockPaths.map((lp) => readStatus(lp, staleMs, base)) }, args.json);
+        const repoCap = repoCaps(base);
+        printStatus({ laneCount: lanes.count, laneSource: lanes.source, harnessCap: harnessCap(lanes.count), repoCap,
+                      notes: [...lanes.notes, ...repoCap.notes],
+                      lanes: lockPaths.map((lp) => readStatus(lp, staleMs, base, lockPaths)) }, args.json);
         return;
     }
 
@@ -1265,6 +1412,7 @@ async function main() {
             if (r.to) log(`${TAG} released${inLane(r.lockPath)}; the lock was handed to ${r.to.cls} pid ${r.to.pid}, queued since ${r.to.arrived} (record ${path.basename(r.aside)})`);
             else if (r.reserved) log(`${TAG} released${inLane(r.lockPath)} to ${path.basename(r.aside)} and not handed to harness pid ${r.waiting.pid}, because the lane is ${reservedLine(r.reserved)}`);
             else if (r.capacity) log(`${TAG} released${inLane(r.lockPath)} to ${path.basename(r.aside)} and not handed to pid ${r.waiting.pid}, which keeps its place: ${r.capacity.why}`);
+            else if (r.repoBlocked) log(`${TAG} released${inLane(r.lockPath)} to ${path.basename(r.aside)} and not handed to pid ${r.waiting.pid}, ${repoBlockedLine(r.repoBlocked)}`);
             else log(`${TAG} released${inLane(r.lockPath)} to ${path.basename(r.aside)}; nobody was queued`);
         }
         return;
@@ -1342,7 +1490,7 @@ async function main() {
             log(`${TAG} pid ${pid} holds ${r.lockPath} after ${Math.round((Date.now() - started) / 1000)} s${r.token ? ` (run ${r.runId}, token ${r.token})` : ''}`);
             return;
         }
-        const key = `${r.lockPath}/${r.position}/${r.of}/${r.holder ? r.holder.pid : '-'}/${r.reserved ? 'reserved' : ''}/${capacityKind(r.capacity)}`;
+        const key = `${r.lockPath}/${r.position}/${r.of}/${r.holder ? r.holder.pid : '-'}/${r.reserved ? 'reserved' : ''}/${r.repoBlocked ? r.repoBlocked.lanes.join('+') : ''}/${capacityKind(r.capacity)}`;
         if (key !== lastKey || Date.now() - lastReport >= reportMs) {
             log(`${TAG} waiting: place ${r.position} of ${r.of}${inLane(r.lockPath)} as ${cls}. Holder: ${holderLine(r)}`);
             lastKey = key;

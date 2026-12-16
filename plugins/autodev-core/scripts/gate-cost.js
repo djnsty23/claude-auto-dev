@@ -147,7 +147,8 @@ function main() {
     process.exitCode = 2; return;
   }
   let lanes = 1;
-  try { const n = Number(fs.readFileSync(path.join(dir, 'full-gate.lanes'), 'utf8').trim()); if (Number.isInteger(n) && n > 0) lanes = n; } catch { /* one lane, the queue's own default */ }
+  // Line 1 is the count; maxConcurrent lines may follow (full-gate-queue.js REPO CAP).
+  try { const n = Number(fs.readFileSync(path.join(dir, 'full-gate.lanes'), 'utf8').split(/\r?\n/)[0].trim()); if (Number.isInteger(n) && n > 0) lanes = n; } catch { /* one lane, the queue's own default */ }
   const since = Date.now() - opts.days * 24 * 60 * MIN;
   const records = [];
   let skipped = 0;

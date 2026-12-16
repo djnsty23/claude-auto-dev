@@ -275,7 +275,8 @@ function readLaneLock(file) {
 function readLaneLocks(base, count = null) {
     let n = count;
     if (!n) {
-        try { const t = fs.readFileSync(`${stem(base)}.lanes`, 'utf8').trim(); n = /^\d+$/.test(t) && Number(t) >= 1 && Number(t) <= 8 ? Number(t) : 1; } catch { n = 1; }
+        // Line 1 is the count; maxConcurrent lines may follow (full-gate-queue.js REPO CAP).
+        try { const t = fs.readFileSync(`${stem(base)}.lanes`, 'utf8').split(/\r?\n/)[0].trim(); n = /^\d+$/.test(t) && Number(t) >= 1 && Number(t) <= 8 ? Number(t) : 1; } catch { n = 1; }
     }
     const out = [];
     for (let k = 1; k <= n; k++) {
