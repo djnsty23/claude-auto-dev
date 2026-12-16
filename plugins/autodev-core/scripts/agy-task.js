@@ -311,6 +311,8 @@ function policySettings({ cwd, out, mcp = [], env = process.env }) {
                 ...envs.map((p) => `read_file(${p})`),
                 `write_file(${fwd(path.join(h, '.gemini'))})`,
                 `write_file(${fwd(path.join(h, '.claude'))})`,
+                // The caller's git reads this folder's config after agy returns: agy may not write it.
+                `write_file(${fwd(path.join(path.resolve(cwd), '.git'))})`,
             ],
         },
     };
@@ -522,7 +524,8 @@ function prTarget(cwd) {
     const o = git(cwd, ['remote', 'get-url', 'origin']);
     if (!o.ok || !o.out) return { ok: false, reason: 'the worktree has no origin remote' };
     const direct = githubRepo(o.out);
-    if (direct) return { ok: true, pushUrl: 'origin', repo: direct };
+    // The URL, read before agy runs, not the remote name, which the push would resolve after it.
+    if (direct) return { ok: true, pushUrl: o.out, repo: direct };
     const local = localOrigin(cwd);
     if (!local) return { ok: false, reason: `origin ${o.out} is not a GitHub repo` };
     const up = git(local, ['remote', 'get-url', 'origin']);
@@ -553,6 +556,22 @@ function pushAndOpenPr(cwd, branch, target = prTarget(cwd)) {
 // ---------------------------------------------------------------------------
 // Commands.
 // ---------------------------------------------------------------------------
+
+// The git files whose settings can make the caller's git run a command: helpers, filters, fsmonitor,
+// insteadOf, pushurl and the rest. Compared whole, so no list of dangerous keys can fall behind.
+const GIT_CONFIG_FILES = ['config', 'config.worktree', path.join('info', 'attributes')];
+
+/** A digest of those files in `gitDir`, read with fs only: running git to read them would obey them. */
+function gitConfigDigest(gitDir) {
+    const h = crypto.createHash('sha256');
+    for (const rel of GIT_CONFIG_FILES) {
+        let b = null;
+        try { b = fs.readFileSync(path.join(gitDir, rel)); } catch { /* absent */ }
+        h.update(`${rel}\0${b ? b.length : -1}\0`);
+        if (b) h.update(b);
+    }
+    return h.digest('hex');
+}
 
 /**
  * agy's sandbox cannot write .git, so the caller commits what agy left: every changed or new path,
@@ -607,6 +626,7 @@ async function cmdRun(o) {
     const target = o.pr ? prTarget(cwd) : null;
     if (target && !target.ok) { process.stdout.write(`REFUSED --pr: ${target.reason}\n`); return 4; }
     const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
+    const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']).out;
 
     const before = readQuota(o.model);
     if (!before.ok) { process.stdout.write(`INDETERMINATE quota: ${before.reason}\n`); return 2; }
@@ -641,6 +661,9 @@ async function cmdRun(o) {
     const args = ['--print=', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', `${Math.ceil(o.timeout)}s`, '--settings', settingsFile, '--model', o.model];
     const input = JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n';
     const eventsFile = path.join(out, 'events.jsonl');
+    const configBefore = gitConfigDigest(gitDir);
+    const configMoved = () => gitConfigDigest(gitDir) !== configBefore;
+    const CONFIG_MOVED = `the git config in ${fwd(gitDir)} changed during the run, so its settings may run commands: nothing was committed or pushed. Inspect it by hand`;
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
     if (mcp.file) fs.rmSync(mcp.file, { force: true });
     let text = '';
@@ -650,18 +673,20 @@ async function cmdRun(o) {
     const after = readQuota(o.model);
     let pr = null;
     let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
-    const commit = code === 0 ? commitLeftChanges(cwd, commitMsgFile) : null;
+    // Checked before the first git call after agy, and again before the push, because --accept runs between.
+    const configOk = !configMoved();
+    const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile) : { ok: false, reason: CONFIG_MOVED }) : null;
     if (commit && !commit.ok) code = 1;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
-    if (o.pr && code === 0) pr = pushAndOpenPr(cwd, branch, target);
+    if (o.pr && code === 0) pr = configMoved() ? { ok: false, reason: CONFIG_MOVED } : pushAndOpenPr(cwd, branch, target);
     const receipt = {
         schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
         quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
         weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
         mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept, pr,
-        headAfter: git(cwd, ['rev-parse', 'HEAD']).out,
+        headAfter: configOk ? git(cwd, ['rev-parse', 'HEAD']).out : null,
     };
     fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
     const log = appendLog({ at: receipt.at, cwd: receipt.cwd, branch, model: o.model, exit: code, agyStatus: sum.status, durationMs: receipt.durationMs, quotaBefore: before.weekly, quotaAfter: after.ok ? after.weekly : null, weeklyUsed: receipt.weeklyUsed, toolCalls: sum.tools.length, refused: sum.refused.length });

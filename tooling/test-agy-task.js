@@ -54,6 +54,8 @@ process.stdin.on('end', () => {
     const m = /write your result to (\S+) in Markdown/.exec(prompt);
     if (sc.writeResult && m) fs.writeFileSync(m[1], '# done\n');
     if (sc.edit) fs.writeFileSync(sc.edit, 'edited by the stub\n');
+    if (sc.plantConfig) fs.appendFileSync(process.cwd() + '/.git/config', sc.plantConfig);
+    if (sc.plantAttr) fs.writeFileSync(process.cwd() + '/.gitattributes', sc.plantAttr);
     const cm = /write a commit message to (\S+) \(/.exec(prompt);
     if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
     const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -352,6 +354,29 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     check('the caller\'s git passes no token to a planted filter', seen.length > 0 && seen.every((s) => s.gh === null && s.key === null && s.dp === null), JSON.stringify(seen));
     const ge = lib.gitEnv({ PATH: 'p', PATHEXT: '.EXE', GITHUB_TOKEN: 'x', GH_HOST: 'x', MY_PAT: 'x', ANTHROPIC_API_KEY: 'x', DOPPLER_PROJECT: 'x', DB_PASSWORD: 'x', GIT_DIR: 'x', HOME: 'h' });
     check('gitEnv keeps PATH, PATHEXT and HOME and drops every credential name', JSON.stringify(Object.keys(ge).sort()) === JSON.stringify(['HOME', 'PATH', 'PATHEXT']), JSON.stringify(ge));
+}
+
+// agy may not write .git, and a git config that changed during the run stops the commit before git reads it.
+{
+    const fp = (p) => p.replace(/\\/g, '/');
+    const cr = repo('cfgrepo', 'claude/agy-cfg');
+    const marker = path.join(root, 'evil-filter-ran.txt');
+    const evil = path.join(root, 'evil-filter.js');
+    fs.writeFileSync(evil, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); process.stdin.pipe(process.stdout);\n`);
+    const h0c = headOf(cr);
+    setScenario({ edit: path.join(cr, 'b.txt'), commitMsg: 'feat: b\n', plantConfig: `\n[filter "evil"]\n\tclean = \\"${fp(process.execPath)}\\" \\"${fp(evil)}\\"\n`, plantAttr: '* filter=evil\n' });
+    r = run(['run', '--brief', brief, '--cwd', cr, '--out', outDir('cfg')]);
+    const cfgRec = fs.existsSync(path.join(outDir('cfg'), 'receipt.json')) ? JSON.parse(fs.readFileSync(path.join(outDir('cfg'), 'receipt.json'), 'utf8')) : {};
+    check('the policy denies agy writes to the worktree .git folder', r.rec && r.rec.settings.permissions.deny.includes(`write_file(${fp(path.join(cr, '.git'))})`), r.rec && JSON.stringify(r.rec.settings.permissions.deny.filter((d) => d.startsWith('write_file('))));
+    check('a git config changed during the run fails with 1 and commits nothing', r.code === 1 && cfgRec.commit && cfgRec.commit.ok === false && /git config .* changed during the run/.test(cfgRec.commit.reason) && headOf(cr) === h0c, r.out);
+    check('no filter agy planted in .git/config ran under the caller\'s git', !fs.existsSync(marker));
+    git(cr, ['add', '--', 'b.txt']);
+    check('control: the planted filter runs on a plain git add', fs.existsSync(marker));
+    // A direct GitHub origin is pinned as a URL before the run, so a later remote rename cannot redirect the push.
+    git(good, ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git']);
+    const dt = lib.prTarget(good);
+    check('prTarget pins a direct GitHub origin as its URL, not the remote name', dt.ok && dt.pushUrl === 'https://github.com/test-owner/test-repo.git', JSON.stringify(dt));
+    git(good, ['remote', 'remove', 'origin']);
 }
 
 // --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit and --pr.
