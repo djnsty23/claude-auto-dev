@@ -2,7 +2,9 @@
 // The runner itself reads only RED_BLUE_TYPESCRIPT or its own resolution, and
 // never a target's. A check:suites worktree has no node_modules, so the suites
 // look in this checkout and then in the main checkout that owns its .git.
-// Returns the path it set, or null, in which case every JS and TS file is held.
+// Returns the path it set. When typescript is not installed where the suites
+// look, it throws one message that names the fix, so a suite cannot run with
+// no parser and say nothing about why.
 'use strict';
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -21,7 +23,7 @@ function useRepoParser() {
       // not installed under this base
     }
   }
-  return null;
+  throw new Error('red-blue: typescript is not installed where the suites look. Run "npm install" in the repo root (typescript is a devDependency), or set RED_BLUE_TYPESCRIPT to a typescript.js path.');
 }
 
 module.exports = { useRepoParser };
