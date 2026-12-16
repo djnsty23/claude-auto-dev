@@ -12,6 +12,14 @@ Two scripts in `plugins/autodev-core/scripts/` connect the fleet to the Antigrav
 | Standalone | a person inside agy | the installed skills and rules, the fleet tools by path, agy's own permission preset |
 | Helper | a Claude session or the Brain | one `agy-task.js run` per job, a sealed environment, a receipt to read |
 
+## Threat model
+
+agy-task is defense in depth around agy's own permission system. It is not an isolation boundary. agy, every command agy runs and the caller's --accept command all run as the caller's user, with that user's files, OS keyring and git credential helpers in reach.
+
+It guards against an agy run that is prompt-injected but still inside agy's permission policy. Such a run must not leak credentials, must not get a forbidden path committed, and must not leave a stale or redirected result, receipt or commit message.
+
+It does not contain an agy that escapes its own sandbox: one that writes a path its policy denies, runs a command its deny rules refuse, or uses a bypass those rules cannot express. Examples are a command built from strings, or a script agy writes and starts through an allowed `npm test` that resets the sealed variables. Untrusted repos run in WSL or a VM.
+
 ## Helper contract
 
 The caller sends a brief and a worktree and gets back a receipt.

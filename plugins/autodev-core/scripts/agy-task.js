@@ -7,6 +7,20 @@
  * Gemini plan (or agy's own Claude/GPT pool), so the work costs no Claude
  * Code quota.
  *
+ * THREAT MODEL
+ *   agy-task is defense in depth around agy's own permission system. It is not an isolation
+ *   boundary. agy, every command agy runs and the caller's --accept command all run as the caller's
+ *   user, with that user's files, OS keyring and git credential helpers in reach.
+ *
+ *   It guards against an agy run that is prompt-injected but still inside agy's permission policy.
+ *   Such a run must not leak credentials, must not get a forbidden path committed, and must not
+ *   leave a stale or redirected result, receipt or commit message.
+ *
+ *   It does not contain an agy that escapes its own sandbox: one that writes a path its policy
+ *   denies, runs a command its deny rules refuse, or uses a bypass those rules cannot express.
+ *   Examples are a command built from strings, or a script agy writes and starts through an allowed
+ *   `npm test` that resets the sealed variables. Untrusted repos run in WSL or a VM.
+ *
  * WHAT IT ENFORCES, in order:
  *   1. The worktree is a git work tree on a `claude/agy-*` branch.
  *   2. Quota: `agy usage --json` is read BEFORE the run. The run is refused
@@ -14,10 +28,10 @@
  *      reserve (default 15 percent, kept for cheap-review) or its 5-hour
  *      window is under 5 percent. An unreadable quota refuses too (exit 2).
  *   3. A sealed environment. agy and every command it runs get no token
- *      variables, an empty Doppler and gh config dir, no git credential
- *      helper, and placeholder Vercel and Supabase tokens. A push, a deploy,
- *      a migration or a Doppler read fails for want of a credential even if a
- *      command slips past the deny list.
+ *      variables, an empty Doppler and gh config dir, the git credential
+ *      helper switched off through GIT_CONFIG_*, and placeholder Vercel and
+ *      Supabase tokens. A command that resets those variables gets them back:
+ *      the seal is a second line behind the deny list, not a boundary.
  *   4. A per-run permission policy (`--settings`, never saved): commands
  *      allowed, with regex denies for git push, merges, history rewrites,
  *      deploys, migrations, Doppler, gh writes, network fetchers and shell
