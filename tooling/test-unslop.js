@@ -20,6 +20,8 @@
 //                     rule fires and no other rule does
 //   false-positives   three classes a real sweep reported falsely, each
 //                     beside its true positive: only the true ones fire
+//   ragged-group      a wrapping action row as it shipped, one positive per
+//                     RAGGED-GROUP trigger, and six shapes that must not fire
 //
 // The browser half of the sweep is driven with a fake Playwright module, so
 // the route loop, redirects, sign-in, axe and pixel-diff bookkeeping run here
@@ -64,7 +66,7 @@ const TOUCH_RULES = [CODES.NO_GUTTER, CODES.TAP_TARGET];
 // ------------------------------------------------------------ fixtures are real
 
 const files = fs.existsSync(SNAPS) ? fs.readdirSync(SNAPS).filter((f) => f.endsWith('.json')) : [];
-check('23 component snapshots are committed (3 pages x 3 widths + 12 plants + false-positives + honeypot)', files.length === 23, files.length);
+check('25 component snapshots are committed (3 pages x 3 widths + 13 plants + false-positives + honeypot + ragged-group)', files.length === 25, files.length);
 const shas = new Set();
 const probeShas = new Set();
 for (const f of files) {
@@ -134,7 +136,7 @@ for (const w of WIDTHS) {
     const pop = r.componentPopulation;
     check('components-clean @390: every rule had something to judge',
         pop.rowLines > 0 && pop.framedPairs > 0 && pop.barCandidates > 0 && pop.gutterCandidates > 0 &&
-        pop.tapCandidates > 0 && pop.truncCandidates > 0 && pop.rhythmRuns > 0, pop);
+        pop.tapCandidates > 0 && pop.truncCandidates > 0 && pop.rhythmRuns > 0 && pop.controlGroups > 0, pop);
 }
 
 // ------------------------------------------------------------ one plant per rule
@@ -206,6 +208,107 @@ for (const code of CHECKS.COMPONENT_CODES) {
     still.viewport.scrollHeight = still.viewport.clientHeight;
     check('FP2 bound: on a page that does not scroll the bar is reported again',
         CHECKS.analyse(still).findings.some((f) => f.code === CODES.TEXT_OCCLUDED && f.sel.includes('#fp2')));
+}
+
+// ------------------------------------------------------------ ragged groups
+//
+// ragged-group.html: the action row that shipped on 2026-12-16 (#tp-today),
+// one positive per trigger with the other three held equal, and six shapes
+// that must not fire. The expected outcome per group is written out here by
+// hand, so it cannot shrink with the check it grades.
+{
+    const RG = path.join(SNAPS, 'ragged-group-390.json');
+    const snap = JSON.parse(fs.readFileSync(RG, 'utf8'));
+    const r = CHECKS.analyse(snap);
+    const groups = CHECKS.controlGroups(snap.components.elements, Object.assign({}, CHECKS.DEFAULTS), snap.viewport.clientWidth);
+    const idOf = (g) => (/#([\w-]+)/.exec(g.root.sel) || [null, g.root.sel])[1];
+    const outcome = Object.fromEntries(groups.map((g) => [idOf(g), g.exempt ? 'exempt:' + g.exempt : 'fires:' + g.reasons.join(',')]));
+    const EXPECTED = {
+        'tp-today': 'fires:columns,treatment,height',
+        'tp-counts': 'fires:counts',
+        'tp-columns': 'fires:columns',
+        'tp-treatment': 'fires:treatment',
+        'tp-height': 'fires:height',
+        'neg-oneline': 'exempt:singleLine',
+        'neg-grid': 'exempt:aligned',
+        'neg-stack': 'exempt:stack',
+        'neg-nav': 'exempt:nav',
+        'neg-prose-row': 'exempt:inline',
+        'neg-links': 'exempt:noBoxed',
+    };
+    check('ragged-group: the population is the eleven groups on the page, each with its expected outcome',
+        JSON.stringify(outcome) === JSON.stringify(EXPECTED), outcome);
+    check('ragged-group: ten of the eleven wrap, and the analyser counted the same population',
+        r.componentPopulation.controlGroups === 11 && r.componentPopulation.wrappedGroups === 10, r.componentPopulation);
+    check('ragged-group: a paragraph is not a flex or grid container, so its links form no group',
+        !groups.some((g) => /#neg-prose\b(?!-)/.test(g.root.sel)) && snap.components.elements.filter((e) => /#neg-prose > a$/.test(e.sel)).length === 3);
+
+    // The exact finding set, read through the gate CLI the way a sweep reads it.
+    const run = spawnSync(process.execPath, [GATE, '--json', RG], { encoding: 'utf8' });
+    let page = null;
+    try { page = JSON.parse(run.stdout).pages[0].results[0]; } catch { /* asserted below */ }
+    const got = page ? page.findings : [];
+    check('ragged-group: the gate CLI measured the page', run.status === 0 && page && page.status === 'MEASURED', run.stderr || String(run.stdout).slice(0, 300));
+    check('ragged-group: exactly five findings, all RAGGED-GROUP, one on each true positive',
+        got.length === 5 && got.every((f) => f.code === CODES.RAGGED_GROUP) &&
+        ['tp-today', 'tp-counts', 'tp-columns', 'tp-treatment', 'tp-height'].every((id) => got.filter((f) => f.sel.endsWith('#' + id)).length === 1),
+        got.map((f) => `${f.code} ${f.sel}`));
+    const strict = spawnSync(process.execPath, [GATE, '--strict', RG], { encoding: 'utf8' });
+    check('ragged-group: --strict exits 1 on it', strict.status === 1, strict.status);
+
+    // The shipped row, measured: 2 + 2, Share starts off Spotify's x, a 66px
+    // filled pill beside unframed links.
+    const today = r.findings.find((f) => f.sel.endsWith('#tp-today'));
+    const d = today ? today.detail : null;
+    check('TP today: 2 + 2, the second column starts at two x positions more than groupAlignTolPx apart',
+        d && d.perLine.join('+') === '2+2' && d.columns[1].leftSpreadPx > CHECKS.DEFAULTS.groupAlignTolPx, d && d.columns);
+    check('TP today: the members read filled, unframed, unframed, unframed, in line order',
+        d && d.items.flat().map((i) => i.treatment).join(',') === 'filled,unframed,unframed,unframed' && d.items[0][0].h === 66, d && d.items);
+
+    // Why nothing caught it before: the row is not a ROW-* row and its
+    // members are not controls. Loosening those two size knobs instead of
+    // adding a rule still reports nothing, because three members are unboxed.
+    const ROWISH = [CODES.ROW_HEIGHT, CODES.ROW_CENTER, CODES.ROW_BORDER, CODES.ROW_RADIUS, CODES.ROW_PADDING, CODES.GLUED_CONTROLS, CODES.TAP_TARGET];
+    const root = snap.components.elements.find((e) => /#tp-today$/.test(e.sel));
+    check('TP today: the row is taller than rowMaxHeightPx and Play is taller than controlMaxHeightPx',
+        root.box.h > CHECKS.DEFAULTS.rowMaxHeightPx && d && d.items[0][0].h > CHECKS.DEFAULTS.controlMaxHeightPx, root.box);
+    for (const opts of [{}, { rowMaxHeightPx: 200, controlMaxHeightPx: 80 }]) {
+        const loose = CHECKS.analyse(snap, Object.assign({}, opts, { groupAlignTolPx: 1e9, rowHeightTolPx: 1e9 }));
+        check(`TP today: no older rule fires on it with ${JSON.stringify(opts)}`,
+            !loose.findings.some((f) => ROWISH.includes(f.code) && /#tp-today/.test(f.sel)), loose.findings.map((f) => `${f.code} ${f.sel}`));
+    }
+
+    // Every negative reached the branch that excuses it, counted.
+    const ex = r.counts.components.exempt;
+    for (const k of ['groupNav', 'groupInline', 'groupSingleLine', 'groupNoBoxed', 'groupStack', 'groupAligned']) {
+        check(`ragged-group: the ${k} exemption fired exactly once`, ex[k] === 1, ex);
+    }
+    // The stack mixes a filled primary with outlined secondaries: the stack
+    // exemption must run before the treatment trigger, and filled beside
+    // outlined alone is not a treatment mix.
+    const stack = groups.find((g) => idOf(g) === 'neg-stack');
+    check('N3 stack: one per line, one width, filled over outlined, and exempt as a stack',
+        stack && stack.lines.every((ln) => ln.length === 1) && stack.items.some((e) => e.bg >= 0.1 && e.bgc !== e.behind) &&
+        stack.items.some((e) => !(e.bg >= 0.1 && e.bgc !== e.behind)) && stack.exempt === 'stack', stack && stack.items.map((e) => e.sel));
+    // Each exemption is load-bearing: with it out of the way the group fires.
+    const nav = groups.find((g) => idOf(g) === 'neg-nav');
+    check('N4 nav: the list wraps unevenly with boxed links, so only the nav exemption keeps it quiet',
+        nav && nav.lines.length >= 2 && new Set(nav.lines.map((ln) => ln.length)).size > 1 && nav.items.every((e) => e.bg >= 0.1), nav && nav.lines.map((ln) => ln.length));
+    const links = groups.find((g) => idOf(g) === 'neg-links');
+    check('N6 links: plain text links wrapping unevenly, none boxed',
+        links && new Set(links.lines.map((ln) => ln.length)).size > 1 && links.items.every((e) => !(e.bg >= 0.1) && Math.max(...e.bw) === 0), links && links.lines.map((ln) => ln.length));
+    const prose = groups.find((g) => idOf(g) === 'neg-prose-row');
+    check('N5 prose row: each member is an inline link in a sentence, and one is highlighted',
+        prose && prose.items.every((e) => e.inl) && prose.items.some((e) => e.bg >= 0.1), prose && prose.items.map((e) => [e.sel, e.inl, e.bg]));
+
+    // A data-unslop-ok on the root silences it, counted.
+    const marked = JSON.parse(JSON.stringify(snap));
+    marked.components.elements.find((e) => /#tp-today$/.test(e.sel)).ok = ['RAGGED-GROUP'];
+    const mr = CHECKS.analyse(marked);
+    check('data-unslop-ok="RAGGED-GROUP" on the row exempts only that row, counted',
+        mr.findings.filter((f) => f.code === CODES.RAGGED_GROUP).length === 4 && mr.counts.components.exempt.markedOk === 1, mr.counts.components.exempt);
+    check('groupAlignTolPx travels: 100 silences the columns-only positive, whose edges sit 60px apart',
+        !CHECKS.analyse(snap, { groupAlignTolPx: 100 }).findings.some((f) => f.sel.endsWith('#tp-columns')));
 }
 
 // ------------------------------------------------------------ knobs and exemptions

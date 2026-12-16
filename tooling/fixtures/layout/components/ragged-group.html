@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ragged group</title>
+<!--
+  RAGGED-GROUP: one group of sibling controls that wraps onto two or more
+  lines and reads as assembled from parts. Captured at 390.
+
+    TP   #tp-today     a product page's action row as it shipped: a 66px
+                       filled pill "Play" and three unframed links "Spotify",
+                       "YouTube" and "Share" in one wrapping flex row. At 390
+                       it breaks 2 + 2, and Share starts 12px left of
+                       Spotify above it.
+
+  One positive per trigger, each with the other three held equal:
+
+    T1   #tp-counts    three equal outlined buttons wrapping 2 + 1
+    T2   #tp-columns   2 + 2 equal-height outlined buttons of two widths, so
+                       the second column starts at two x positions
+    T3   #tp-treatment a 2 + 2 aligned grid where one item is unframed text
+    T4   #tp-height    a 2 + 2 aligned grid whose second line is taller; each
+                       line is level, so no ROW-* rule sees it
+
+  Negatives, each a shape that must not fire:
+
+    N1   #neg-oneline  the same four actions as 44px icon buttons on one line
+    N2   #neg-grid     four equal buttons in an auto-fit grid, 2 + 2 aligned
+    N3   #neg-stack    a full-width stack, one per line, one width: a filled
+                       primary over outlined secondaries is hierarchy
+    N4   #neg-nav      a nav list of boxed links that wraps unevenly
+    N5   #neg-prose    links inside a paragraph, which is not a flex or grid
+                       container and so is never a group
+         #neg-prose-row the same kind of prose as two paragraphs in a
+                       wrapping flex row, one link highlighted: each child
+                       holds one inline link inside its sentence
+    N6   #neg-links    a wrapping row of plain text links, none of them boxed
+-->
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#1a1a1a;background:#fff}
+  main{padding:16px}
+  h2{font-size:18px;margin:24px 0 8px}
+  svg{width:24px;height:24px;flex:0 0 24px}
+
+  .actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+  .play{display:inline-flex;align-items:center;gap:8px;height:66px;padding:0 30px;border:0;border-radius:999px;background:#111;color:#fff;font:inherit;font-size:20px;font-weight:600}
+  .ilink{display:inline-flex;align-items:center;gap:8px;height:50px;padding:0 12px;color:#111;text-decoration:none;font-size:16px}
+  .tlink{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;border:0;background:none;color:#111;font:inherit}
+
+  .wrap{display:flex;flex-wrap:wrap;gap:12px}
+  .obtn{height:48px;border:1px solid #d4d4d4;border-radius:10px;background:#fff;color:#111;font:inherit}
+  .w160{width:160px}.w200{width:200px}.w140{width:140px}
+  .g2{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;align-items:start}
+  .bare{border:0;background:none}
+  .tall{height:56px}
+
+  .oneline{display:flex;gap:8px}
+  .ib{width:44px;height:44px;display:inline-grid;place-items:center;padding:0;border:1px solid #d4d4d4;border-radius:10px;background:#fff;color:#111}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .gbtn{height:48px;border:1px solid #d4d4d4;border-radius:10px;background:#fff;font:inherit}
+
+  .stack{display:flex;flex-wrap:wrap;gap:8px}
+  .sbtn{flex:0 0 100%;height:48px;border:1px solid #111;border-radius:10px;background:#fff;color:#111;font:inherit}
+  .sbtn.primary{background:#111;color:#fff}
+
+  nav ul{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0}
+  nav a{display:inline-flex;align-items:center;height:44px;padding:0 14px;border-radius:999px;background:#e4e4e7;color:#111;text-decoration:none}
+
+  .prose-row{display:flex;flex-wrap:wrap;gap:0 24px}
+  .prose-row p{margin:0 0 8px}
+  .hl{background:#fde68a;border-radius:4px;padding:0 2px}
+  .links{display:flex;flex-wrap:wrap;gap:0 16px}
+  .links a{display:inline-flex;align-items:center;min-height:44px;color:#555}
+</style></head>
+<body>
+<main>
+  <h1>Midnight drive</h1>
+
+  <div class="actions" id="tp-today">
+    <button class="play" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>Play</button>
+    <a class="ilink" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1db954"/></svg>Spotify</a>
+    <a class="ilink" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4" fill="#f00"/></svg>YouTube</a>
+    <button class="tlink" type="button">Share</button>
+  </div>
+
+  <h2>Counts</h2>
+  <div class="wrap" id="tp-counts">
+    <button class="obtn w160" type="button">Play</button>
+    <button class="obtn w160" type="button">Spotify</button>
+    <button class="obtn w160" type="button">YouTube</button>
+  </div>
+
+  <h2>Columns</h2>
+  <div class="wrap" id="tp-columns">
+    <button class="obtn w200" type="button">Play</button>
+    <button class="obtn w140" type="button">Spotify</button>
+    <button class="obtn w140" type="button">YouTube</button>
+    <button class="obtn w200" type="button">Share</button>
+  </div>
+
+  <h2>Treatment</h2>
+  <div class="g2" id="tp-treatment">
+    <button class="obtn" type="button">Play</button>
+    <button class="obtn" type="button">Spotify</button>
+    <button class="obtn" type="button">YouTube</button>
+    <button class="obtn bare" type="button">Share</button>
+  </div>
+
+  <h2>Height</h2>
+  <div class="g2" id="tp-height">
+    <button class="obtn" type="button">Play</button>
+    <button class="obtn" type="button">Spotify</button>
+    <button class="obtn tall" type="button">YouTube</button>
+    <button class="obtn tall" type="button">Share</button>
+  </div>
+
+  <h2>One line</h2>
+  <div class="oneline" id="neg-oneline">
+    <button class="ib" type="button" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z" fill="currentColor"/></svg></button>
+    <a class="ib" href="#" aria-label="Spotify"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1db954"/></svg></a>
+    <a class="ib" href="#" aria-label="YouTube"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4" fill="#f00"/></svg></a>
+    <button class="ib" type="button" aria-label="Share"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="2" fill="none"/></svg></button>
+  </div>
+
+  <h2>Grid</h2>
+  <div class="grid" id="neg-grid">
+    <button class="gbtn" type="button">Play</button>
+    <button class="gbtn" type="button">Spotify</button>
+    <button class="gbtn" type="button">YouTube</button>
+    <button class="gbtn" type="button">Share</button>
+  </div>
+
+  <h2>Stack</h2>
+  <div class="stack" id="neg-stack">
+    <button class="sbtn primary" type="button">Create an account</button>
+    <button class="sbtn" type="button">Sign in</button>
+    <button class="sbtn" type="button">Continue as a guest</button>
+  </div>
+
+  <h2>Nav</h2>
+  <nav aria-label="Genres" id="neg-nav">
+    <ul>
+      <li><a href="#">Rock</a></li><li><a href="#">Hip hop</a></li><li><a href="#">Electronic</a></li>
+      <li><a href="#">Jazz</a></li><li><a href="#">Classical</a></li><li><a href="#">Ambient</a></li>
+    </ul>
+  </nav>
+
+  <h2>Prose</h2>
+  <p id="neg-prose">Read the <a href="#">listening guide</a>, open the <a href="#">full playlist</a> or see <a href="#">how we pick songs</a> before you press play.</p>
+  <div class="prose-row" id="neg-prose-row">
+    <p>Every song here was picked by a person who listened to it on <a class="hl" href="#">a long night drive</a> first.</p>
+    <p>Read <a href="#">how we pick songs</a>.</p>
+  </div>
+
+  <h2>Links</h2>
+  <div class="links" id="neg-links">
+    <a href="#">Terms of use</a><a href="#">Privacy</a><a href="#">Cookie settings</a><a href="#">Contact</a><a href="#">Help centre</a>
+  </div>
+</main>
+</body></html>

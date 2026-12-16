@@ -52,6 +52,7 @@ finding, and overridable on `rendered-layout-gate.js` as `--<name> <n>`.
 | `TAP-TARGET` | an interactive element (with any positioned pseudo-element) is small | < `tapMinPx` 44 either axis, widths <= 767 |
 | `TRUNCATED-TEXT` | an ellipsis, a line clamp or a nowrap clip is hiding content | content exceeds its box by > 1 |
 | `RHYTHM` | 3+ repeated sibling blocks are spaced unevenly | spread > `rhythmTolPx` 8 |
+| `RAGGED-GROUP` | sibling buttons and links in one flex or grid container wrap onto 2+ lines with unequal line counts, misaligned columns, a boxed control beside an unframed one, or unequal heights | a column edge off by > `groupAlignTolPx` 2, height spread > `rowHeightTolPx` 2 |
 | `SLIDER-DRIFT` | a slider or carousel changes its frame size, or moves its previous, next or dot controls, between slides (every slide is activated through its own control) | spread > `sliderDriftTolPx` 1, the slider population printed per width, `--no-sliders` skips it |
 | `DOC-SCROLL`, `OVERFLOW-CULPRIT`, `CLIPPED-TEXT`, `TEXT-OCCLUDED` | the existing overflow and occlusion checks | see `rendered-layout-gate.js --how` |
 
@@ -59,9 +60,10 @@ Correct shapes that look like defects are exempt and **counted**: a segmented
 button group (consistent, or with one selected segment joined by square corners), a pill or avatar (radius), a centred accent
 (narrow), a progress fill (track), a horizontal rail, a full-bleed band, a link
 inside a sentence, a small control wrapped by a 44px label or parent, a
-non-interactive chip in a row of controls, text in a closed `<details>`, and
+non-interactive chip in a row of controls, text in a closed `<details>`,
 text under a short sticky or fixed bar on the viewport bottom of a page that
-scrolls. The only
+scrolls, and a wrapped group that is a nav, a run of inline links, a list of
+unboxed text links, a one-width stack, or an aligned grid. The only
 way to exempt a real element is `data-unslop-ok="CODE ..."` in the product's
 source, reviewed like code and counted as `markedOk`.
 
