@@ -252,46 +252,70 @@ function loadTargets() {
  * common dir's config (named by its `commondir` file). `readable` is false
  * when a .git exists but that config cannot be reached, so the caller refuses.
  */
-function originOf(dir) {
-  let st;
-  try { st = fs.lstatSync(path.join(dir, '.git')); } catch { return { url: null, gitFile: false, readable: true }; }
-  // A plain repo's config is read through readInside, which refuses symlinks and paths outside the repo.
-  let text = st.isDirectory() ? readInside(dir, '.git/config') : null;
-  let configFile = null;
-  if (!st.isDirectory()) {
-    const pointer = readInside(dir, '.git');
-    const m = pointer === null ? null : /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
-    if (!m) return { url: null, gitFile: true, readable: false };
-    const gitDir = path.resolve(dir, m[1]);
-    if (!fs.existsSync(gitDir)) return { url: null, gitFile: true, readable: false };
-    let common = gitDir;
-    if (fs.existsSync(path.join(gitDir, 'commondir'))) {
-      common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
-    }
-    configFile = path.join(common, 'config');
-    try { text = fs.readFileSync(configFile, 'utf8'); } catch { text = null; }
+function remotesOf(dir, walk = false) {
+  let root = path.resolve(dir);
+  let st = null;
+  for (;;) {
+    try { st = fs.lstatSync(path.join(root, '.git')); break; } catch { st = null; }
+    const up = path.dirname(root);
+    if (!walk || up === root) break;
+    root = up;
   }
-  if (text === null) return { url: null, gitFile: !st.isDirectory(), readable: false };
-  let inOrigin = false;
+  if (!st) return { found: false, gitFile: false, readable: true, remotes: [] };
+  const gitFile = !st.isDirectory();
+  let text = null;
+  if (!gitFile) {
+    // A plain repo's config is read through readInside, which refuses symlinks and paths outside the repo.
+    text = readInside(root, '.git/config');
+  } else {
+    const pointer = readInside(root, '.git');
+    const m = pointer === null ? null : /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
+    const gitDir = m ? path.resolve(root, m[1]) : null;
+    if (gitDir && fs.existsSync(gitDir)) {
+      let common = gitDir;
+      if (fs.existsSync(path.join(gitDir, 'commondir'))) common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+      try { text = fs.readFileSync(path.join(common, 'config'), 'utf8'); } catch { text = null; }
+    }
+  }
+  if (text === null) return { found: true, gitFile, readable: false, remotes: [] };
+  const remotes = [];
+  let name = null;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     const sec = /^\[\s*remote\s+"([^"]*)"\s*\]$/i.exec(line);
-    if (sec) { inOrigin = sec[1] === 'origin'; continue; }
-    if (/^\[/.test(line)) { inOrigin = false; continue; }
+    if (sec) { name = sec[1]; continue; }
+    // An include can bring in a remote this file does not show, so the config is unreadable.
+    if (/^\[include/i.test(line)) return { found: true, gitFile, readable: false, remotes: [] };
+    if (/^\[/.test(line)) { name = null; continue; }
     const kv = /^url\s*=\s*(.+)$/i.exec(line);
-    if (inOrigin && kv) return { url: kv[1].trim().replace(/^"|"$/g, ''), gitFile: !st.isDirectory(), readable: true };
+    if (name !== null && kv) remotes.push({ name, url: kv[1].trim().replace(/^"|"$/g, '') });
   }
-  return { url: null, gitFile: !st.isDirectory(), readable: true };
+  return { found: true, gitFile, readable: true, remotes };
 }
 
 /**
- * Why a repo cannot be a target on client-work grounds, or null. Fails closed:
- * a .git whose origin cannot be read is refused, because client work cannot be ruled out.
+ * The origin url of the repo at dir itself. A worktree or submodule keeps its
+ * origin in the common dir's config. `readable` is false when that config
+ * cannot be reached, so the caller refuses.
  */
-function clientRemoteProblem(dir) {
-  const o = originOf(dir);
-  if (!o.readable) return 'is a worktree or submodule whose origin cannot be read, so client work cannot be ruled out';
-  if (o.url && /bitbucket\.org/i.test(o.url)) return 'has a bitbucket remote, which marks client work';
+function originOf(dir) {
+  const r = remotesOf(dir, false);
+  const origin = r.remotes.find((x) => x.name === 'origin');
+  return { url: origin ? origin.url : null, gitFile: r.gitFile, readable: r.readable };
+}
+
+/**
+ * Why a repo cannot be a target on client-work grounds, or null. A directory
+ * inside a checkout is judged by the checkout (the nearest .git up the tree),
+ * and every remote counts, not only origin. Fails closed: an unreadable config
+ * is refused, and so is a repo that was added with a git remote and has no
+ * origin now, because client work cannot be ruled out.
+ */
+function clientRemoteProblem(dir, proofKind = null) {
+  const r = remotesOf(dir, true);
+  if (!r.readable) return 'is a worktree or submodule whose origin cannot be read, so client work cannot be ruled out';
+  if (r.remotes.some((x) => /bitbucket\.org/i.test(x.url))) return 'has a bitbucket remote, which marks client work';
+  if (proofKind === 'git-remote' && !r.remotes.some((x) => x.name === 'origin')) return 'had an origin when it was added and has none now, so client work cannot be ruled out';
   return null;
 }
 
@@ -302,7 +326,7 @@ function requireTarget(name) {
   if (t.kind === 'repo' && !(t.proof && t.proof.kind)) throw new Refused(`refused: "${name}" has no proof of ownership recorded`);
   if (t.url && !(t.hostProof && t.hostProof.kind)) throw new Refused(`refused: "${name}" has no proof of ownership for its host yet`);
   if (t.kind === 'repo') {
-    const problem = clientRemoteProblem(t.path);
+    const problem = clientRemoteProblem(t.path, t.proof && t.proof.kind);
     if (problem) throw new Refused(`refused: "${name}" ${problem}`);
   }
   return t;
@@ -2437,8 +2461,8 @@ async function addTarget(name, o) {
   const entry = { name, kind: o.repo ? 'repo' : 'site', addedAt: at };
   if (o.repo) {
     entry.path = path.resolve(o.repo);
-    const { url: remote, gitFile } = originOf(entry.path);
-    if (gitFile && o.proof !== 'attested') throw new Refused('refused: the repo\'s .git is a file (a worktree or submodule), so its origin cannot be read here. Pass --proof attested if you own it');
+    const { url: remote, gitFile, readable } = originOf(entry.path);
+    if (gitFile && !readable && o.proof !== 'attested') throw new Refused('refused: the repo\'s .git is a worktree or submodule whose gitdir cannot be read, so its origin cannot be read either. Pass --proof attested if you own it');
     if (!remote && o.proof !== 'attested') throw new Refused('refused: the repo has no origin remote. Pass --proof attested if you own it');
     if (remote && /bitbucket\.org/i.test(remote)) throw new Refused('refused: a bitbucket remote marks client work');
     const owner = remote && (/github\.com[:/]([^/]+)\//i.exec(remote) || [])[1];
