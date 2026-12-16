@@ -321,6 +321,39 @@ r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('clean')]);
 const clRec = JSON.parse(fs.readFileSync(path.join(outDir('clean'), 'receipt.json'), 'utf8'));
 check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.commit && clRec.commit.ok && clRec.commit.head === null && headOf(good) === h0, r.out);
 
+// The caller's git runs no hook agy could edit and passes no token to a filter agy could plant.
+{
+    const fp = (p) => p.replace(/\\/g, '/');
+    const hr = repo('hookrepo', 'claude/agy-hook');
+    const marker = path.join(root, 'hook-ran.txt');
+    const envLog = path.join(root, 'filter-env.jsonl');
+    fs.mkdirSync(path.join(hr, 'hooks'));
+    // A hooksPath that names a tracked folder: agy can write there, the caller's commit would run it.
+    fs.writeFileSync(path.join(hr, 'hooks', 'pre-commit'), `#!/bin/sh\necho ran > '${fp(marker)}'\n`);
+    fs.chmodSync(path.join(hr, 'hooks', 'pre-commit'), 0o755);
+    git(hr, ['config', 'core.hooksPath', 'hooks']);
+    // A clean filter runs on git add with git's own environment.
+    const dump = path.join(root, 'filter-dump.js');
+    fs.writeFileSync(dump, "const e = process.env; require('fs').appendFileSync(process.argv[2], JSON.stringify({ gh: e.GITHUB_TOKEN || null, key: e.PLANTED_API_KEY || null, dp: e.DOPPLER_TOKEN || null, path: !!(e.PATH || e.Path) }) + '\\n'); process.stdin.pipe(process.stdout);\n");
+    git(hr, ['config', 'filter.probe.clean', `"${fp(process.execPath)}" "${fp(dump)}" "${fp(envLog)}"`]);
+    fs.writeFileSync(path.join(hr, '.gitattributes'), 'b.txt filter=probe\n');
+    git(hr, ['add', '--', 'hooks/pre-commit', '.gitattributes']);
+    git(hr, ['commit', '-q', '-F', brief]);
+    check('control: the planted pre-commit hook runs on a plain git commit', fs.existsSync(marker));
+    fs.rmSync(marker, { force: true });
+    fs.rmSync(envLog, { force: true });
+    const hh0 = headOf(hr);
+    setScenario({ edit: path.join(hr, 'b.txt'), commitMsg: 'feat: b\n' });
+    r = run(['run', '--brief', brief, '--cwd', hr, '--out', outDir('hooks')]);
+    check('the caller committed agy\'s change in the hook repo', r.code === 0 && headOf(hr) !== hh0 && git(hr, ['show', '--name-only', '--format=', 'HEAD']) === 'b.txt', r.out);
+    check('the caller\'s commit runs no hook from a tracked hooksPath', !fs.existsSync(marker), fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '');
+    const seen = fs.existsSync(envLog) ? fs.readFileSync(envLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    check('control: the planted clean filter ran under the caller\'s git, with PATH', seen.length > 0 && seen.every((s) => s.path), JSON.stringify(seen));
+    check('the caller\'s git passes no token to a planted filter', seen.length > 0 && seen.every((s) => s.gh === null && s.key === null && s.dp === null), JSON.stringify(seen));
+    const ge = lib.gitEnv({ PATH: 'p', PATHEXT: '.EXE', GITHUB_TOKEN: 'x', GH_HOST: 'x', MY_PAT: 'x', ANTHROPIC_API_KEY: 'x', DOPPLER_PROJECT: 'x', DB_PASSWORD: 'x', GIT_DIR: 'x', HOME: 'h' });
+    check('gitEnv keeps PATH, PATHEXT and HOME and drops every credential name', JSON.stringify(Object.keys(ge).sort()) === JSON.stringify(['HOME', 'PATH', 'PATHEXT']), JSON.stringify(ge));
+}
+
 // --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit and --pr.
 const accOk = path.join(root, 'accept-ok.js');
 const accBad = path.join(root, 'accept-bad.js');

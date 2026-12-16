@@ -318,11 +318,33 @@ function policySettings({ cwd, out, mcp = [], env = process.env }) {
 // Git checks, prompt and MCP.
 // ---------------------------------------------------------------------------
 
-/** git in `cwd`, never steered elsewhere by an inherited GIT_DIR or GIT_WORK_TREE. */
-function git(cwd, args) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)));
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env });
-    return { ok: !r.error && r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+// Names a git child never inherits. agy writes the tree git reads, so a hook or a filter it plants
+// runs with git's environment. PAT is matched as a name part only, or PATH and PATHEXT would go too.
+const GIT_SCRUB = /(TOKEN|KEY|SECRET|PASSWORD|DOPPLER|ANTHROPIC|^GH_|^GITHUB_|(^|_)PAT($|_))/i;
+
+/** The parent environment minus credentials, and minus anything that steers git to another repo. */
+function gitEnv(env = process.env) {
+    return Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)
+        && !GIT_SCRUB.test(k) && !SECRET_NAME.test(k) && !SECRET_PREFIX.test(k)));
+}
+
+/**
+ * git in `cwd` with a scrubbed environment and no hooks: core.hooksPath points at an empty folder
+ * made fresh for this call in the OS temp folder, which agy never had a grant to write. A repo
+ * whose hooksPath names a tracked folder would otherwise run hooks agy just edited.
+ */
+function git(cwd, args, { trim = true } = {}) {
+    let hooks = null;
+    try {
+        hooks = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-task-no-hooks-'));
+        const r = spawnSync('git', ['-c', `core.hooksPath=${fwd(hooks)}`, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env: gitEnv() });
+        const out = r.stdout || '';
+        return { ok: !r.error && r.status === 0, out: trim ? out.trim() : out, err: (r.stderr || String(r.error || '')).trim() };
+    } catch (e) {
+        return { ok: false, out: '', err: e.message };
+    } finally {
+        if (hooks) { try { fs.rmSync(hooks, { recursive: true, force: true }); } catch { /* best effort */ } }
+    }
 }
 
 /** null when the worktree is acceptable, else why not. */
@@ -507,11 +529,10 @@ function pushAndOpenPr(cwd, branch) {
  */
 function commitLeftChanges(cwd, msgFile) {
     // Read status untrimmed: git() trims, which would eat the leading space of " M a.txt" and stage ".txt".
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)));
-    const st = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env });
-    if (st.error || st.status !== 0) return { ok: false, reason: `git status failed: ${(st.stderr || String(st.error || '')).trim()}` };
+    const st = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { trim: false });
+    if (!st.ok) return { ok: false, reason: `git status failed: ${st.err}` };
     const files = [];
-    const parts = (st.stdout || '').split('\0').filter(Boolean);
+    const parts = st.out.split('\0').filter(Boolean);
     for (let i = 0; i < parts.length; i++) {
         const xy = parts[i].slice(0, 2);
         files.push(parts[i].slice(3));
@@ -637,4 +658,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

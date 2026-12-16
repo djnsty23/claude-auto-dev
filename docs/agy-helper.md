@@ -54,6 +54,7 @@ So the prompt tells agy to leave its changes in the tree and write `<out>/commit
 - Reads are deny by default as far as agy can express it. The policy allows reads of the worktree, `--out` and the ported skills, and no `read_file(*)` or `read_url(*)`. It denies credential paths under home (`.claude/.credentials.json`, `.claude.json`, `.config`, `.aws`, `.npmrc`, `.git-credentials`, `.doppler`, `.ssh`, the gemini OAuth files and others), every `read_url`, and each `.env*` file found in the worktree and in the local repo it was cloned from.
 - agy cannot express a full allowlist. A `read_file` target is a recursive path prefix with no glob, rules apply as deny, then ask, then allow, and a path no rule names falls to agy's own review in `request-review` mode. So `.env*` files are denied one by one by path at run start, and a secret outside the named paths is guarded only by that review.
 - The environment is sealed: tokens are stripped, and the gh and Doppler config folders point at empty folders.
+- agy-task's own git calls (status, add, commit, push) run with credential variables stripped and `core.hooksPath` set to an empty temp folder. agy writes the tree git reads, so a hook or filter it plants never runs with a token, and a tracked hooks folder never runs at all.
 - A run refuses to start when the quota group's weekly meter is at or below the reserve (default 15%).
 - Merging stays with `merge-lock.js`. agy never merges.
 - `fleet-overlap.js` cannot see agy jobs. A caller records the clone and branch it hands to agy.
