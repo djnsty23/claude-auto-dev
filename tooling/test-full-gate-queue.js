@@ -31,6 +31,10 @@
  *   M12 harness borrows the reserved lane when no product waits -> two harness gates hold both of two lanes
  *   M13 the cap is lanes - 1 even on one lane                  -> a one-lane machine never runs a harness gate
  *   M14 no repo cap                                            -> one repository runs a gate in each of two lanes
+ *   M15 a dead same-repo holder counts                         -> a crashed gate keeps its repository out of a free lane
+ *   M16 a holder of unknown liveness counts forever            -> one unjudgeable lock blocks its repository for good
+ *   M17 origins are not compared                               -> two clones of one origin run at once
+ *   M18 one key, origin else common dir (the code before F2)   -> a sibling whose origin lookup timed out runs beside it
  */
 'use strict';
 
@@ -166,6 +170,53 @@ function capCheckouts() {
     g(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-qm', 'fixture']);
     otherCheckouts = { shop, worktree, blog };
     return otherCheckouts;
+}
+
+/**
+ * Checkouts keyed by origin: two separate clones of one origin, and a
+ * worktree of the first whose origin reads as empty (worktree config), as a
+ * sibling whose origin lookup timed out records it.
+ */
+let originCheckouts = null;
+function originCheckoutsFor() {
+    if (originCheckouts) return originCheckouts;
+    const root = mkTemp('fgq-origin-');
+    const g = (dir, args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
+    const clone = (name) => {
+        const dir = path.join(root, name);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'cart', private: true }));
+        g(dir, ['init', '-q']);
+        g(dir, ['add', 'package.json']);
+        g(dir, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-qm', 'fixture']);
+        g(dir, ['remote', 'add', 'origin', 'https://github.com/acme/cart.git']);
+        return dir;
+    };
+    const one = clone('cart-one');
+    const two = clone('cart-two');
+    const blank = path.join(root, 'cart-blank');
+    g(one, ['worktree', 'add', '-q', blank, '-b', 'blank']);
+    g(one, ['config', 'extensions.worktreeConfig', 'true']);
+    g(blank, ['config', '--worktree', 'remote.origin.url', '']);
+    originCheckouts = { one, two, blank };
+    return originCheckouts;
+}
+
+/** The meta record of `pid`'s ticket in `queueDir`, or null. */
+function ticketMeta(queueDir, pid) {
+    const name = (fs.existsSync(queueDir) ? fs.readdirSync(queueDir) : []).find((f) => f.endsWith(`-${String(pid).padStart(10, '0')}.ticket`));
+    const line = name ? linesOf(path.join(queueDir, name)).find((l) => l.startsWith('meta ')) : null;
+    try { return line ? JSON.parse(line.slice(5)) : null; } catch { return null; }
+}
+
+/** Ends a sleeper and resolves once its pid no longer answers. */
+async function endSleeper(pid) {
+    const c = sleepers.find((s) => s.pid === pid);
+    if (c) { try { c.kill('SIGKILL'); } catch { /* gone */ } }
+    for (let i = 0; i < 100; i++) {
+        try { process.kill(pid, 0); } catch { return; }
+        await sleep(50);
+    }
 }
 
 const take = (s, fx, pid, more = [], extraEnv) => run(s, fx, ['take', '--pid', String(pid), '--what', `test waiter ${pid}`, ...more], extraEnv);
@@ -640,6 +691,99 @@ function scenarioRepoCap(subject) {
     return rows;
 }
 
+/**
+ * Which holders count toward the repo cap, and which records name one
+ * repository. Each block is one guard: a dead holder never counts (D), a
+ * holder of unknown liveness counts only within the stale window (U), two
+ * clones of one origin are one repository (O), and so is a sibling whose
+ * origin lookup came back empty, matched by its git common dir (M).
+ */
+async function scenarioRepoKeys(subject) {
+    const rows = [];
+    const co = capCheckouts();
+    const oc = originCheckoutsFor();
+    const takeIn = (cwd, fx, pid) => run(subject, fx, ['take', '--pid', String(pid), '--what', `test waiter ${pid}`], undefined, cwd);
+    const lanesFile = (fx, text) => fs.writeFileSync(path.join(fx.dir, 'full-gate.lanes'), text);
+    const laneN = (fx, k) => path.join(fx.dir, `full-gate-${k}.lock`);
+    {
+        // D: shop's gate in lane 1 has died, blog runs in lane 2, an older ticket fronts lane 1.
+        const fx = fixture();
+        lanesFile(fx, '3\n');
+        const [s, c, x, b] = [sleeper(), sleeper(), sleeper(), sleeper()];
+        takeIn(co.shop, fx, s);
+        takeIn(co.blog, fx, c);
+        plantTicket(fx, x, 120000, 0, { cls: 'product' });
+        await endSleeper(s);
+        const rb = takeIn(co.worktree, fx, b);
+        rows.push(['D: a dead shop holder in lane 1 does not count: shop gate B takes the free lane 3 (exit 0)',
+            lockPid(fx) === s && pidIn(laneN(fx, 2)) === c && rb.code === 0 && pidIn(laneN(fx, 3)) === b, `${rb.out}\nlane 3: ${linesOf(laneN(fx, 3)).join(' | ')}`]);
+    }
+    {
+        // U: a shop holder whose liveness no probe can judge (a meta line with no owner).
+        const probe = fixture();
+        const t = sleeper();
+        takeIn(co.shop, probe, t);
+        const shopRepo = (readLockMeta(probe.lock) || {}).repo || null;
+        rows.push(['U: setup: a real shop take records a repo with a common dir', Boolean(shopRepo && shopRepo.commonDir), JSON.stringify(shopRepo)]);
+        const unknownLock = (fx, pid, agoMs) => fs.writeFileSync(fx.lock,
+            `${pid}\nshop gate no probe can judge\nclass product\nmeta ${JSON.stringify({ schema: 1, repo: shopRepo, admittedUtc: new Date(Date.now() - agoMs).toISOString() })}\n`);
+        const old = fixture();
+        lanesFile(old, '2\n');
+        const [u, b] = [sleeper(), sleeper()];
+        unknownLock(old, u, 20 * 60000);
+        const rb = takeIn(co.worktree, old, b);
+        rows.push(['U: a holder of unknown liveness admitted 20 min ago, past the 10 min stale window, does not count: B takes lane 2 (exit 0)',
+            rb.code === 0 && pidIn(laneN(old, 2)) === b && lockPid(old) === u, rb.out]);
+        const st = run(subject, old, ['status']);
+        rows.push(['U: status names that holder as ignored for the cap',
+            /lane 1: repo cap: ignored for the cap \(liveness unknown for \d+ s, past the 600 s stale window\)/.test(st.out), st.out]);
+        const young = fixture();
+        lanesFile(young, '2\n');
+        const [u2, b2] = [sleeper(), sleeper()];
+        unknownLock(young, u2, 60000);
+        const ry = takeIn(co.worktree, young, b2);
+        rows.push(['U: the same holder admitted 1 min ago still counts: B waits (exit 3, no lane 2 lock)',
+            ry.code === 3 && !fs.existsSync(laneN(young, 2)) && /waiting: same repo running in lane 1\b/.test(ry.out), ry.out]);
+    }
+    {
+        // O: two separate clones of one origin.
+        const fx = fixture();
+        lanesFile(fx, '2\n');
+        const [a, b] = [sleeper(), sleeper()];
+        const ra = takeIn(oc.one, fx, a);
+        const rb = takeIn(oc.two, fx, b);
+        rows.push(['O: a second clone of the same origin waits while the first runs (exit 3), named by its origin',
+            ra.code === 0 && rb.code === 3 && !fs.existsSync(laneN(fx, 2)) && /waiting: same repo running in lane 1 \(cart runs at most 1 gate/.test(rb.out), `${ra.out}\n${rb.out}`]);
+        const fx2 = fixture();
+        lanesFile(fx2, '2\nmaxConcurrent github.com/acme/cart 2\n');
+        const [a2, b2] = [sleeper(), sleeper()];
+        takeIn(oc.one, fx2, a2);
+        const rb2 = takeIn(oc.two, fx2, b2);
+        rows.push(['O: "maxConcurrent github.com/acme/cart 2" names it by origin: the second clone takes lane 2 (exit 0)',
+            rb2.code === 0 && pidIn(laneN(fx2, 2)) === b2, rb2.out]);
+    }
+    {
+        // M: the holder recorded an origin, the sibling's origin came back empty.
+        const fx = fixture();
+        lanesFile(fx, '2\n');
+        const [a, b] = [sleeper(), sleeper()];
+        takeIn(oc.one, fx, a);
+        const rb = takeIn(oc.blank, fx, b);
+        const m = ticketMeta(path.join(fx.dir, 'full-gate-2.queue'), b);
+        rows.push(['M: setup: the sibling\'s ticket stores no origin and a common dir, the holder\'s lock stores both',
+            Boolean(m && m.repo && !m.repo.origin && m.repo.commonDir) && Boolean(((readLockMeta(fx.lock) || {}).repo || {}).origin), `${JSON.stringify(m && m.repo)} | ${JSON.stringify((readLockMeta(fx.lock) || {}).repo)}`]);
+        rows.push(['M: the sibling with no origin, same common dir, waits (exit 3, no lane 2 lock)',
+            rb.code === 3 && !fs.existsSync(laneN(fx, 2)) && /waiting: same repo running in lane 1\b/.test(rb.out), rb.out]);
+    }
+    return rows;
+}
+
+/** The meta record of a lock file, or null. */
+function readLockMeta(file) {
+    const line = linesOf(file).find((l) => l.startsWith('meta '));
+    try { return line ? JSON.parse(line.slice(5)) : null; } catch { return null; }
+}
+
 /** One lane: the cap is that lane, so with nobody else waiting a harness gate takes it. */
 function scenarioOneLane(subject) {
     const fx = fixture();
@@ -855,6 +999,7 @@ async function main() {
     report('harness cap', scenarioReserve(SUBJECT));
     report('one lane', scenarioOneLane(SUBJECT));
     report('repo cap', scenarioRepoCap(SUBJECT));
+    report('repo keys', await scenarioRepoKeys(SUBJECT));
 
     // The class a take queues as: --class, then AUTODEV_GATE_CLASS, then product.
     {
@@ -1046,6 +1191,17 @@ async function main() {
     if (m10) expectRed('M10', 'no hand-over to a classless front', scenarioOlderVersion(m10));
     const m14 = mutant('M14', 'return lanes.length >= max ? { lanes, max, repo: repoLabel(repo) } : null;', 'return null;');
     if (m14) expectRed('M14', 'no repo cap', scenarioRepoCap(m14));
+    // Each repo-key guard removed in turn must turn its own block red.
+    const keyRows = async (file, prefix) => (await scenarioRepoKeys(file)).filter(([name]) => name.startsWith(prefix) && !/setup/.test(name));
+    const m15 = mutant('M15', '        if (alive === false) return;\n', '');
+    if (m15) expectRed('M15', 'a dead same-repo holder counts', await keyRows(m15, 'D:'));
+    const m16 = mutant('M16', '        if (ignoredForCap(lp, h, alive, staleMs)) return;\n', '');
+    if (m16) expectRed('M16', 'a holder of unknown liveness counts forever', await keyRows(m16, 'U:'));
+    const m17 = mutant('M17', '(eq(a.origin, b.origin) || eq(a.commonDir, b.commonDir))', '(eq(a.commonDir, b.commonDir))');
+    if (m17) expectRed('M17', 'origins are not compared', await keyRows(m17, 'O:'));
+    const m18 = mutant('M18', '(eq(a.origin, b.origin) || eq(a.commonDir, b.commonDir))',
+        "(String(a.origin || a.commonDir || '').toLowerCase() === String(b.origin || b.commonDir || '').toLowerCase())");
+    if (m18) expectRed('M18', 'one key, origin else common dir, as before F2', await keyRows(m18, 'M:'));
 
     // The default pid. Under Git Bash node's parent is a stub that dies with the call.
     {

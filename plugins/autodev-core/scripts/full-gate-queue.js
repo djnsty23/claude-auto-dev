@@ -58,9 +58,14 @@
  * ran at once, one per lane, and on three runs the second gate's test workers
  * crashed ("Worker exited unexpectedly"), turning green PRs red. The same
  * suites passed when the gate ran alone, on a machine with memory to spare.
- *   - A repository is the ticket's and the lock's `repo` record: its origin,
- *     else its git common dir, so every worktree of one clone is one repository.
- *     A ticket or lock with no record (an older version, or by hand) matches none.
+ *   - Two `repo` records (a ticket's and a lock's carry both fields) are one
+ *     repository when EITHER their origins or their git common dirs match. So
+ *     every worktree of one clone is one repository, so are two clones of one
+ *     origin, and so is a sibling whose origin lookup timed out. A ticket or
+ *     lock with no record (an older version, or by hand) matches none.
+ *   - A holder no probe can judge counts toward the cap only for the queue's
+ *     stale window (AUTODEV_GATE_QUEUE_STALE_MS) after its admission. Past it,
+ *     `status` names it as ignored for the cap.
  *   - A ticket whose repository already holds its cap in other lanes is taken
  *     out of that lane's serving order, so a ticket from another repository
  *     behind it may take the free lane. It keeps its place and its arrival, and
@@ -265,10 +270,39 @@ function repoCaps(base) {
     return out;
 }
 
-/** The key two gates share when they run in the same repository: its origin, else its git common dir. */
-function repoKey(repo) {
-    const k = repo && (repo.origin || repo.commonDir);
-    return k ? String(k).toLowerCase() : null;
+/**
+ * Do two repo records name one repository? Yes when EITHER their origins or
+ * their git common dirs match, each compared only when both records carry it.
+ * A key built from the origin alone, falling back to the common dir, failed
+ * whenever one side's origin lookup timed out: that side was keyed by its
+ * common dir, the other by its origin, and the cap stopped applying.
+ */
+function sameRepo(a, b) {
+    const eq = (x, y) => Boolean(x) && Boolean(y) && String(x).toLowerCase() === String(y).toLowerCase();
+    return Boolean(a && b) && (eq(a.origin, b.origin) || eq(a.commonDir, b.commonDir));
+}
+
+/**
+ * How long a lane's holder has held it: from its admission time, else the
+ * lock file's mtime. Null when neither can be read.
+ */
+function heldForMs(lockPath, held, now = Date.now()) {
+    const t = held && held.meta && Date.parse(held.meta.admittedUtc || '');
+    if (Number.isFinite(t)) return now - t;
+    try { return now - fs.statSync(lockPath).mtimeMs; } catch { return null; }
+}
+
+/**
+ * Why a holder of unknown liveness no longer counts toward the repo cap, or
+ * null while it does. It counts for the queue's stale window (`staleMs`, the
+ * heartbeat age at which a ticket is dropped), then is ignored, so one holder
+ * no probe can judge cannot keep its repository out of the free lanes forever.
+ */
+function ignoredForCap(lockPath, held, alive, staleMs) {
+    if (alive !== null || !Number.isFinite(staleMs)) return null;
+    const age = heldForMs(lockPath, held);
+    if (age === null || age <= staleMs) return null;
+    return `liveness unknown for ${Math.round(age / 1000)} s, past the ${Math.round(staleMs / 1000)} s stale window`;
 }
 
 /** A repository's short name: the last part of its origin, else the folder its .git sits in. */
@@ -291,19 +325,23 @@ function capFor(caps, repo) {
  * Null when `ticket` may take `lockPath` as far as its repository goes, else
  * { lanes, max, repo }: gates of the same repository already run in `lanes`
  * (1-based), and `max` is all its cap allows. A lane counts while its holder
- * is not known to be dead. `lockPath` itself never counts: whoever takes it
- * replaces its holder. A ticket or lock with no repository record (an older
- * version, or written by hand) matches nothing.
+ * is not known to be dead, and a holder of unknown liveness only within the
+ * stale window (ignoredForCap). `lockPath` itself never counts: whoever takes
+ * it replaces its holder. A ticket or lock with no repository record (an
+ * older version, or written by hand) matches nothing.
  */
-function repoBlock(lockPaths, lockPath, ticket, caps) {
+function repoBlock(lockPaths, lockPath, ticket, caps, staleMs) {
     const repo = ticket && ticket.meta && ticket.meta.repo;
-    const key = repoKey(repo);
-    if (!key) return null;
+    if (!repo || !(repo.origin || repo.commonDir)) return null;
     const lanes = [];
     lockPaths.forEach((lp, i) => {
         if (lp === lockPath) return;
         const h = readLock(lp);
-        if (h && h.pid !== ticket.pid && repoKey(h.meta && h.meta.repo) === key && holderAlive(h, lockPaths[0]) !== false) lanes.push(i + 1);
+        if (!h || h.pid === ticket.pid || !sameRepo(repo, h.meta && h.meta.repo)) return;
+        const alive = holderAlive(h, lockPaths[0]);
+        if (alive === false) return;
+        if (ignoredForCap(lp, h, alive, staleMs)) return;
+        lanes.push(i + 1);
     });
     const max = capFor(caps, repo);
     return lanes.length >= max ? { lanes, max, repo: repoLabel(repo) } : null;
@@ -943,7 +981,7 @@ function takeTurn({ lockPath, lockPaths = [lockPath], pid, what, cls = PRODUCT, 
         // serving order for this lane, so it never stands in front of a ticket
         // from another repository that may run here.
         const caps = repoCaps(lockPaths[0]);
-        const blocks = new Map(all.map((t) => [t, repoBlock(lockPaths, lockPath, t, caps)]));
+        const blocks = new Map(all.map((t) => [t, repoBlock(lockPaths, lockPath, t, caps, staleMs)]));
         const live = all.filter((t) => !blocks.get(t));
         const mineAll = all.findIndex((t) => t.pid === pid);
         const repoBlocked = mineAll >= 0 ? blocks.get(all[mineAll]) : null;
@@ -1000,7 +1038,7 @@ function releaseLock({ lockPath, lockPaths = [lockPath], pid, staleMs, log, runI
         const caps = repoCaps(lockPaths[0]);
         const firstBlocked = { ticket: null, block: null };
         const live = all.filter((t) => {
-            const b = repoBlock(lockPaths, lockPath, t, caps);
+            const b = repoBlock(lockPaths, lockPath, t, caps, staleMs);
             if (b && !firstBlocked.ticket) Object.assign(firstBlocked, { ticket: t, block: b });
             return !b;
         });
@@ -1111,7 +1149,8 @@ function readStatus(lockPath, staleMs, base = lockPath, lockPaths = [lockPath]) 
         lockPath,
         queueDir,
         holder: held ? { pid: held.pid, alive, why: holderWhy(held), class: held.cls, what: held.what,
-                         malformed: held.malformed || undefined, meta: held.meta || undefined } : null,
+                         malformed: held.malformed || undefined, meta: held.meta || undefined,
+                         repoCapIgnored: (held.meta && held.meta.repo && ignoredForCap(lockPath, held, alive, staleMs)) || undefined } : null,
         ticketFilesRead: tickets.length,
         otherFiles: other,
         queue: servingOrder(tickets).map((t) => ({
@@ -1119,7 +1158,7 @@ function readStatus(lockPath, staleMs, base = lockPath, lockPaths = [lockPath]) 
             alive: isAlive(t.pid), dropReason: deadReason(t, staleMs, now, boot), what: t.what,
             runId: t.meta ? t.meta.runId : undefined,
             repo: repoLabel(t.meta && t.meta.repo) || undefined,
-            repoBlocked: repoBlock(lockPaths, lockPath, t, caps) || undefined,
+            repoBlocked: repoBlock(lockPaths, lockPath, t, caps, staleMs) || undefined,
         })),
     };
 }
@@ -1203,7 +1242,7 @@ The lanes file (<name>.lanes beside the lock) holds the lane count on line 1.
 Later lines set the repo cap, by origin, git common dir or short name:
   maxConcurrent 1                          every repository (the default)
   maxConcurrent github.com/owner/app 2     one repository
-A repository is its origin, else its git common dir, so its worktrees share one.
+Two gates are one repository when their origins or git common dirs match.
 
 When \`npm run gate\` takes the lock itself (tooling/gate-lock.js), run it
 alone: it queues through this script. Otherwise, in ONE background script
@@ -1272,6 +1311,7 @@ function printLane(s, k, count) {
         const run = m ? `, run ${m.runId}, token ${m.token}, arrived ${m.arrival}` : s.holder.malformed ? ', its meta line does not parse' : '';
         console.log(`${label}holder: pid ${s.holder.pid === null ? '(line 1 is not a pid)' : s.holder.pid} (${state}, ${s.holder.class}${run}): ${s.holder.what}`);
         if (s.holder.why) console.log(`${label}judged: ${s.holder.why}`);
+        if (s.holder.repoCapIgnored) console.log(`${label}repo cap: ignored for the cap (${s.holder.repoCapIgnored})`);
     }
     console.log(`${label}queue:  ${s.queue.length} ticket(s) in ${s.queueDir}, in the order they are served` +
         (s.otherFiles ? `, plus ${s.otherFiles} file(s) that are not tickets` : ''));
