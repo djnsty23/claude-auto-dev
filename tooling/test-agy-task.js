@@ -533,6 +533,38 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
     check('a forbidden path --accept commits fails the run with 1 and is named', r.code === 1 && /touches \.github\/z\.yml/.test(arec.afterAccept || '') && !/is local: the coordinator/.test(r.out), r.out);
 }
 
+// The nested .git search fails closed, before the run and after it, and a gitlink never commits.
+{
+    const sr = repo('scanrepo', 'claude/agy-scan');
+    fs.mkdirSync(path.join(sr, 'w', 'x', 'y'), { recursive: true });
+    check('nestedGitScan reports a folder past the depth cap', /is 3 folders deep/.test(lib.nestedGitScan(sr, { maxDepth: 3 }).truncated || ''), JSON.stringify(lib.nestedGitScan(sr, { maxDepth: 3 })));
+    check('nestedGitScan reports more entries than the cap', /more than 2 entries/.test(lib.nestedGitScan(sr, { maxEntries: 2 }).truncated || ''));
+    check('control: nestedGitScan with its default caps is complete on a small repo', lib.nestedGitScan(sr).truncated === null);
+    const deepRel = Array.from({ length: 33 }, () => 'd').join('/') + '/x.txt';
+    const h0s = headOf(sr);
+    setScenario({ edit: path.join(sr, 'b.txt'), commitMsg: 'feat: b\n', appendFiles: [[deepRel, 'x\n']] });
+    r = run(['run', '--brief', brief, '--cwd', sr, '--out', outDir('scan-after')]);
+    const srec = JSON.parse(fs.readFileSync(path.join(outDir('scan-after'), 'receipt.json'), 'utf8'));
+    check('a folder chain past the cap made during the run fails with 4 and commits nothing', r.code === 4 && /stopped early after the run/.test((srec.commit && srec.commit.reason) || '') && headOf(sr) === h0s, r.out);
+    setScenario({ edit: path.join(sr, 'b.txt'), commitMsg: 'feat: b\n' });
+    r = run(['run', '--brief', brief, '--cwd', sr, '--out', outDir('scan-before')]);
+    check('a worktree past the cap is refused with 4 before agy starts', r.code === 4 && /REFUSED worktree: the nested \.git search stopped early/.test(r.out) && r.rec === null, r.out);
+    // node_modules is skipped by the search, so nested repos there are stopped at commit time.
+    const dep = (name) => [['init', '-q', `node_modules/${name}`], ['-C', `node_modules/${name}`, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'dep']];
+    const cases = [
+        ['an untracked nested repo', dep('dep1'), /nested repository would be committed as a gitlink/],
+        ['a gitlink agy staged', [...dep('dep2'), ['add', 'node_modules/dep2']], /refusing to commit node_modules\/dep2: a gitlink/],
+        ['a gitlink agy committed', [...dep('dep3'), ['add', 'node_modules/dep3'], ['commit', '-q', '-m', 'dep3']], /touches node_modules\/dep3 \(a gitlink\)/],
+    ];
+    cases.forEach(([name, gitCmds, re], i) => {
+        const gr = repo(`linkrepo${i}`, 'claude/agy-link');
+        setScenario({ edit: path.join(gr, 'b.txt'), commitMsg: 'feat: b\n', gitCmds });
+        r = run(['run', '--brief', brief, '--cwd', gr, '--out', outDir(`link-${i}`)]);
+        const lrec = JSON.parse(fs.readFileSync(path.join(outDir(`link-${i}`), 'receipt.json'), 'utf8'));
+        check(`${name} fails the run with 1, commits nothing and leaves nothing staged`, r.code === 1 && re.test((lrec.commit && lrec.commit.reason) || '') && git(gr, ['status', '--porcelain']).includes('b.txt') && git(gr, ['diff', '--cached', '--name-only']) === '', r.out);
+    });
+}
+
 // killTree ends a live process tree and ignores a bad pid.
 {
     const { spawn } = require('child_process');

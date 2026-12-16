@@ -335,24 +335,37 @@ function envFiles(dir, { maxDepth = 8, maxEntries = 50000 } = {}) {
     return found;
 }
 
-/** Every .git file or folder under `cwd` other than its own: submodule checkouts and nested repos. */
-function nestedGitEntries(cwd, { maxDepth = 8, maxEntries = 50000 } = {}) {
+/**
+ * Every nested .git under cwd (a folder, or a gitlink file), and why the search is incomplete when it is.
+ * It fails closed: a folder it cannot read, or one past the depth or entry cap, makes it incomplete, and
+ * callers refuse rather than trust a partial list. Fresh product clones measured 4,000 to 10,000 entries and
+ * 8 to 13 folders deep (2026-12-16), so the caps leave room. node_modules is skipped, so a nested repo there
+ * is stopped at commit time instead: a status entry ending in / and a gitlink (mode 160000) never commit.
+ */
+function nestedGitScan(cwd, { maxDepth = 32, maxEntries = 200000 } = {}) {
     const top = path.resolve(cwd);
-    const found = [];
+    const entries = [];
     let seen = 0;
+    let truncated = null;
     const walk = (d, depth) => {
         let ents;
-        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { truncated = `cannot read ${fwd(d)} (${e.code || e.message})`; return; }
         for (const e of ents) {
-            if (++seen > maxEntries) return;
+            if (truncated) return;
+            if (++seen > maxEntries) { truncated = `more than ${maxEntries} entries`; return; }
             const p = path.join(d, e.name);
-            if (e.name === '.git') { if (d !== top) found.push(p); continue; }
-            if (e.isDirectory() && depth < maxDepth && e.name !== 'node_modules') walk(p, depth + 1);
+            if (e.name === '.git') { if (d !== top) entries.push(p); continue; }
+            if (!e.isDirectory() || e.name === 'node_modules') continue;
+            if (depth + 1 >= maxDepth) { truncated = `${fwd(p)} is ${maxDepth} folders deep`; return; }
+            walk(p, depth + 1);
         }
     };
     walk(top, 0);
-    return found.sort();
+    return { entries: entries.sort(), truncated };
 }
+
+/** The nested .git entries alone, for the write denies. A run refuses before this when the search is incomplete. */
+function nestedGitEntries(cwd, caps) { return nestedGitScan(cwd, caps).entries; }
 
 /** The git dir of a local origin: the origin itself when it is bare, else its .git. */
 function originGitDirs(origin) {
@@ -664,7 +677,8 @@ function gitConfigDigest(cwd, gitDir) {
     files.push(...configFilesUnder(path.join(gitDir, 'modules')), path.join(cwd, '.gitmodules'));
     // Git's global config steers the commit as much as the repo's.
     for (const g of gitGlobalConfigPaths()) files.push(g, path.join(g, 'config'), path.join(g, 'attributes'));
-    for (const n of nestedGitEntries(cwd)) {
+    const scan = nestedGitScan(cwd);
+    for (const n of scan.entries) {
         files.push(n);
         for (const rel of GIT_CONFIG_FILES) files.push(path.join(n, rel));
     }
@@ -675,7 +689,7 @@ function gitConfigDigest(cwd, gitDir) {
         h.update(`${fwd(f)}\0${b ? b.length : -1}\0`);
         if (b) h.update(b);
     }
-    return h.digest('hex');
+    return { hex: h.digest('hex'), truncated: scan.truncated };
 }
 
 /**
@@ -706,13 +720,25 @@ function historyRefusal(cwd, branch, base, { mcp = false } = {}) {
     const log = git(cwd, ['log', '-m', '--no-renames', '--raw', '--format=', '-z', `${base}..HEAD`], { trim: false });
     if (!log.ok) return `git log failed: ${log.err}`;
     const bad = new Set();
-    const parts = log.out.split('\0');
-    for (let i = 0; i < parts.length; i++) {
-        if (!parts[i].trimStart().startsWith(':')) continue;
-        const file = parts[++i];
-        if (file && forbiddenCommitPath(file, { mcp })) bad.add(file);
+    for (const e of rawEntries(log.out)) {
+        if (e.modes.includes('160000')) bad.add(`${e.file} (a gitlink)`);
+        else if (forbiddenCommitPath(e.file, { mcp })) bad.add(e.file);
     }
     return bad.size ? `a commit after ${base.slice(0, 8)} touches ${[...bad].join(', ')}: CI, submodule, MCP and git config files are the coordinator's to change` : null;
+}
+
+/** The entries of `git log --raw -z` or `git diff --raw -z` output: each file with its old and new mode. */
+function rawEntries(out) {
+    const list = [];
+    const parts = String(out).split('\0');
+    for (let i = 0; i < parts.length; i++) {
+        const meta = parts[i].trimStart();
+        if (!meta.startsWith(':')) continue;
+        const [a, b] = meta.slice(1).split(' ');
+        const file = parts[++i];
+        if (file) list.push({ file, modes: [a, b] });
+    }
+    return list;
 }
 
 function commitLeftChanges(cwd, msgFile, { mcp = false } = {}) {
@@ -727,6 +753,9 @@ function commitLeftChanges(cwd, msgFile, { mcp = false } = {}) {
         if (/[RC]/.test(xy)) files.push(parts[++i]); // a rename carries its old path next
     }
     if (!files.length) return { ok: true, head: null, files: [] };
+    // An untracked nested repo shows as a folder entry, and `git add` would commit it as a gitlink.
+    const nested = files.filter((f) => f.endsWith('/'));
+    if (nested.length) return { ok: false, reason: `refusing to commit ${nested.join(', ')}: a nested repository would be committed as a gitlink, so nothing was committed`, files };
     const blocked = files.filter((f) => forbiddenCommitPath(f, { mcp }));
     if (blocked.length) return { ok: false, reason: `refusing to commit ${blocked.join(', ')}: CI, submodule, MCP and git config files are the coordinator's to change, so nothing was committed`, files };
     let msg = '';
@@ -734,6 +763,13 @@ function commitLeftChanges(cwd, msgFile, { mcp = false } = {}) {
     if (!msg) return { ok: false, reason: `${files.length} changed file(s) left but no commit message at ${fwd(msgFile)}`, files };
     const add = git(cwd, ['add', '--', ...files]);
     if (!add.ok) return { ok: false, reason: `git add failed: ${add.err}`, files };
+    // A gitlink agy staged itself has no trailing slash in status: read the modes of what is staged.
+    const staged = git(cwd, ['diff', '--cached', '--raw', '-z'], { trim: false });
+    const links = staged.ok ? rawEntries(staged.out).filter((e) => e.modes.includes('160000')).map((e) => e.file) : null;
+    if (!links || links.length) {
+        git(cwd, ['reset', '-q', '--', ...files]);
+        return { ok: false, reason: links ? `refusing to commit ${links.join(', ')}: a gitlink runs the nested repo's config on the next git status, so nothing was committed` : `git diff --cached failed: ${staged.err}`, files };
+    }
     const c = git(cwd, ['commit', '-q', '-F', msgFile]);
     if (!c.ok) return { ok: false, reason: `git commit failed: ${c.err}`, files };
     return { ok: true, head: git(cwd, ['rev-parse', 'HEAD']).out, files };
@@ -784,6 +820,9 @@ async function cmdRunIn(o, priv) {
     // Recorded before agy runs: every commit on the branch after this one is checked like agy-task's own.
     const headBefore = git(cwd, ['rev-parse', '--verify', 'HEAD']);
     if (!headBefore.ok || !/^[0-9a-f]{40,64}$/.test(headBefore.out)) { process.stdout.write(`REFUSED worktree: ${branch} has no commit to record before the run\n`); return 4; }
+    // A nested .git search cut short cannot vouch for the tree, so the run stops before agy starts.
+    const scan = nestedGitScan(cwd);
+    if (scan.truncated) { process.stdout.write(`REFUSED worktree: the nested .git search stopped early (${scan.truncated}), so a gitlink could hide past it\n`); return 4; }
 
     const before = readQuota(o.model);
     if (!before.ok) { process.stdout.write(`INDETERMINATE quota: ${before.reason}\n`); return 2; }
@@ -827,7 +866,9 @@ async function cmdRunIn(o, priv) {
     const input = JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n';
     const eventsFile = path.join(out, 'events.jsonl');
     const configBefore = gitConfigDigest(cwd, gitDir);
-    const configMoved = () => gitConfigDigest(cwd, gitDir) !== configBefore;
+    // A search cut short after the run, as before it, cannot vouch for the tree: it counts as a change.
+    let truncatedAfter = configBefore.truncated;
+    const configMoved = () => { const d = gitConfigDigest(cwd, gitDir); if (d.truncated) truncatedAfter = d.truncated; return !!truncatedAfter || d.hex !== configBefore.hex; };
     const configChanged = (done) => `a git config the caller's git reads, in ${fwd(cwd)} or the global one, changed during the run, so its settings may run commands: ${done}. Inspect it by hand`;
     const CONFIG_MOVED_COMMIT = configChanged('nothing was committed');
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
@@ -842,8 +883,8 @@ async function cmdRunIn(o, priv) {
     const configOk = !configMoved();
     const mcpOn = o.mcp.length > 0;
     const history = code === 0 && configOk ? historyRefusal(cwd, branch, headBefore.out, { mcp: mcpOn }) : null;
-    const commit = code === 0 ? (!configOk ? { ok: false, reason: CONFIG_MOVED_COMMIT } : history ? { ok: false, reason: `${history}, so nothing was committed` } : commitLeftChanges(cwd, commitMsgFile, { mcp: mcpOn })) : null;
-    if (commit && !commit.ok) code = 1;
+    const commit = code === 0 ? (!configOk ? { ok: false, reason: truncatedAfter ? `the nested .git search stopped early after the run (${truncatedAfter}), so nothing was committed` : CONFIG_MOVED_COMMIT } : history ? { ok: false, reason: `${history}, so nothing was committed` } : commitLeftChanges(cwd, commitMsgFile, { mcp: mcpOn })) : null;
+    if (commit && !commit.ok) code = truncatedAfter ? 4 : 1;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
     // --accept runs code agy may have edited, outside agy's sandbox: its config changes and commits are checked like agy's.
@@ -877,7 +918,12 @@ async function main(argv = process.argv.slice(2)) {
     let o;
     try { o = parseArgs(argv); } catch (e) { process.stderr.write(`agy-task: ${e.message}\n${USAGE}\n`); return 2; }
     if (o.help || !o.cmd) { process.stdout.write(USAGE + '\n'); return o.help ? 0 : 2; }
-    if (o.cmd === 'policy') { process.stdout.write(JSON.stringify(policySettings({ cwd: o.cwd || '.', out: o.out || '.' }), null, 2) + '\n'); return 0; }
+    if (o.cmd === 'policy') {
+        const scan = nestedGitScan(o.cwd || '.');
+        if (scan.truncated) process.stderr.write(`agy-task: the nested .git search stopped early (${scan.truncated}): a run here is refused\n`);
+        process.stdout.write(JSON.stringify(policySettings({ cwd: o.cwd || '.', out: o.out || '.' }), null, 2) + '\n');
+        return 0;
+    }
     if (o.cmd === 'quota') {
         const q = readQuota(o.model);
         if (o.json) process.stdout.write(JSON.stringify(q) + '\n');
@@ -889,4 +935,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, historyRefusal, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, historyRefusal, nestedGitScan, rawEntries, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
