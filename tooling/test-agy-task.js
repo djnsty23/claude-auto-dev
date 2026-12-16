@@ -465,6 +465,23 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     check('control: the same repo commits b.txt and an empty-folder .gitkeep', r.code === 0 && /committed 2 file/.test(r.out), r.out);
 }
 
+// A reused --out never shows the last run's result or receipt as this run's.
+{
+    const ro = outDir('reuse');
+    const res = path.join(ro, 'result.md');
+    const rcp = path.join(ro, 'receipt.json');
+    setScenario({});
+    r = run(['run', '--brief', brief, '--cwd', good, '--out', ro]);
+    check('control: the first run on --out wrote result.md and a receipt', r.code === 0 && fs.readFileSync(res, 'utf8') === '# done\n' && fs.existsSync(rcp), r.out);
+    setScenario({ status: 'BLOCKED', writeResult: false, response: 'blocked: the brief names no file' });
+    r = run(['run', '--brief', brief, '--cwd', good, '--out', ro]);
+    const br = JSON.parse(fs.readFileSync(rcp, 'utf8'));
+    check('a BLOCKED run on a reused --out writes its own result, not the last run\'s', r.code === 1 && br.agyStatus === 'BLOCKED' && fs.existsSync(res) && /blocked: the brief names no file/.test(fs.readFileSync(res, 'utf8')), r.out);
+    setScenario({ usageFail: true });
+    r = run(['run', '--brief', brief, '--cwd', good, '--out', ro]);
+    check('a run that stops before agy starts leaves no earlier result or receipt in --out', r.code === 2 && !fs.existsSync(res) && !fs.existsSync(rcp), r.out);
+}
+
 // --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit.
 const accOk = path.join(root, 'accept-ok.js');
 const accBad = path.join(root, 'accept-bad.js');

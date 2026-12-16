@@ -725,10 +725,13 @@ async function cmdRun(o) {
 
 async function cmdRunIn(o, priv) {
     for (const k of ['brief', 'cwd', 'out']) if (!o[k]) { process.stderr.write(`agy-task: run needs --${k}\n${USAGE}\n`); return 2; }
-    // agy-task commits locally and never pushes: the coordinator reviews the diff and pushes through merge-lock.
-    if (o.pr) { process.stdout.write('REFUSED --pr: agy-task never pushes or opens a PR, the coordinator reviews the commit and pushes it\n'); return 4; }
     const cwd = path.resolve(o.cwd);
     const out = path.resolve(o.out);
+    // A reused --out must never show the last run's result or receipt as this run's, whatever this run does next.
+    // So they go first, before any refusal, and never inside ~/.claude or ~/.gemini, where --out is refused.
+    if (!writeRefusal(out, '--out')) for (const f of ['result.md', 'receipt.json']) { try { fs.rmSync(path.join(out, f), { force: true }); } catch { /* not a file: left alone */ } }
+    // agy-task commits locally and never pushes: the coordinator reviews the diff and pushes through merge-lock.
+    if (o.pr) { process.stdout.write('REFUSED --pr: agy-task never pushes or opens a PR, the coordinator reviews the commit and pushes it\n'); return 4; }
     let brief;
     let rules = null;
     try { brief = fs.readFileSync(o.brief, 'utf8'); } catch { process.stderr.write(`agy-task: cannot read the brief ${o.brief}\n`); return 2; }
