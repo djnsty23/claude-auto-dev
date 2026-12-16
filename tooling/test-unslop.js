@@ -290,7 +290,9 @@ for (const code of CHECKS.COMPONENT_CODES) {
     check('N3 stack: one per line, one width, filled over outlined, and exempt as a stack',
         stack && stack.lines.every((ln) => ln.length === 1) && stack.items.some((e) => e.bg >= 0.1 && e.bgc !== e.behind) &&
         stack.items.some((e) => !(e.bg >= 0.1 && e.bgc !== e.behind)) && stack.exempt === 'stack', stack && stack.items.map((e) => e.sel));
-    // Each exemption is load-bearing: with it out of the way the group fires.
+    // The shape each exemption stands between: what the group would be
+    // without it. The mutations below take away the one fact the exemption
+    // reads and expect the group to fire.
     const nav = groups.find((g) => idOf(g) === 'neg-nav');
     check('N4 nav: the list wraps unevenly with boxed links, so only the nav exemption keeps it quiet',
         nav && nav.lines.length >= 2 && new Set(nav.lines.map((ln) => ln.length)).size > 1 && nav.items.every((e) => e.bg >= 0.1), nav && nav.lines.map((ln) => ln.length));
@@ -300,6 +302,29 @@ for (const code of CHECKS.COMPONENT_CODES) {
     const prose = groups.find((g) => idOf(g) === 'neg-prose-row');
     check('N5 prose row: each member is an inline link in a sentence, and one is highlighted',
         prose && prose.items.every((e) => e.inl) && prose.items.some((e) => e.bg >= 0.1), prose && prose.items.map((e) => [e.sel, e.inl, e.bg]));
+
+    const outcomeAfter = (mutate, id) => {
+        const m = JSON.parse(JSON.stringify(snap));
+        mutate(m.components.elements);
+        const g = CHECKS.controlGroups(m.components.elements, Object.assign({}, CHECKS.DEFAULTS), m.viewport.clientWidth)
+            .find((x) => idOf(x) === id);
+        return g ? (g.exempt ? 'exempt:' + g.exempt : 'fires:' + g.reasons.join(',')) : 'no group';
+    };
+    const unNav = outcomeAfter((els) => { for (const e of els) { if (e.tag === 'nav') e.tag = 'div'; if (/^nav/.test(e.lm || '')) e.lm = 'main'; } }, 'neg-nav');
+    check('N4 mutated: the same list outside a nav fires on its counts', unNav === 'fires:counts,columns', unNav);
+    const boxedLink = outcomeAfter((els) => { const a = els.find((e) => /#neg-links > a$/.test(e.sel)); a.bg = 1; a.bgc = 'rgb(17,17,17)'; }, 'neg-links');
+    check('N6 mutated: one link filled makes the list a group that fires', /^fires:counts/.test(boxedLink) && /treatment/.test(boxedLink), boxedLink);
+    const notInline = outcomeAfter((els) => { for (const e of els) if (/#neg-prose-row > p > a(\.|$)/.test(e.sel)) e.inl = false; }, 'neg-prose-row');
+    check('N5 mutated: the same links outside a sentence fire', /^fires:/.test(notInline), notInline);
+    const widerStack = outcomeAfter((els) => { const b = els.find((e) => /#neg-stack > button\.sbtn$/.test(e.sel)); b.box = Object.assign({}, b.box, { r: b.box.r - 40, w: b.box.w - 40 }); }, 'neg-stack');
+    check('N3 mutated: a stack whose widths differ fires on its column', /^fires:.*columns/.test(widerStack), widerStack);
+    // A decision the owner can reverse: filled beside outlined is hierarchy
+    // (as ROW-BORDER says), while boxed beside unframed is the defect.
+    const filledInGrid = outcomeAfter((els) => { const b = els.find((e) => /#neg-grid > button/.test(e.sel)); b.bg = 1; b.bgc = 'rgb(17,17,17)'; }, 'neg-grid');
+    check('N2 mutated: one FILLED button in the aligned grid is still exempt:aligned', filledInGrid === 'exempt:aligned', filledInGrid);
+    const unframedInGrid = outcomeAfter((els) => { const b = els.find((e) => /#neg-grid > button/.test(e.sel)); b.bw = [0, 0, 0, 0]; }, 'neg-grid');
+    check('N2 mutated: one UNFRAMED button in the aligned grid fires on treatment', unframedInGrid === 'fires:treatment', unframedInGrid);
+    check('control: the mutation helper with no mutation returns the unmutated outcome', outcomeAfter(() => {}, 'neg-grid') === 'exempt:aligned');
 
     // A data-unslop-ok on the root silences it, counted.
     const marked = JSON.parse(JSON.stringify(snap));
