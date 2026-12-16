@@ -2201,6 +2201,7 @@ async function reproduce(run, target, rep, root) {
     if (rep.probe && target.url) {
       const r = await probe(run, target, rep.probe);
       if (r.dryRun) return { reproduced: null, detail: 'dry run: probe not sent' };
+      if (r.status === 0) return { reproduced: null, transient: true, detail: `GET ${rep.probe.path} got no answer (${r.error})` };
       const open = r.status >= 200 && r.status < 300;
       return { reproduced: open, detail: `cited text present, GET ${rep.probe.path} answered ${r.status}` };
     }
@@ -2209,6 +2210,8 @@ async function reproduce(run, target, rep, root) {
   if (rep.kind === 'http') {
     const r = await probe(run, target, { method: rep.method || 'GET', path: rep.path });
     if (r.dryRun) return { reproduced: null, detail: 'dry run: probe not sent' };
+    // No answer is not a 404: it says nothing about the finding, so it is never a rejection.
+    if (r.status === 0) return { reproduced: null, transient: true, detail: `GET ${rep.path} got no answer (${r.error})` };
     const open = r.status >= 200 && r.status < 300;
     return { reproduced: open, detail: `GET ${rep.path} answered ${r.status}` };
   }
@@ -2303,6 +2306,11 @@ async function blue(id, opts) {
     } else if (rep.reproduced === null) {
       result.verdict = 'undecided';
       result.reason = rep.detail;
+      if (rep.transient && !run.dryRun) {
+        // The probe got no answer, so no model was called. The attempt is still spent.
+        f = { ...f, attempts: priorAttempts + 1, lastAttemptAt: new Date().toISOString() };
+        unreadable = true;
+      }
     } else {
       const code = target.kind === 'repo' && f.line ? excerpt(target.path, f.path, f.line, 40) : { numbered: '' };
       // Blue sees the same masked path red saw, in the finding, the reproduction note and the header.
