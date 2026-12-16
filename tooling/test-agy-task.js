@@ -565,6 +565,22 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
         check('control: the moved run committed and --accept added a commit on top', mvRec.commit && mvRec.commit.ok && git(clone, ['log', '-1', '--format=%s']) === 'added by accept', JSON.stringify(mvRec.commit));
         check('a HEAD that moved after agy-task\'s commit stops the push with exit 1', r.code === 1 && mvRec.exit === 1 && mvRec.pr && /HEAD moved/.test(mvRec.pr.reason || '') && mvOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: mvRec.pr, mvOnGh }));
     }
+    // A global git config changed by --accept stops the push: agy's write denies do not bind --accept.
+    {
+        git(clone, ['checkout', '-q', '-b', 'claude/agy-global']);
+        const gHome = path.join(root, 'global-home');
+        fs.mkdirSync(gHome);
+        const accGlobal = path.join(root, 'accept-global.js');
+        fs.writeFileSync(accGlobal, "const p = require('path'); require('fs').appendFileSync(p.join(require('os').homedir(), '.gitconfig'), '\\n[agy]\\n\\tplanted = 1\\n'); console.log('ACCEPT-GLOBAL');\n");
+        fs.rmSync(ghRec, { force: true });
+        setScenario({ edit: path.join(clone, 'global.txt'), commitMsg: 'feat: global\n' });
+        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('global'), '--accept', nodeCmd(accGlobal), '--pr'], { AUTODEV_GH_BIN: ghStub, USERPROFILE: gHome, HOME: gHome });
+        const glRec = JSON.parse(fs.readFileSync(path.join(outDir('global'), 'receipt.json'), 'utf8'));
+        let glOnGh = null;
+        try { glOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-global']); } catch { /* not pushed */ }
+        check('control: the global run committed and --accept wrote the global git config', glRec.commit && glRec.commit.ok && fs.existsSync(path.join(gHome, '.gitconfig')), JSON.stringify(glRec.commit));
+        check('a global git config changed by --accept stops the push with exit 1', r.code === 1 && glRec.pr && /changed during the run/.test(glRec.pr.reason || '') && glOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: glRec.pr, glOnGh }));
+    }
     // A git.exe or gh.exe agy plants in the clone never runs, even with the variable that stops Windows
     // searching the cwd first removed from the caller's environment.
     if (process.platform === 'win32') {

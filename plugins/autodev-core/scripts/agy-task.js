@@ -683,12 +683,14 @@ function configFilesUnder(dir, { maxDepth = 12, maxEntries = 20000 } = {}) {
 /**
  * A digest of every git config the caller's git may read in `cwd`, read with fs only: running git to
  * read them would obey them. That is the top git dir, each submodule's git dir under modules/,
- * .gitmodules, and every nested .git file or folder. The paths are hashed too, so a nested .git
+ * .gitmodules, every nested .git file or folder, and git's global config. The paths are hashed too, so a nested .git
  * that appears during the run changes the digest even when it holds no config yet.
  */
 function gitConfigDigest(cwd, gitDir) {
     const files = GIT_CONFIG_FILES.map((rel) => path.join(gitDir, rel));
     files.push(...configFilesUnder(path.join(gitDir, 'modules')), path.join(cwd, '.gitmodules'));
+    // Git's global config steers the push as much as the repo's, and --accept is not bound by agy's denies.
+    for (const g of gitGlobalConfigPaths()) files.push(g, path.join(g, 'config'), path.join(g, 'attributes'));
     for (const n of nestedGitEntries(cwd)) {
         files.push(n);
         for (const rel of GIT_CONFIG_FILES) files.push(path.join(n, rel));
@@ -798,7 +800,7 @@ async function cmdRun(o) {
     const eventsFile = path.join(out, 'events.jsonl');
     const configBefore = gitConfigDigest(cwd, gitDir);
     const configMoved = () => gitConfigDigest(cwd, gitDir) !== configBefore;
-    const configChanged = (done) => `a git config under ${fwd(cwd)} changed during the run, so its settings may run commands: ${done}. Inspect it by hand`;
+    const configChanged = (done) => `a git config the caller's git reads, in ${fwd(cwd)} or the global one, changed during the run, so its settings may run commands: ${done}. Inspect it by hand`;
     const CONFIG_MOVED_COMMIT = configChanged('nothing was committed or pushed');
     const CONFIG_MOVED_PUSH = configChanged('the commit stays local and nothing was pushed');
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
