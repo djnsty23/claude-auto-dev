@@ -694,6 +694,27 @@ function forbiddenCommitPath(rel, { mcp = false } = {}) {
     return parts.some((p) => p.startsWith('.git') && p !== '.gitkeep');
 }
 
+/**
+ * Why the branch cannot be vouched for since `base`, the HEAD recorded before agy ran: HEAD left `branch`,
+ * the history under `base` was rewritten, or a commit since then touches a path agy-task would not commit.
+ * Every commit is read one by one, so a forbidden file added and then removed still counts. Null when clean.
+ */
+function historyRefusal(cwd, branch, base, { mcp = false } = {}) {
+    const now = git(cwd, ['symbolic-ref', '--short', 'HEAD']);
+    if (!now.ok || now.out !== branch) return `HEAD left ${branch}${now.ok && now.out ? ` for ${now.out}` : ''}`;
+    if (!git(cwd, ['merge-base', '--is-ancestor', base, 'HEAD']).ok) return `${branch} no longer contains ${base.slice(0, 8)}, so its history was rewritten`;
+    const log = git(cwd, ['log', '-m', '--no-renames', '--raw', '--format=', '-z', `${base}..HEAD`], { trim: false });
+    if (!log.ok) return `git log failed: ${log.err}`;
+    const bad = new Set();
+    const parts = log.out.split('\0');
+    for (let i = 0; i < parts.length; i++) {
+        if (!parts[i].trimStart().startsWith(':')) continue;
+        const file = parts[++i];
+        if (file && forbiddenCommitPath(file, { mcp })) bad.add(file);
+    }
+    return bad.size ? `a commit after ${base.slice(0, 8)} touches ${[...bad].join(', ')}: CI, submodule, MCP and git config files are the coordinator's to change` : null;
+}
+
 function commitLeftChanges(cwd, msgFile, { mcp = false } = {}) {
     // Read status untrimmed: git() trims, which would eat the leading space of " M a.txt" and stage ".txt".
     const st = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { trim: false });
@@ -760,6 +781,9 @@ async function cmdRunIn(o, priv) {
     if (unwritable) { process.stdout.write(`REFUSED path: ${unwritable}\n`); return 4; }
     const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
     const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']).out;
+    // Recorded before agy runs: every commit on the branch after this one is checked like agy-task's own.
+    const headBefore = git(cwd, ['rev-parse', '--verify', 'HEAD']);
+    if (!headBefore.ok || !/^[0-9a-f]{40,64}$/.test(headBefore.out)) { process.stdout.write(`REFUSED worktree: ${branch} has no commit to record before the run\n`); return 4; }
 
     const before = readQuota(o.model);
     if (!before.ok) { process.stdout.write(`INDETERMINATE quota: ${before.reason}\n`); return 2; }
@@ -816,17 +840,23 @@ async function cmdRunIn(o, priv) {
     let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
     // Checked before the first git call after agy: a git config agy changed would steer that call.
     const configOk = !configMoved();
-    const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile, { mcp: o.mcp.length > 0 }) : { ok: false, reason: CONFIG_MOVED_COMMIT }) : null;
+    const mcpOn = o.mcp.length > 0;
+    const history = code === 0 && configOk ? historyRefusal(cwd, branch, headBefore.out, { mcp: mcpOn }) : null;
+    const commit = code === 0 ? (!configOk ? { ok: false, reason: CONFIG_MOVED_COMMIT } : history ? { ok: false, reason: `${history}, so nothing was committed` } : commitLeftChanges(cwd, commitMsgFile, { mcp: mcpOn })) : null;
     if (commit && !commit.ok) code = 1;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
+    // --accept runs code agy may have edited, outside agy's sandbox: its config changes and commits are checked like agy's.
+    const configFinal = accept ? !configMoved() : configOk;
+    const afterAccept = accept ? (configFinal ? historyRefusal(cwd, branch, headBefore.out, { mcp: mcpOn }) : configChanged('agy-task\'s commit stays local, review the branch by hand')) : null;
+    if (afterAccept) code = 1;
     const receipt = {
         schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
         quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
         weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
-        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept,
-        headAfter: configOk ? git(cwd, ['rev-parse', 'HEAD']).out : null,
+        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept, afterAccept,
+        headBefore: headBefore.out, headAfter: configFinal ? git(cwd, ['rev-parse', 'HEAD']).out : null,
     };
     fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
     const log = appendLog({ at: receipt.at, cwd: receipt.cwd, branch, model: o.model, exit: code, agyStatus: sum.status, durationMs: receipt.durationMs, quotaBefore: before.weekly, quotaAfter: after.ok ? after.weekly : null, weeklyUsed: receipt.weeklyUsed, toolCalls: sum.tools.length, refused: sum.refused.length });
@@ -836,8 +866,9 @@ async function cmdRunIn(o, priv) {
         `result ${fs.existsSync(resultFile) ? fwd(resultFile) : '(none)'}`,
         commit ? (commit.ok ? (commit.head ? `committed ${commit.files.length} file(s) as ${commit.head.slice(0, 8)}` : 'nothing left to commit') : `commit failed: ${commit.reason}`) : null,
         accept ? `acceptance exit ${accept.exit}${accept.timedOut ? ' (timed out)' : ''}, log ${accept.log}` : null,
+        afterAccept ? `after --accept: ${afterAccept}` : null,
         `receipt ${fwd(path.join(out, 'receipt.json'))}${log ? `, logged to ${fwd(log)}` : ', run log not written'}`,
-        commit && commit.ok && commit.head ? `branch ${branch} at ${commit.head} is local: the coordinator reviews the diff and pushes` : null,
+        code === 0 && commit && commit.ok && commit.head ? `branch ${branch} at ${commit.head} is local: the coordinator reviews the diff and pushes` : null,
     ].filter(Boolean).join('\n') + '\n');
     return code;
 }
@@ -858,4 +889,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, forbiddenCommitPath, historyRefusal, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };

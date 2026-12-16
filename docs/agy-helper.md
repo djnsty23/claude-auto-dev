@@ -57,6 +57,8 @@ The agy terminal sandbox denies writes under `.git`, `index.lock` included. This
 
 So the prompt tells agy to leave its changes in the tree and write `<out>/commit-msg.txt`. agy-task then stages each changed path by name and commits with `-F`. Changes left without a message fail the run. So does a changed path under `.github/`, any name starting `.git` except `.gitkeep` (`.gitmodules`, `.gitattributes`, `.gitignore`, a nested `.git`), or `.agents/mcp_config.json` without `--mcp`: agy-task commits none of it, and the coordinator makes those changes itself.
 
+agy-task records HEAD and the branch before agy starts. Before it commits, HEAD must still be on that branch, the recorded commit must still be in its history, and every commit made since then, one by one, must avoid the same paths. Otherwise the run fails with 1. The same check, and the git config hash, run again after `--accept`, because the acceptance command runs code agy may have edited.
+
 ## Safety
 
 - Every run gets a policy file. It denies push, merges and rebases onto main, history rewrites, all `gh`, deploy CLIs, the Supabase CLI, migrations, Doppler, network fetchers, shell wrappers and secret files.

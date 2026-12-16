@@ -62,6 +62,7 @@ process.stdin.on('end', () => {
         fs.appendFileSync(f, text);
     }
     for (const [from, to] of sc.plantBins || []) { try { fs.linkSync(from, to); } catch { fs.copyFileSync(from, to); } }
+    for (const a of sc.gitCmds || []) require('child_process').spawnSync('git', a, { cwd: process.cwd(), stdio: 'ignore' });
     const cm = /write a commit message to (\S+) \(/.exec(prompt);
     if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
     const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -501,6 +502,36 @@ check('a red acceptance command fails the run with 1', r.code === 1 && /acceptan
 setScenario({ status: 'FAILURE' });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accskip'), '--accept', nodeCmd(accOk)]);
 check('acceptance does not run when agy itself failed', r.code === 1 && !fs.existsSync(path.join(good, 'accept-ran.txt')) && JSON.parse(fs.readFileSync(path.join(outDir('accskip'), 'receipt.json'), 'utf8')).accept === null, r.out);
+
+// Commits agy makes itself, and commits --accept makes, pass the same path check, and HEAD may not leave the branch.
+{
+    const hr = repo('histrepo', 'claude/agy-hist');
+    const self = (rel, msg) => [['add', '--', rel], ['commit', '-q', '-m', msg]];
+    setScenario({ appendFiles: [['self.txt', 'self\n']], gitCmds: self('self.txt', 'self: allowed') });
+    r = run(['run', '--brief', brief, '--cwd', hr, '--out', outDir('hist-ok')]);
+    check('control: a commit agy makes itself on an allowed path passes', r.code === 0 && git(hr, ['log', '-1', '--format=%s']) === 'self: allowed', r.out);
+    const cases = [
+        ['a commit agy makes itself on .github/', { appendFiles: [['.github/workflows/x.yml', 'x\n']], gitCmds: self('.github/workflows/x.yml', 'self: ci') }, /touches \.github\/workflows\/x\.yml/],
+        ['a forbidden path agy commits and then removes', { appendFiles: [['.github/y.yml', 'y\n']], gitCmds: [...self('.github/y.yml', 'add y'), ['rm', '-q', '--', '.github/y.yml'], ['commit', '-q', '-m', 'drop y']] }, /touches \.github\/y\.yml/],
+        ['HEAD moved to another branch', { gitCmds: [['switch', '-q', '-c', 'claude/agy-other']] }, /HEAD left claude\/agy-hist/],
+        ['history rewritten under the recorded HEAD', { gitCmds: [['commit', '--amend', '-q', '--allow-empty', '-m', 'rewritten']] }, /history was rewritten/],
+    ];
+    cases.forEach(([name, sc, re], i) => {
+        git(hr, ['switch', '-q', 'claude/agy-hist']);
+        setScenario(Object.assign({ edit: path.join(hr, 'b.txt'), commitMsg: 'feat: b\n' }, sc));
+        r = run(['run', '--brief', brief, '--cwd', hr, '--out', outDir(`hist-${i}`)]);
+        const hrec = JSON.parse(fs.readFileSync(path.join(outDir(`hist-${i}`), 'receipt.json'), 'utf8'));
+        check(`${name} fails the run with 1 and agy-task commits nothing`, r.code === 1 && hrec.commit && hrec.commit.ok === false && re.test(hrec.commit.reason || '') && git(hr, ['status', '--porcelain']).includes('b.txt'), r.out);
+    });
+    git(hr, ['switch', '-q', 'claude/agy-hist']);
+    const accCi = path.join(root, 'accept-ci.js');
+    fs.writeFileSync(accCi, "const fs = require('fs'); const cp = require('child_process'); fs.mkdirSync('.github', { recursive: true }); fs.writeFileSync('.github/z.yml', 'z'); cp.spawnSync('git', ['add', '--', '.github/z.yml']); cp.spawnSync('git', ['commit', '-q', '-m', 'accept: ci']); console.log('ACCEPT-CI');\n");
+    setScenario({ edit: path.join(hr, 'acc.txt'), commitMsg: 'feat: acc\n' });
+    r = run(['run', '--brief', brief, '--cwd', hr, '--out', outDir('hist-accept'), '--accept', nodeCmd(accCi)]);
+    const arec = JSON.parse(fs.readFileSync(path.join(outDir('hist-accept'), 'receipt.json'), 'utf8'));
+    check('control: agy-task committed and then --accept committed on top', arec.commit && arec.commit.ok && !!arec.commit.head && arec.accept && arec.accept.exit === 0 && git(hr, ['log', '-1', '--format=%s']) === 'accept: ci', JSON.stringify({ commit: arec.commit, accept: arec.accept }));
+    check('a forbidden path --accept commits fails the run with 1 and is named', r.code === 1 && /touches \.github\/z\.yml/.test(arec.afterAccept || '') && !/is local: the coordinator/.test(r.out), r.out);
+}
 
 // killTree ends a live process tree and ignores a bad pid.
 {
