@@ -37,11 +37,12 @@
  *     .gitignore names (negations are ignored, so it over-excludes), every link
  *     and hard link, and never reads a never-send type (.env*, keys,
  *     certificates, credentials, logs, databases: see NEVER_SEND).
- *   - Every payload bound for a model passes through send(). The raw files are
- *     scanned before any transform, then a flattened copy with comment marks,
- *     quotes, commas and brackets removed, then any long base64 run decoded.
- *     A secret in any of them blocks the send. Personal data and high-entropy
- *     runs are redacted in place, and the rest of the file is sent.
+ *   - Every payload bound for a model passes through send(). Each source is
+ *     flattened first (comment marks, quotes, commas and brackets removed, long
+ *     base64 runs decoded) and scanned in that form by redactSource(). A secret
+ *     in it holds the file. Personal data and high-entropy runs are redacted in
+ *     place, and the rest of the file is sent. send() then scans the whole
+ *     outbound text once more, and a secret there blocks the call.
  *   - Spend. A run budget (budgetUsd, default 1) and a weekly ceiling
  *     (weeklyCeilingUsd, default 7) are required finite numbers. Before each
  *     call the worst case (every byte an input token, plus maxOutputTokens) is
@@ -1376,9 +1377,10 @@ function weekSpentUsd(now = Date.now()) {
 
 /**
  * The one door out of this machine to a model. Order matters:
- *   1. Every raw source the prompt was built from is scanned before any
- *      transform (line numbers split a multi-line key), then the final
- *      outbound text. A secret in either blocks the send.
+ *   1. Every source the prompt was built from goes through redactSource(), which
+ *      flattens it and scans the flattened form (line numbers split a multi-line
+ *      key, so the scan cannot run on the raw text alone). Then the whole
+ *      outbound text is scanned once more. A secret in either blocks the send.
  *   2. A dry run stops here and still shows what the scan and budget say.
  *   3. The worst case is reserved: every payload byte as an input token plus
  *      maxOutputTokens. A call that does not fit the run budget or the weekly
