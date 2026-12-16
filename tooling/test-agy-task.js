@@ -416,11 +416,6 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     check('no filter agy planted in .git/config ran under the caller\'s git', !fs.existsSync(marker));
     git(cr, ['add', '--', 'b.txt']);
     check('control: the planted filter runs on a plain git add', fs.existsSync(marker));
-    // A direct GitHub origin is pinned as a URL before the run, so a later remote rename cannot redirect the push.
-    git(good, ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git']);
-    const dt = lib.prTarget(good);
-    check('prTarget pins a direct GitHub origin as its URL, not the remote name', dt.ok && dt.pushUrl === 'https://github.com/test-owner/test-repo.git', JSON.stringify(dt));
-    git(good, ['remote', 'remove', 'origin']);
 }
 
 // Nested .git: each one that exists is denied to agy, and a config change in any git dir the caller's git reads stops the commit.
@@ -447,7 +442,7 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     }
 }
 
-// --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit and --pr.
+// --accept: the caller's acceptance command runs in the worktree after agy, and gates the exit.
 const accOk = path.join(root, 'accept-ok.js');
 const accBad = path.join(root, 'accept-bad.js');
 fs.writeFileSync(accOk, "require('fs').writeFileSync('accept-ran.txt', process.cwd()); console.log('ACCEPT-OK');\n");
@@ -462,12 +457,7 @@ check('the receipt carries the acceptance exit, log and head', accRec.accept && 
 check('the prompt names the acceptance command', r.rec && r.rec.prompt.includes(accOk), r.rec && r.rec.prompt.slice(-400));
 fs.rmSync(path.join(good, 'accept-ran.txt'), { force: true });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accred'), '--accept', nodeCmd(accBad)]);
-check('a red acceptance command fails the run with 1 (no --pr)', r.code === 1 && /acceptance exit 3/.test(r.out), r.out);
-// --pr needs a GitHub origin to get past preflight. Nothing is pushed: the red acceptance stops it first.
-git(good, ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git']);
-r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accbad'), '--accept', nodeCmd(accBad), '--pr'], { AUTODEV_GH_BIN: path.join(root, 'no-such-gh.exe') });
-const badRec = JSON.parse(fs.readFileSync(path.join(outDir('accbad'), 'receipt.json'), 'utf8'));
-check('a red acceptance command blocks --pr', badRec.pr === null && badRec.exit === 1, JSON.stringify({ pr: badRec.pr, exit: badRec.exit }));
+check('a red acceptance command fails the run with 1', r.code === 1 && /acceptance exit 3/.test(r.out), r.out);
 setScenario({ status: 'FAILURE' });
 r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accskip'), '--accept', nodeCmd(accOk)]);
 check('acceptance does not run when agy itself failed', r.code === 1 && !fs.existsSync(path.join(good, 'accept-ran.txt')) && JSON.parse(fs.readFileSync(path.join(outDir('accskip'), 'receipt.json'), 'utf8')).accept === null, r.out);
@@ -488,175 +478,65 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
     try { lib.killTree(-1); lib.killTree(undefined); } catch { threw = true; }
     check('killTree ignores a bad pid', !threw);
 }
-
-// pushAndOpenPr against a local bare origin: refuses other branches, needs a commit ahead, pushes by refspec.
+// agy-task never pushes: --pr is refused before quota is read or agy starts, and a run reports its commit as local.
 {
-    const bare = path.join(root, 'origin.git');
-    git(root, ['init', '-q', '--bare', '-b', 'main', bare]);
-    const pr = repo('prrepo', 'claude/agy-pr');
-    git(pr, ['remote', 'add', 'origin', bare]);
-    git(pr, ['push', '-q', 'origin', 'HEAD:refs/heads/main']);
-    git(pr, ['fetch', '-q', 'origin']);
-    // The bare origin stands in for GitHub here: the target is passed, not resolved.
-    const bareTarget = { ok: true, pushUrl: 'origin', repo: 'test-owner/test-repo' };
-    check('pushAndOpenPr refuses a branch outside claude/agy-*', /refusing to push/.test(lib.pushAndOpenPr(pr, 'main', bareTarget).reason || ''));
-    check('pushAndOpenPr refuses a branch with nothing ahead of origin/main', /no commits ahead/.test(lib.pushAndOpenPr(pr, 'claude/agy-pr', bareTarget).reason || ''));
-    fs.writeFileSync(path.join(pr, 'ahead.txt'), 'x\n');
-    git(pr, ['add', '--', 'ahead.txt']);
-    git(pr, ['commit', '-q', '-m', 'ahead']);
-    const prevGh = process.env.AUTODEV_GH_BIN;
-    process.env.AUTODEV_GH_BIN = path.join(root, 'no-such-gh.exe');
-    const res = lib.pushAndOpenPr(pr, 'claude/agy-pr', bareTarget);
-    if (prevGh == null) delete process.env.AUTODEV_GH_BIN; else process.env.AUTODEV_GH_BIN = prevGh;
-    let pushed = null;
-    try { pushed = git(bare, ['rev-parse', '--verify', 'refs/heads/claude/agy-pr']); } catch { /* not pushed */ }
-    check('pushAndOpenPr pushes the branch to origin by refspec', pushed === git(pr, ['rev-parse', 'HEAD']), `origin has ${pushed}`);
-    check('pushAndOpenPr reports a failed gh as not ok', res.ok === false && /gh pr create failed/.test(res.reason), JSON.stringify(res));
+    setScenario({ usageFail: true });
+    r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('pr'), '--pr']);
+    check('--pr is refused with 4 before quota is read or agy starts', r.code === 4 && /^REFUSED --pr: agy-task never pushes/m.test(r.out) && r.rec === null && !fs.existsSync(path.join(outDir('pr'), 'receipt.json')), r.out);
+    check('agy-task exports no push or PR helper', ['pushAndOpenPr', 'prTarget', 'githubRepo'].every((k) => !(k in lib)));
+    const lr = repo('localrepo', 'claude/agy-local');
+    setScenario({ edit: path.join(lr, 'b.txt'), commitMsg: 'feat: b\n' });
+    r = run(['run', '--brief', brief, '--cwd', lr, '--out', outDir('local')]);
+    const lrec = JSON.parse(fs.readFileSync(path.join(outDir('local'), 'receipt.json'), 'utf8'));
+    check('a committing run reports its sha as local for the coordinator, and the receipt has no pr field', r.code === 0 && r.out.includes(`branch claude/agy-local at ${headOf(lr)} is local`) && !('pr' in lrec), r.out);
 }
 
-// --pr from a git clone --local: the clone's origin is a folder, so the push and the PR go to that folder's GitHub origin.
+// A global git config changed during the run stops the commit: the caller's git reads it as much as the repo's.
 {
-    const GH_URL = 'https://github.com/test-owner/test-repo.git';
-    check('githubRepo reads https and ssh GitHub remotes and nothing else',
-        lib.githubRepo(GH_URL) === 'test-owner/test-repo' && lib.githubRepo('git@github.com:o/r.git') === 'o/r' && lib.githubRepo('C:/x/repo') === null && lib.githubRepo('https://gitlab.com/o/r.git') === null);
-    // The main clone, whose origin is GitHub. Pushes to that URL land in a bare repo through insteadOf.
-    const gh = path.join(root, 'gh-bare.git');
-    git(root, ['init', '-q', '--bare', '-b', 'main', gh]);
-    const main = repo('pr-main', null);
-    git(main, ['remote', 'add', 'origin', GH_URL]);
-    const clone = path.join(root, 'pr-clone');
-    git(root, ['clone', '-q', '--local', main, clone]);
-    git(clone, ['checkout', '-q', '-b', 'claude/agy-clone']);
-    git(clone, ['config', `url.${gh.replace(/\\/g, '/')}.insteadOf`, GH_URL]);
-    const t = lib.prTarget(clone);
-    check('prTarget follows a folder origin to its GitHub origin', t.ok && t.pushUrl === GH_URL && t.repo === 'test-owner/test-repo', JSON.stringify(t));
-    // A gh stub that records its arguments.
-    const ghStub = path.join(root, 'gh-stub.js');
-    const ghRec = path.join(root, 'gh-args.json');
-    fs.writeFileSync(ghStub, `require('fs').writeFileSync(${JSON.stringify(ghRec)}, JSON.stringify(process.argv.slice(2))); console.log('https://github.com/test-owner/test-repo/pull/1');\n`);
-    fs.writeFileSync(path.join(clone, 'c.txt'), 'c\n');
-    git(clone, ['add', '--', 'c.txt']);
-    git(clone, ['commit', '-q', '-F', brief]);
-    const prev = process.env.AUTODEV_GH_BIN;
-    process.env.AUTODEV_GH_BIN = ghStub;
-    const res = lib.pushAndOpenPr(clone, 'claude/agy-clone');
-    if (prev == null) delete process.env.AUTODEV_GH_BIN; else process.env.AUTODEV_GH_BIN = prev;
-    let onGh = null;
-    try { onGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-clone']); } catch { /* not pushed */ }
-    let inMain = null;
-    try { inMain = git(main, ['rev-parse', '--verify', 'refs/heads/claude/agy-clone']); } catch { /* not pushed */ }
-    check('--pr from a clone pushes to the GitHub origin, not into the local folder', res.ok && onGh === git(clone, ['rev-parse', 'HEAD']) && inMain === null, JSON.stringify({ res, onGh, inMain }));
-    const ghArgs = fs.existsSync(ghRec) ? JSON.parse(fs.readFileSync(ghRec, 'utf8')) : [];
-    check('--pr opens the PR on the GitHub repo with the commit subject as its title', ghArgs[ghArgs.indexOf('--repo') + 1] === 'test-owner/test-repo' && ghArgs[ghArgs.indexOf('--head') + 1] === 'claude/agy-clone' && ghArgs[ghArgs.indexOf('--title') + 1] === 'Change a.txt to say b.', JSON.stringify(ghArgs));
-    // The pre-push check: --accept runs after the commit and before the push, so a config it changes stops the push.
-    {
-        git(clone, ['checkout', '-q', '-b', 'claude/agy-prepush']);
-        git(clone, ['config', 'user.email', 'test@example.invalid']);
-        git(clone, ['config', 'user.name', 'test']);
-        const accCfg = path.join(root, 'accept-config.js');
-        fs.writeFileSync(accCfg, "require('fs').appendFileSync('.git/config', '\\n[agy]\\n\\tplanted = 1\\n'); console.log('ACCEPT-CFG');\n");
-        fs.rmSync(ghRec, { force: true });
-        setScenario({ edit: path.join(clone, 'prepush.txt'), commitMsg: 'feat: prepush\n' });
-        const h0p = git(clone, ['rev-parse', 'HEAD']);
-        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('prepush'), '--accept', nodeCmd(accCfg), '--pr'], { AUTODEV_GH_BIN: ghStub });
-        const ppRec = JSON.parse(fs.readFileSync(path.join(outDir('prepush'), 'receipt.json'), 'utf8'));
-        let ppOnGh = null;
-        try { ppOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-prepush']); } catch { /* not pushed */ }
-        check('control: the pre-push run committed locally and its acceptance passed', ppRec.commit && ppRec.commit.ok && ppRec.accept && ppRec.accept.exit === 0 && git(clone, ['rev-parse', 'HEAD']) !== h0p, JSON.stringify({ commit: ppRec.commit, accept: ppRec.accept && ppRec.accept.exit }));
-        check('a git config changed by --accept stops the push and the PR, and the run fails with 1', r.code === 1 && ppRec.pr && ppRec.pr.ok === false && /changed during the/.test(ppRec.pr.reason || '') && ppOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: ppRec.pr, ppOnGh }));
-        const ppLog = JSON.parse(fs.readFileSync(runLog, 'utf8').trim().split('\n').pop());
-        check('a failed push or PR puts exit 1 in the receipt, the run log and the summary line', ppRec.exit === 1 && ppLog.exit === 1 && /^FAILED agy/m.test(r.out), JSON.stringify({ receipt: ppRec.exit, log: ppLog.exit, out: r.out.split('\n')[0] }));
-        check('a config change after the commit says the commit stays local, not that nothing was committed', /commit stays local and nothing was pushed/.test(ppRec.pr.reason || '') && !/nothing was committed/.test(ppRec.pr.reason || ''), ppRec.pr.reason);
-    }
-    // A commit --accept adds after agy-task's own commit is never pushed: the run refuses the push instead.
-    {
-        git(clone, ['checkout', '-q', '-b', 'claude/agy-moved']);
-        const accMove = path.join(root, 'accept-move.js');
-        fs.writeFileSync(accMove, "require('child_process').spawnSync('git', ['commit', '--allow-empty', '-q', '-m', 'added by accept'], { stdio: 'inherit' }); console.log('ACCEPT-MOVED');\n");
-        fs.rmSync(ghRec, { force: true });
-        setScenario({ edit: path.join(clone, 'moved.txt'), commitMsg: 'feat: moved\n' });
-        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('moved'), '--accept', nodeCmd(accMove), '--pr'], { AUTODEV_GH_BIN: ghStub });
-        const mvRec = JSON.parse(fs.readFileSync(path.join(outDir('moved'), 'receipt.json'), 'utf8'));
-        let mvOnGh = null;
-        try { mvOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-moved']); } catch { /* not pushed */ }
-        check('control: the moved run committed and --accept added a commit on top', mvRec.commit && mvRec.commit.ok && git(clone, ['log', '-1', '--format=%s']) === 'added by accept', JSON.stringify(mvRec.commit));
-        check('a HEAD that moved after agy-task\'s commit stops the push with exit 1', r.code === 1 && mvRec.exit === 1 && mvRec.pr && /HEAD moved/.test(mvRec.pr.reason || '') && mvOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: mvRec.pr, mvOnGh }));
-    }
-    // A global git config changed by --accept stops the push: agy's write denies do not bind --accept.
-    {
-        git(clone, ['checkout', '-q', '-b', 'claude/agy-global']);
-        const gHome = path.join(root, 'global-home');
-        fs.mkdirSync(gHome);
-        const accGlobal = path.join(root, 'accept-global.js');
-        fs.writeFileSync(accGlobal, "const p = require('path'); require('fs').appendFileSync(p.join(require('os').homedir(), '.gitconfig'), '\\n[agy]\\n\\tplanted = 1\\n'); console.log('ACCEPT-GLOBAL');\n");
-        fs.rmSync(ghRec, { force: true });
-        setScenario({ edit: path.join(clone, 'global.txt'), commitMsg: 'feat: global\n' });
-        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('global'), '--accept', nodeCmd(accGlobal), '--pr'], { AUTODEV_GH_BIN: ghStub, USERPROFILE: gHome, HOME: gHome });
-        const glRec = JSON.parse(fs.readFileSync(path.join(outDir('global'), 'receipt.json'), 'utf8'));
-        let glOnGh = null;
-        try { glOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-global']); } catch { /* not pushed */ }
-        check('control: the global run committed and --accept wrote the global git config', glRec.commit && glRec.commit.ok && fs.existsSync(path.join(gHome, '.gitconfig')), JSON.stringify(glRec.commit));
-        check('a global git config changed by --accept stops the push with exit 1', r.code === 1 && glRec.pr && /changed during the run/.test(glRec.pr.reason || '') && glOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: glRec.pr, glOnGh }));
-    }
-    // A git.exe or gh.exe agy plants in the clone never runs, even with the variable that stops Windows
-    // searching the cwd first removed from the caller's environment.
-    if (process.platform === 'win32') {
-        const fakebin = path.join(root, 'fakebin');
-        fs.mkdirSync(fakebin);
-        const linkNode = (to) => { try { fs.linkSync(process.execPath, to); } catch { fs.copyFileSync(process.execPath, to); } };
-        linkNode(path.join(fakebin, 'gh.exe'));
-        const marks = path.join(root, 'bin-marks.txt');
-        const marker = path.join(root, 'bin-marker.js');
-        // Every node copy named git.exe or gh.exe records where it ran from. The one in fakebin plays gh.
-        fs.writeFileSync(marker, [
-            "const p = require('path'); const fs = require('fs');",
-            "const b = p.basename(process.execPath).toLowerCase();",
-            "if (b === 'git.exe' || b === 'gh.exe') {",
-            `  const fake = p.dirname(process.execPath).toLowerCase() === ${JSON.stringify(fakebin.toLowerCase())};`,
-            `  fs.appendFileSync(${JSON.stringify(marks)}, JSON.stringify({ exe: process.execPath, fake, token: process.env.GITHUB_TOKEN == null ? null : 'present', ghConfig: process.env.GH_CONFIG_DIR || null }) + '\\n');`,
-            "  if (fake) process.stdout.write('https://github.com/test-owner/test-repo/pull/3\\n');",
-            '  process.exit(0);',
-            '}',
-        ].join('\n') + '\n');
-        const nodeOpts = `--require ${JSON.stringify(marker.replace(/\\/g, '/'))}`;
-        const readMarks = () => (fs.existsSync(marks) ? fs.readFileSync(marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-        const inClone = (m) => m.exe.toLowerCase().startsWith(clone.toLowerCase() + path.sep);
-        git(clone, ['checkout', '-q', '-b', 'claude/agy-bins']);
-        fs.appendFileSync(path.join(clone, '.git', 'info', 'exclude'), 'git.exe\ngh.exe\n');
-        setScenario({ edit: path.join(clone, 'bins.txt'), commitMsg: 'feat: bins\n', plantBins: [[process.execPath, path.join(clone, 'git.exe')], [process.execPath, path.join(clone, 'gh.exe')]] });
-        const ghCfg = path.join(root, 'gh-config');
-        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('bins'), '--pr'], {
-            [NODEFAULT_KEY]: undefined, AUTODEV_GH_BIN: undefined, NODE_OPTIONS: nodeOpts, GH_CONFIG_DIR: ghCfg, [PATH_KEY]: fakebin + path.delimiter + process.env[PATH_KEY],
-        });
-        const runMarks = readMarks();
-        const fakeGh = runMarks.find((m) => m.fake);
-        check('control: the bins run opened its PR through the gh found on PATH', r.code === 0 && !!fakeGh && /pull\/3/.test(r.out), r.out + JSON.stringify(runMarks));
-        check('the caller runs neither the git.exe nor the gh.exe agy planted in the clone', !runMarks.some(inClone), JSON.stringify(runMarks));
-        check('gh runs with no token and with its config folder', !!fakeGh && fakeGh.token === null && fakeGh.ghConfig === ghCfg, JSON.stringify(fakeGh));
-        // Control: with the variable gone from this process, a bare-name spawn in the clone runs the planted git.exe.
-        fs.rmSync(marks, { force: true });
-        const prevNd = process.env[NODEFAULT_KEY];
-        delete process.env[NODEFAULT_KEY];
-        spawnSync('git', ['status'], { cwd: clone, encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { NODE_OPTIONS: nodeOpts }) });
-        if (prevNd != null) process.env[NODEFAULT_KEY] = prevNd;
-        check('control: without the variable a bare git spawn in the clone runs the planted git.exe', readMarks().some(inClone), JSON.stringify(readMarks()));
-        for (const b of ['git.exe', 'gh.exe']) fs.rmSync(path.join(clone, b), { force: true });
-    }
-    // A folder origin with no GitHub origin of its own cannot get a PR: refused before quota is read or agy starts.
-    const lone = repo('pr-lone', null);
-    const loneClone = path.join(root, 'pr-lone-clone');
-    git(root, ['clone', '-q', '--local', lone, loneClone]);
-    git(loneClone, ['checkout', '-q', '-b', 'claude/agy-lone']);
-    setScenario({ usageFail: true });
-    r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone'), '--pr']);
-    check('--pr whose origin leads to no GitHub repo is refused with 4 before agy starts', r.code === 4 && /REFUSED --pr: origin is the local repo .* not a GitHub repo/.test(r.out) && r.rec === null, r.out);
-    // A remote URL can carry a token: refusals print the host and path, never the user:password part.
-    git(lone, ['remote', 'add', 'origin', 'https://bot:tok-PLANTED-7731@gitlab.example/o/r.git']);
-    const lt = lib.prTarget(loneClone);
-    check('a --pr refusal prints the remote without its user:password part', !lt.ok && !/tok-PLANTED-7731|bot:/.test(lt.reason) && /https:\/\/gitlab\.example\/o\/r\.git/.test(lt.reason), JSON.stringify(lt));
-    git(lone, ['remote', 'remove', 'origin']);
-    r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone-nopr'), '--dry-run']);
-    check('the same clone without --pr is not refused for it', !/REFUSED --pr/.test(r.out), r.out);
+    const gr = repo('globalrepo', 'claude/agy-global');
+    const gHome = path.join(root, 'global-home');
+    fs.mkdirSync(gHome);
+    setScenario({ edit: path.join(gr, 'b.txt'), commitMsg: 'feat: global ok\n' });
+    r = run(['run', '--brief', brief, '--cwd', gr, '--out', outDir('global-ok')], { USERPROFILE: gHome, HOME: gHome });
+    check('control: the global-home fixture commits when nothing is planted', r.code === 0 && /committed 1 file/.test(r.out), r.out);
+    const h0g = headOf(gr);
+    setScenario({ edit: path.join(gr, 'b.txt'), commitMsg: 'feat: global\n', appendFiles: [['../global-home/.gitconfig', '\n[agy]\n\tplanted = 1\n']] });
+    r = run(['run', '--brief', brief, '--cwd', gr, '--out', outDir('global')], { USERPROFILE: gHome, HOME: gHome });
+    const glRec = JSON.parse(fs.readFileSync(path.join(outDir('global'), 'receipt.json'), 'utf8'));
+    check('control: the run wrote the global git config', fs.existsSync(path.join(gHome, '.gitconfig')));
+    check('a global git config changed during the run fails with 1 and commits nothing', r.code === 1 && glRec.commit && /changed during the run/.test(glRec.commit.reason || '') && headOf(gr) === h0g, r.out);
+}
+
+// A git.exe agy plants in the worktree never runs, even with the variable that stops Windows
+// searching the cwd first removed from the caller's environment.
+if (process.platform === 'win32') {
+    const br = repo('binsrepo', 'claude/agy-bins');
+    const marks = path.join(root, 'bin-marks.txt');
+    const marker = path.join(root, 'bin-marker.js');
+    // Every node copy named git.exe records where it ran from, then exits as a git that did nothing.
+    fs.writeFileSync(marker, [
+        "const p = require('path'); const fs = require('fs');",
+        "if (p.basename(process.execPath).toLowerCase() === 'git.exe') {",
+        `  fs.appendFileSync(${JSON.stringify(marks)}, JSON.stringify({ exe: process.execPath }) + '\\n');`,
+        '  process.exit(0);',
+        '}',
+    ].join('\n') + '\n');
+    const nodeOpts = `--require ${JSON.stringify(marker.replace(/\\/g, '/'))}`;
+    const readMarks = () => (fs.existsSync(marks) ? fs.readFileSync(marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const inRepo = (m) => m.exe.toLowerCase().startsWith(br.toLowerCase() + path.sep);
+    fs.appendFileSync(path.join(br, '.git', 'info', 'exclude'), 'git.exe\n');
+    setScenario({ edit: path.join(br, 'bins.txt'), commitMsg: 'feat: bins\n', plantBins: [[process.execPath, path.join(br, 'git.exe')]] });
+    r = run(['run', '--brief', brief, '--cwd', br, '--out', outDir('bins')], { [NODEFAULT_KEY]: undefined, NODE_OPTIONS: nodeOpts });
+    check('control: the bins run committed after agy planted git.exe', r.code === 0 && /committed 1 file/.test(r.out) && fs.existsSync(path.join(br, 'git.exe')), r.out);
+    check('the caller never runs the git.exe agy planted in the worktree', !readMarks().some(inRepo), JSON.stringify(readMarks()));
+    // Control: with the variable gone from this process, a bare-name spawn in the worktree runs the planted git.exe.
+    fs.rmSync(marks, { force: true });
+    const prevNd = process.env[NODEFAULT_KEY];
+    delete process.env[NODEFAULT_KEY];
+    spawnSync('git', ['status'], { cwd: br, encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { NODE_OPTIONS: nodeOpts }) });
+    if (prevNd != null) process.env[NODEFAULT_KEY] = prevNd;
+    check('control: without the variable a bare git spawn in the worktree runs the planted git.exe', readMarks().some(inRepo), JSON.stringify(readMarks()));
+    fs.rmSync(path.join(br, 'git.exe'), { force: true });
 }
 
 // The variable is set when agy-task loads, and a git on PATH inside the clone is refused before any git call.

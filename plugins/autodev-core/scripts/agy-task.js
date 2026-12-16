@@ -27,10 +27,10 @@
  *      file in the worktree and its local origin, and every URL read are denied.
  *   5. After the run: every tool call agy made is summarised, refused ones
  *      flagged, quota read again, and one line appended to the run log.
- *   6. Push and PR (`--pr`) are done by this script, not by agy, to the real
- *      GitHub remote: a clone's folder origin is followed to that folder's own
- *      origin, and a run whose PR cannot open is refused (4) before it starts. Only the
- *      worktree's own `claude/agy-*` branch, by explicit refspec, never main.
+ *   6. No push and no PR. agy-task commits what agy left on the worktree's
+ *      `claude/agy-*` branch and reports the sha. The coordinator reviews the
+ *      diff and pushes through merge-lock. `--pr` is refused (4): every round
+ *      of review found a new way an agy-written tree hurt once pushed unread.
  *
  * USAGE
  *   node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [options]
@@ -51,10 +51,10 @@
  *   --accept <cmd>     acceptance command: named in the prompt, then run by
  *                      agy-task in the worktree (sealed env) after agy returns.
  *                      Its exit and log go in the receipt; non-zero fails the
- *                      run and blocks --pr.
+ *                      run.
  *                      agy-task commits what agy leaves in the tree with agy's
  *                      <out>/commit-msg.txt (agy's sandbox cannot write .git).
- *   --pr               after a successful run: push the branch and open a PR
+ *   --pr               refused (exit 4): agy-task never pushes, the coordinator does
  *   --dry-run          check, seal and write the prompt, do not start agy
  * ENV
  *   AUTODEV_AGY_BIN    agy binary (a .js path runs under node; tests use a stub)
@@ -73,7 +73,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--route review|code|mechanical] [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--accept <cmd>] [--pr] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
+const USAGE = 'usage: node agy-task.js run --brief <file> --cwd <worktree> --out <dir> [--route review|code|mechanical] [--model <id>] [--timeout <s>] [--reserve <pct>] [--rules <file>] [--mcp a,b] [--accept <cmd>] [--dry-run]\n       node agy-task.js quota [--json] | policy | --help';
 const DEFAULT_MODEL = 'gemini-4-neon-medium';
 // agy 1.5.28 lists Claude Opus/Sonnet 5.5 and Gemini models, and no GPT model (`agy models`, 2026-12-11).
 const ROUTES = { review: DEFAULT_MODEL, code: 'claude-opus-5-5-medium', mechanical: 'gemini-4-hydrogen-medium' };
@@ -136,11 +136,6 @@ function resolveTool(name) {
     }
     TOOL_PATHS[name] = res;
     return res;
-}
-
-/** gh is AUTODEV_GH_BIN when the caller names one, else gh on PATH. */
-function ghTool() {
-    return process.env.AUTODEV_GH_BIN ? { ok: true, path: path.resolve(process.env.AUTODEV_GH_BIN) } : resolveTool('gh');
 }
 
 /** null when each tool resolves outside every dir agy may write, else why not: one inside could be agy's. */
@@ -495,7 +490,7 @@ function buildPrompt({ brief, rules, cwd, branch, resultFile, commitMsgFile }) {
         `When you finish, write your result to ${fwd(resultFile)} in Markdown: what you did, every command you ran with what it printed, what is left. If you are blocked, make the first line "BLOCKED: <why>".`,
         'You cannot push, open PRs, deploy, run migrations or read secrets in this run: those are refused.',
         // Measured on agy 1.5.29: the terminal sandbox denies every write under .git (index.lock), so agy cannot commit reliably.
-        `Do not run git add or git commit: the sandbox cannot write .git. Leave your changes in the working tree and write a commit message to ${fwd(commitMsgFile)} (a conventional first line, a blank line, then why the change is correct). The caller commits every change you leave, then pushes.`,
+        `Do not run git add or git commit: the sandbox cannot write .git. Leave your changes in the working tree and write a commit message to ${fwd(commitMsgFile)} (a conventional first line, a blank line, then why the change is correct). The caller commits every change you leave. Nothing is pushed from this run.`,
         '',
     ];
     if (rules) parts.push('Project rules:', '<<<RULES', rules.trim(), 'RULES>>>', '');
@@ -615,57 +610,6 @@ function appendLog(entry, env = process.env) {
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, JSON.stringify(entry) + '\n'); return file; } catch { return null; }
 }
 
-/** `text` with the user:password part of every URL in it removed: a remote URL can carry a token. */
-function redactUrl(text) { return String(text).replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, '$1'); }
-
-/** owner/name when `url` is a GitHub remote (https or ssh), else null. */
-function githubRepo(url) {
-    const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
-    return m ? `${m[1]}/${m[2]}` : null;
-}
-
-/**
- * Where --pr pushes and which GitHub repo the PR opens on: { ok, pushUrl, repo } or { ok:false, reason }.
- * The worktree is a `git clone --local`, so its origin is usually a folder. gh cannot open a PR from a
- * folder remote, so that folder's own origin is the real one, and the push goes straight to it.
- */
-function prTarget(cwd) {
-    const o = git(cwd, ['remote', 'get-url', 'origin']);
-    if (!o.ok || !o.out) return { ok: false, reason: 'the worktree has no origin remote' };
-    const direct = githubRepo(o.out);
-    // The URL, read before agy runs, not the remote name, which the push would resolve after it.
-    if (direct) return { ok: true, pushUrl: o.out, repo: direct };
-    const local = localOrigin(cwd);
-    if (!local) return { ok: false, reason: `origin ${redactUrl(o.out)} is not a GitHub repo` };
-    const up = git(local, ['remote', 'get-url', 'origin']);
-    const repo = up.ok ? githubRepo(up.out) : null;
-    if (!repo) return { ok: false, reason: `origin is the local repo ${fwd(local)}, and its own origin ${up.ok && up.out ? redactUrl(up.out) : '(none)'} is not a GitHub repo, so gh cannot open a PR. Push from that repo by hand` };
-    return { ok: true, pushUrl: up.out, repo };
-}
-
-/** Pushes the branch by explicit refspec to the real GitHub remote and opens a PR there. */
-function pushAndOpenPr(cwd, branch, target = prTarget(cwd), sha = 'HEAD') {
-    if (!BRANCH_RE.test(branch)) return { ok: false, reason: `refusing to push ${branch}` };
-    if (!target.ok) return { ok: false, reason: target.reason };
-    const ahead = git(cwd, ['rev-list', '--count', `origin/main..${sha}`]);
-    if (!ahead.ok || Number(ahead.out) < 1) return { ok: false, reason: 'the branch has no commits ahead of origin/main' };
-    const push = git(cwd, ['push', ...(target.pushUrl === 'origin' ? ['--set-upstream'] : []), target.pushUrl, `${sha}:refs/heads/${branch}`]);
-    if (!push.ok) return { ok: false, reason: `push failed: ${redactUrl(push.err.split('\n').pop())}` };
-    // --fill reads commits through a GitHub remote, which a clone of a folder does not have: name them here.
-    const title = git(cwd, ['log', '-1', '--format=%s', sha]).out || branch;
-    const body = git(cwd, ['log', '-1', '--format=%b', sha]).out;
-    const gh = ghTool();
-    if (!gh.ok) return { ok: false, reason: `gh pr create failed: ${gh.reason}` };
-    const ghBin = gh.path;
-    const args = ['pr', 'create', '--repo', target.repo, '--base', 'main', '--head', branch, '--title', title, '--body', body];
-    const [file, argv] = /\.(c|m)?js$/i.test(ghBin) ? [process.execPath, [ghBin, ...args]] : [ghBin, args];
-    // gh gets git's scrubbed environment plus its own config folder, where its login lives.
-    const ghEnv = Object.assign(gitEnv(), process.env.GH_CONFIG_DIR ? { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR } : {});
-    const pr = spawnSync(file, argv, { cwd, env: ghEnv, encoding: 'utf8', windowsHide: true, timeout: 120000 });
-    if (pr.error || pr.status !== 0) return { ok: false, reason: `gh pr create failed: ${(pr.stderr || String(pr.error || '')).trim().split('\n').pop()}` };
-    return { ok: true, url: (pr.stdout || '').trim().split('\n').pop() };
-}
-
 // ---------------------------------------------------------------------------
 // Commands.
 // ---------------------------------------------------------------------------
@@ -700,7 +644,7 @@ function configFilesUnder(dir, { maxDepth = 12, maxEntries = 20000 } = {}) {
 function gitConfigDigest(cwd, gitDir) {
     const files = GIT_CONFIG_FILES.map((rel) => path.join(gitDir, rel));
     files.push(...configFilesUnder(path.join(gitDir, 'modules')), path.join(cwd, '.gitmodules'));
-    // Git's global config steers the push as much as the repo's, and --accept is not bound by agy's denies.
+    // Git's global config steers the commit as much as the repo's.
     for (const g of gitGlobalConfigPaths()) files.push(g, path.join(g, 'config'), path.join(g, 'attributes'));
     for (const n of nestedGitEntries(cwd)) {
         files.push(n);
@@ -764,6 +708,8 @@ async function cmdRun(o) {
 
 async function cmdRunIn(o, priv) {
     for (const k of ['brief', 'cwd', 'out']) if (!o[k]) { process.stderr.write(`agy-task: run needs --${k}\n${USAGE}\n`); return 2; }
+    // agy-task commits locally and never pushes: the coordinator reviews the diff and pushes through merge-lock.
+    if (o.pr) { process.stdout.write('REFUSED --pr: agy-task never pushes or opens a PR, the coordinator reviews the commit and pushes it\n'); return 4; }
     const cwd = path.resolve(o.cwd);
     const out = path.resolve(o.out);
     let brief;
@@ -778,11 +724,6 @@ async function cmdRunIn(o, priv) {
     if (wt) { process.stdout.write(`REFUSED worktree: ${wt}\n`); return 4; }
     const unwritable = writeRefusal(cwd, '--cwd') || writeRefusal(out, '--out');
     if (unwritable) { process.stdout.write(`REFUSED path: ${unwritable}\n`); return 4; }
-    // Decided before quota is read or agy starts: a run whose PR cannot open is not worth its quota.
-    const target = o.pr ? prTarget(cwd) : null;
-    if (target && !target.ok) { process.stdout.write(`REFUSED --pr: ${target.reason}\n`); return 4; }
-    const badGh = o.pr ? toolRefusal([['gh', ghTool()]], [cwd, out]) : null;
-    if (badGh) { process.stdout.write(`REFUSED tool: ${badGh}\n`); return 4; }
     const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
     const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']).out;
 
@@ -830,8 +771,7 @@ async function cmdRunIn(o, priv) {
     const configBefore = gitConfigDigest(cwd, gitDir);
     const configMoved = () => gitConfigDigest(cwd, gitDir) !== configBefore;
     const configChanged = (done) => `a git config the caller's git reads, in ${fwd(cwd)} or the global one, changed during the run, so its settings may run commands: ${done}. Inspect it by hand`;
-    const CONFIG_MOVED_COMMIT = configChanged('nothing was committed or pushed');
-    const CONFIG_MOVED_PUSH = configChanged('the commit stays local and nothing was pushed');
+    const CONFIG_MOVED_COMMIT = configChanged('nothing was committed');
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
     if (mcp.file) fs.rmSync(mcp.file, { force: true });
     let text = '';
@@ -839,30 +779,19 @@ async function cmdRunIn(o, priv) {
     const sum = summarize(text);
     if (!fs.existsSync(resultFile) && sum.response) fs.writeFileSync(resultFile, sum.response.endsWith('\n') ? sum.response : sum.response + '\n');
     const after = readQuota(o.model);
-    let pr = null;
     let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
-    // Checked before the first git call after agy, and again before the push, because --accept runs between.
+    // Checked before the first git call after agy: a git config agy changed would steer that call.
     const configOk = !configMoved();
     const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile) : { ok: false, reason: CONFIG_MOVED_COMMIT }) : null;
     if (commit && !commit.ok) code = 1;
-    // The push sends this sha, read before --accept runs, so a commit --accept adds is never pushed unrecorded.
-    const committedHead = code === 0 ? git(cwd, ['rev-parse', 'HEAD']).out : null;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
-    if (o.pr && code === 0) {
-        const headNow = configMoved() ? null : git(cwd, ['rev-parse', 'HEAD']).out;
-        if (headNow === null) pr = { ok: false, reason: CONFIG_MOVED_PUSH };
-        else if (!committedHead || headNow !== committedHead) pr = { ok: false, reason: `HEAD moved from ${String(committedHead).slice(0, 8)} to ${headNow.slice(0, 8)} after agy-task's commit, so the branch holds commits the receipt does not list: nothing was pushed` };
-        else pr = pushAndOpenPr(cwd, branch, target, committedHead);
-    }
-    // A failed push or PR fails the run, and the receipt, run log and summary line all carry that exit.
-    if (pr && !pr.ok) code = 1;
     const receipt = {
         schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
         quotaBefore: before, quotaAfter: after.ok ? after : { ok: false, reason: after.reason },
         weeklyUsed: after.ok ? Math.round((before.weekly - after.weekly) * 10) / 10 : null,
-        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept, pr,
+        mcp: o.mcp, dopplerUnsealed: !!mcp.usesDoppler, toolCalls: sum.tools.length, refused: sum.refused, tools: sum.tools, problems: sum.problems, commit, accept,
         headAfter: configOk ? git(cwd, ['rev-parse', 'HEAD']).out : null,
     };
     fs.writeFileSync(path.join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
@@ -874,7 +803,7 @@ async function cmdRunIn(o, priv) {
         commit ? (commit.ok ? (commit.head ? `committed ${commit.files.length} file(s) as ${commit.head.slice(0, 8)}` : 'nothing left to commit') : `commit failed: ${commit.reason}`) : null,
         accept ? `acceptance exit ${accept.exit}${accept.timedOut ? ' (timed out)' : ''}, log ${accept.log}` : null,
         `receipt ${fwd(path.join(out, 'receipt.json'))}${log ? `, logged to ${fwd(log)}` : ', run log not written'}`,
-        pr ? (pr.ok ? `PR ${pr.url}` : `PR not opened: ${pr.reason}`) : null,
+        commit && commit.ok && commit.head ? `branch ${branch} at ${commit.head} is local: the coordinator reviews the diff and pushes` : null,
     ].filter(Boolean).join('\n') + '\n');
     return code;
 }
@@ -895,4 +824,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, redactUrl, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
