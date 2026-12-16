@@ -273,12 +273,17 @@ for (const line of [
     'node -e "require(1)"', 'node scripts/apply-migration.mjs', 'psql postgres://x', 'cat .env.local', 'Get-Content .env',
     'type C:\\Users\\x\\.ssh\\id_ed25519', 'iex (gc x.ps1)', 'Start-Process git -ArgumentList push',
     'cat ~/.aws/config', 'type C:\\Users\\x\\.npmrc', 'cat ~/.config/gh/hosts.yml', 'Get-Content $HOME/.claude.json', 'type C:\\Users\\x\\.docker\\config.json',
+    // The seal: a command that names a sealed variable, a quoted one-off config, gh by path. `cat docs/gh` is an accepted false positive.
+    "$env:GIT_CONFIG_COUNT='0'; git fetch", 'GIT_CONFIG_COUNT=0 npm test', 'Remove-Item env:GH_TOKEN; npm test', 'set GITHUB_TOKEN= && npm test',
+    'env -u GH_CONFIG_DIR npm test', 'unset DOPPLER_TOKEN; npm test', 'git -c "core.fsmonitor=x" status', "git -c 'core.sshCommand=x' fetch",
+    'C:\\tools\\gh.exe auth token', '/usr/bin/gh auth token', '& (Get-Command gh).Source auth token', '"gh" auth token', 'cat docs/gh',
 ]) check(`denied: ${line}`, !!denied(line));
 for (const line of [
     'git status', 'git diff --stat', 'git add src/lib/a.ts', 'git commit -F .git/msg.txt', 'git log -1 --format=%H',
     'npm run lint', 'npm run typecheck', 'npm test', 'npx vitest run src/lib/a.test.ts', 'npm run build', 'node scripts/gen-migration-manifest.mjs',
     'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src', 'npm run lighthouse', 'git log --grep=gh', 'git -C sub status', 'git commit -c HEAD -F m.txt',
     'npx vite build --config vite.config.ts', 'cat tsconfig.json', 'npx eslint --config eslint.config.mjs src',
+    'npm run gh-pages', 'node scripts/github-sync.js', 'cat docs/ghost.md',
 ]) { const d = denied(line); check(`allowed: ${line}`, !d, d && d[0]); }
 
 // Event parsing.

@@ -21,6 +21,11 @@
  *   Examples are a command built from strings, or a script agy writes and starts through an allowed
  *   `npm test` that resets the sealed variables. Untrusted repos run in WSL or a VM.
  *
+ *   The deny rules cover the seal bypasses a pattern can name: a command that names a sealed
+ *   variable, a quoted `git -c`, gh by path. What they cannot name stays out of scope as above:
+ *   names built at run time, a script that edits its own environment, gh copied under another
+ *   name, and git option spellings the patterns do not list. docs/agy-helper.md lists them.
+ *
  * WHAT IT ENFORCES, in order:
  *   1. The worktree is a git work tree on a `claude/agy-*` branch.
  *   2. Quota: `agy usage --json` is read BEFORE the run. The run is refused
@@ -106,9 +111,13 @@ const DENY_COMMANDS = [
     // git credential hands out the login the OS helper stores. A -c or --config-env flag sets a config key
     // for one command, core.sshCommand and credential.helper included. A -c value is a dotted key, so
     // `git switch -c <branch>` stays allowed.
-    ['git credential or one-off config', String.raw`(?i).*\bgit(\.exe)?\b.*\bcredential\b.*|.*\bgit(\.exe)?\b.*\s(-c\s*[a-z][a-z0-9-]*\.[^\s=]+|--config-env\b).*`],
-    // Every gh command: agy needs none, and `gh auth token` reads the OS keyring past an empty GH_CONFIG_DIR.
-    ['gh', String.raw`(?i)(.*[\s;&|("'])?gh(\.exe)?(\s.*)?`],
+    ['git credential or one-off config', String.raw`(?i).*\bgit(\.exe)?\b.*\bcredential\b.*|.*\bgit(\.exe)?\b.*\s(-c\s*["']?[a-z][a-z0-9-]*\.[^\s=]+|--config-env\b).*`],
+    // Every gh command, by name or by path: agy needs none, and `gh auth token` reads the OS keyring past an empty GH_CONFIG_DIR.
+    // `cat docs/gh` is denied too, an accepted false positive: agy reads files with its own tools.
+    ['gh', String.raw`(?i)(.*[\s;&|("'/\\])?gh(\.exe)?([\s"')].*)?`],
+    // Any command that names a variable the seal sets, to set, clear or print it: GIT_CONFIG_COUNT=0 drops the
+    // sealed credential.helper, and an empty GH_TOKEN lets gh reach the OS keyring.
+    ['the seal variables', String.raw`(?i).*\b(GIT_\w+|GH_\w+|GITHUB_TOKEN|VERCEL_TOKEN|SUPABASE_ACCESS_TOKEN|GCM_\w+|SSH_ASKPASS|DOPPLER_\w+)\b.*`],
     ['deploys', String.raw`(?i).*\b(vercel|netlify|wrangler|firebase|flyctl)(\.cmd|\.exe)?\b.*`],
     ['supabase CLI', String.raw`(?i).*\bsupabase(\.exe|\.cmd)?\b.*`],
     ['migration scripts', String.raw`(?i).*(apply-migration|push-migrations|backfill-[a-z-]+\.mjs\s+--apply|\bpsql\b|\bpg_dump\b).*`],

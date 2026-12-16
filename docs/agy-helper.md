@@ -20,6 +20,8 @@ It guards against an agy run that is prompt-injected but still inside agy's perm
 
 It does not contain an agy that escapes its own sandbox: one that writes a path its policy denies, runs a command its deny rules refuse, or uses a bypass those rules cannot express. Examples are a command built from strings, or a script agy writes and starts through an allowed `npm test` that resets the sealed variables. Untrusted repos run in WSL or a VM.
 
+The deny rules cover the seal bypasses a pattern can name. They refuse any command that names a variable the seal sets (`GIT_CONFIG_COUNT=0 npm test`, `Remove-Item env:GH_TOKEN`), a one-off `git -c` with or without quotes, and `gh` by name, by path or through `(Get-Command gh).Source`. Out of scope, as above: a variable or command name assembled at run time, a script agy writes that changes its own environment and runs through an allowed command, a copy of gh under another name, and git option spellings the patterns do not list, such as a quoted `"-c"` or an alias. The answer to those is WSL or a VM, not more patterns.
+
 ## Helper contract
 
 The caller sends a brief and a worktree and gets back a receipt.
