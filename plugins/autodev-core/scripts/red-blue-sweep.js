@@ -2290,6 +2290,7 @@ async function blue(id, opts) {
     Object.assign(result, { verdict: 'undecided', reason }, summaryOf(run, {}));
     return result;
   }
+  const priorAttempts = f.attempts || 0;
   const view = blueView(f);
   let stopped = null;
   let unreadable = false;
@@ -2307,6 +2308,11 @@ async function blue(id, opts) {
       // Blue sees the same masked path red saw, in the finding, the reproduction note and the header.
       const mask = (v) => String(v).split(String(f.path)).join(shownPath(f.path));
       const sent = maskedView(view, f.path);
+      if (!run.dryRun) {
+        // The attempt is claimed before the paid request goes out. Any failure after this line has spent it.
+        f = { ...f, attempts: priorAttempts + 1, lastAttemptAt: new Date().toISOString() };
+        writeJson(path.join(home(), 'findings', `${f.id}.json`), f);
+      }
       const text = await send(run, 'blue', BLUE_SYSTEM, `${JSON.stringify(sent, null, 2)}\n\nReproduction result: ${mask(rep.detail)}\n\n${code.numbered ? `=== ${shownPath(f.path)}\n${code.numbered}` : ''}`, { files: code.numbered ? 1 : 0, target: f.target });
       if (text === null) {
         result.verdict = 'undecided';
@@ -2336,10 +2342,11 @@ async function blue(id, opts) {
   if (!run.dryRun && !stopped) {
     const next = { ...f, blueAt: now, blueModel: run.model };
     if (unreadable) {
-      // Only an unreadable answer uses up an attempt; the finding stays open until the cap.
-      next.attempts = (f.attempts || 0) + 1;
-      next.lastAttemptAt = now;
+      // The claim already counted this attempt. The cap ends the finding as undecided.
       if (next.attempts >= BLUE_ATTEMPT_CAP) { next.status = 'undecided'; next.undecidedAt = now; next.undecidedReason = `blue gave ${next.attempts} unreadable answers`; }
+    } else if (result.verdict === 'confirm' || result.verdict === 'reject') {
+      // A readable verdict gives the attempt back, so a judged finding keeps its count.
+      next.attempts = priorAttempts;
     }
     if (result.verdict === 'confirm') { next.status = 'confirmed'; appendLedger({ kind: 'confirmed', id: f.id, target: f.target, model: run.model }); }
     if (result.verdict === 'reject') { next.status = 'rejected'; next.rejectedReason = result.reason; appendLedger({ kind: 'rejected', id: f.id, target: f.target, model: run.model, redModel: f.source }); }
