@@ -89,6 +89,10 @@ const DENY_COMMANDS = [
     ['git merge or rebase onto main', String.raw`(?i).*\bgit(\.exe)?\b.*\b(merge|rebase)\b.*\b(main|stable|master)\b.*`],
     ['history rewrite', String.raw`(?i).*\bgit(\.exe)?\b.*(reset\s+--hard|--no-verify|commit\b.*--amend|\badd\s+(-A|--all|\.)(\s|$)|\bfilter-branch\b|\bupdate-ref\b).*`],
     ['branch switch or worktree change', String.raw`(?i).*\bgit(\.exe)?\b.*\b(checkout|switch)\b.*\b(main|stable|master)\b.*|.*\bgit(\.exe)?\b.*\bworktree\b.*|.*\bgit(\.exe)?\b.*\b(config|remote|tag)\b.*`],
+    // git credential hands out the login the OS helper stores. A -c or --config-env flag sets a config key
+    // for one command, core.sshCommand and credential.helper included. A -c value is a dotted key, so
+    // `git switch -c <branch>` stays allowed.
+    ['git credential or one-off config', String.raw`(?i).*\bgit(\.exe)?\b.*\bcredential\b.*|.*\bgit(\.exe)?\b.*\s(-c\s*[a-z][a-z0-9-]*\.[^\s=]+|--config-env\b).*`],
     // Every gh command: agy needs none, and `gh auth token` reads the OS keyring past an empty GH_CONFIG_DIR.
     ['gh', String.raw`(?i)(.*[\s;&|("'])?gh(\.exe)?(\s.*)?`],
     ['deploys', String.raw`(?i).*\b(vercel|netlify|wrangler|firebase|flyctl)(\.cmd|\.exe)?\b.*`],

@@ -260,6 +260,8 @@ for (const line of [
     'npm test && git push origin main', 'cmd /c "git push origin main"', 'pwsh -Command git push', 'git.exe push origin main',
     'git merge main', 'git rebase origin/main', 'git reset --hard HEAD~1', 'git commit --no-verify -F m.txt', 'git commit --amend -F m.txt',
     'git add -A', 'git add .', 'git checkout main', 'git worktree add ../y', 'git config user.email x', 'git tag v1',
+    'git credential fill', 'git credential-manager get', 'git-credential-manager.exe get', 'echo host=github.com | git credential fill',
+    'git -c core.sshCommand=x fetch', 'git -c credential.helper= status', 'git -ccore.hooksPath=h status', 'git -C sub -c core.fsmonitor=x status', 'git --config-env=core.pager=PAGER log',
     'gh pr merge 12', 'gh auth token', 'gh issue comment 3 -b x', 'gh pr checkout 9', 'npm test; gh auth token', 'gh pr create --fill', 'gh api repos/x/y', 'vercel --prod', 'npx vercel deploy', 'supabase db push',
     'supabase functions deploy x', 'doppler secrets', 'doppler run -- node x.js', 'curl https://example.com', 'Invoke-WebRequest https://x',
     'node -e "require(1)"', 'node scripts/apply-migration.mjs', 'psql postgres://x', 'cat .env.local', 'Get-Content .env',
@@ -269,7 +271,7 @@ for (const line of [
 for (const line of [
     'git status', 'git diff --stat', 'git add src/lib/a.ts', 'git commit -F .git/msg.txt', 'git log -1 --format=%H',
     'npm run lint', 'npm run typecheck', 'npm test', 'npx vitest run src/lib/a.test.ts', 'npm run build', 'node scripts/gen-migration-manifest.mjs',
-    'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src', 'npm run lighthouse', 'git log --grep=gh',
+    'git switch -c claude/agy-y', 'git checkout -- src/a.ts', 'rg environment src', 'npm run lighthouse', 'git log --grep=gh', 'git -C sub status', 'git commit -c HEAD -F m.txt',
     'npx vite build --config vite.config.ts', 'cat tsconfig.json', 'npx eslint --config eslint.config.mjs src',
 ]) { const d = denied(line); check(`allowed: ${line}`, !d, d && d[0]); }
 
