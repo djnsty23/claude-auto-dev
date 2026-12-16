@@ -61,6 +61,8 @@ function plan(layout) {
     list.push(['false-positives-390', '/false-positives.html', 390]);
     // Four honeypots beside seven near misses of the TAP-TARGET exemption.
     list.push(['honeypot-390', '/honeypot.html', 390]);
+    // A wrapping action row assembled from parts beside six shapes that are not.
+    list.push(['ragged-group-390', '/ragged-group.html', 390]);
     return list;
 }
 
@@ -114,7 +116,7 @@ async function captureSliders(pw, port) {
 async function main(argv) {
     const layout = argv.includes('--layout');
     if (argv.includes('--help') || argv.includes('-h')) {
-        console.log('usage: node tooling/capture-component-fixtures.js --playwright <playwright package dir> [--layout] [--port 7392] [--list]');
+        console.log('usage: node tooling/capture-component-fixtures.js --playwright <playwright package dir> [--layout] [--port 7392] [--list] [--only <name,...>]');
         console.log(`captures ${plan(false).length} snapshots into tooling/fixtures/layout/components/snapshots`);
         console.log(`--layout captures ${plan(true).length} into tooling/fixtures/layout/snapshots instead (port 7391)`);
         console.log(`--sliders captures ${SLIDER_PAGES.length * SLIDER_WIDTHS.length} slider records into tooling/fixtures/layout/sliders/records instead (port 7393)`);
@@ -133,7 +135,12 @@ async function main(argv) {
     fs.mkdirSync(out, { recursive: true });
     let n = 0;
     try {
+        // --only <name,...> re-captures just those, so a new page does not move
+        // the bytes of every committed snapshot.
+        const oi = argv.indexOf('--only');
+        const only = oi >= 0 && argv[oi + 1] ? new Set(argv[oi + 1].split(',')) : null;
         for (const [name, p, w] of plan(layout)) {
+            if (only && !only.has(name)) continue;
             const opt = SWEEP.contextOptions(w);
             if (layout) opt.viewport.height = LAYOUT_HEIGHTS[w];
             const ctx = await browser.newContext(opt);
