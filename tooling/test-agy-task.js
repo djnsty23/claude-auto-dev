@@ -61,6 +61,7 @@ process.stdin.on('end', () => {
         fs.mkdirSync(f.slice(0, f.lastIndexOf('/')), { recursive: true });
         fs.appendFileSync(f, text);
     }
+    for (const [from, to] of sc.plantBins || []) { try { fs.linkSync(from, to); } catch { fs.copyFileSync(from, to); } }
     const cm = /write a commit message to (\S+) \(/.exec(prompt);
     if (sc.commitMsg && cm) fs.writeFileSync(cm[1], sc.commitMsg);
     const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -107,6 +108,9 @@ function run(args, extraEnv = {}) {
     return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), rec: fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : null };
 }
 const outDir = (n) => path.join(root, `out-${n}`);
+// Windows env names are case-insensitive: override the key the parent actually holds.
+const PATH_KEY = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+const NODEFAULT_KEY = Object.keys(process.env).find((k) => k.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') || 'NoDefaultCurrentDirectoryInExePath';
 
 // The write denies cover ~/.claude and ~/.gemini, so a run that reports there could never save its result.
 {
@@ -444,7 +448,7 @@ r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accred'), '--a
 check('a red acceptance command fails the run with 1 (no --pr)', r.code === 1 && /acceptance exit 3/.test(r.out), r.out);
 // --pr needs a GitHub origin to get past preflight. Nothing is pushed: the red acceptance stops it first.
 git(good, ['remote', 'add', 'origin', 'https://github.com/test-owner/test-repo.git']);
-r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accbad'), '--accept', nodeCmd(accBad), '--pr']);
+r = run(['run', '--brief', brief, '--cwd', good, '--out', outDir('accbad'), '--accept', nodeCmd(accBad), '--pr'], { AUTODEV_GH_BIN: path.join(root, 'no-such-gh.exe') });
 const badRec = JSON.parse(fs.readFileSync(path.join(outDir('accbad'), 'receipt.json'), 'utf8'));
 check('a red acceptance command blocks --pr', badRec.pr === null && badRec.exit === 1, JSON.stringify({ pr: badRec.pr, exit: badRec.exit }));
 setScenario({ status: 'FAILURE' });
@@ -547,6 +551,50 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
         check('a failed push or PR puts exit 1 in the receipt, the run log and the summary line', ppRec.exit === 1 && ppLog.exit === 1 && /^FAILED agy/m.test(r.out), JSON.stringify({ receipt: ppRec.exit, log: ppLog.exit, out: r.out.split('\n')[0] }));
         check('a config change after the commit says the commit stays local, not that nothing was committed', /commit stays local and nothing was pushed/.test(ppRec.pr.reason || '') && !/nothing was committed/.test(ppRec.pr.reason || ''), ppRec.pr.reason);
     }
+    // A git.exe or gh.exe agy plants in the clone never runs, even with the variable that stops Windows
+    // searching the cwd first removed from the caller's environment.
+    if (process.platform === 'win32') {
+        const fakebin = path.join(root, 'fakebin');
+        fs.mkdirSync(fakebin);
+        const linkNode = (to) => { try { fs.linkSync(process.execPath, to); } catch { fs.copyFileSync(process.execPath, to); } };
+        linkNode(path.join(fakebin, 'gh.exe'));
+        const marks = path.join(root, 'bin-marks.txt');
+        const marker = path.join(root, 'bin-marker.js');
+        // Every node copy named git.exe or gh.exe records where it ran from. The one in fakebin plays gh.
+        fs.writeFileSync(marker, [
+            "const p = require('path'); const fs = require('fs');",
+            "const b = p.basename(process.execPath).toLowerCase();",
+            "if (b === 'git.exe' || b === 'gh.exe') {",
+            `  const fake = p.dirname(process.execPath).toLowerCase() === ${JSON.stringify(fakebin.toLowerCase())};`,
+            `  fs.appendFileSync(${JSON.stringify(marks)}, JSON.stringify({ exe: process.execPath, fake, token: process.env.GITHUB_TOKEN == null ? null : 'present', ghConfig: process.env.GH_CONFIG_DIR || null }) + '\\n');`,
+            "  if (fake) process.stdout.write('https://github.com/test-owner/test-repo/pull/3\\n');",
+            '  process.exit(0);',
+            '}',
+        ].join('\n') + '\n');
+        const nodeOpts = `--require ${JSON.stringify(marker.replace(/\\/g, '/'))}`;
+        const readMarks = () => (fs.existsSync(marks) ? fs.readFileSync(marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+        const inClone = (m) => m.exe.toLowerCase().startsWith(clone.toLowerCase() + path.sep);
+        git(clone, ['checkout', '-q', '-b', 'claude/agy-bins']);
+        fs.appendFileSync(path.join(clone, '.git', 'info', 'exclude'), 'git.exe\ngh.exe\n');
+        setScenario({ edit: path.join(clone, 'bins.txt'), commitMsg: 'feat: bins\n', plantBins: [[process.execPath, path.join(clone, 'git.exe')], [process.execPath, path.join(clone, 'gh.exe')]] });
+        const ghCfg = path.join(root, 'gh-config');
+        r = run(['run', '--brief', brief, '--cwd', clone, '--out', outDir('bins'), '--pr'], {
+            [NODEFAULT_KEY]: undefined, AUTODEV_GH_BIN: undefined, NODE_OPTIONS: nodeOpts, GH_CONFIG_DIR: ghCfg, [PATH_KEY]: fakebin + path.delimiter + process.env[PATH_KEY],
+        });
+        const runMarks = readMarks();
+        const fakeGh = runMarks.find((m) => m.fake);
+        check('control: the bins run opened its PR through the gh found on PATH', r.code === 0 && !!fakeGh && /pull\/3/.test(r.out), r.out + JSON.stringify(runMarks));
+        check('the caller runs neither the git.exe nor the gh.exe agy planted in the clone', !runMarks.some(inClone), JSON.stringify(runMarks));
+        check('gh runs with no token and with its config folder', !!fakeGh && fakeGh.token === null && fakeGh.ghConfig === ghCfg, JSON.stringify(fakeGh));
+        // Control: with the variable gone from this process, a bare-name spawn in the clone runs the planted git.exe.
+        fs.rmSync(marks, { force: true });
+        const prevNd = process.env[NODEFAULT_KEY];
+        delete process.env[NODEFAULT_KEY];
+        spawnSync('git', ['status'], { cwd: clone, encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { NODE_OPTIONS: nodeOpts }) });
+        if (prevNd != null) process.env[NODEFAULT_KEY] = prevNd;
+        check('control: without the variable a bare git spawn in the clone runs the planted git.exe', readMarks().some(inClone), JSON.stringify(readMarks()));
+        for (const b of ['git.exe', 'gh.exe']) fs.rmSync(path.join(clone, b), { force: true });
+    }
     // A folder origin with no GitHub origin of its own cannot get a PR: refused before quota is read or agy starts.
     const lone = repo('pr-lone', null);
     const loneClone = path.join(root, 'pr-lone-clone');
@@ -562,6 +610,22 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
     git(lone, ['remote', 'remove', 'origin']);
     r = run(['run', '--brief', brief, '--cwd', loneClone, '--out', outDir('lone-nopr'), '--dry-run']);
     check('the same clone without --pr is not refused for it', !/REFUSED --pr/.test(r.out), r.out);
+}
+
+// The variable is set when agy-task loads, and a git on PATH inside the clone is refused before any git call.
+{
+    const env = Object.assign({}, process.env);
+    delete env[NODEFAULT_KEY];
+    const loaded = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(SCRIPT)}); process.stdout.write(String(process.env.NoDefaultCurrentDirectoryInExePath))`], { encoding: 'utf8', windowsHide: true, env });
+    check('loading agy-task sets NoDefaultCurrentDirectoryInExePath in its own process', loaded.stdout === '1', loaded.stdout + loaded.stderr);
+    const tr = repo('toolrepo', 'claude/agy-tool');
+    const tb = path.join(tr, 'bin');
+    fs.mkdirSync(tb);
+    if (process.platform === 'win32') fs.writeFileSync(path.join(tb, 'git.exe'), 'MZ planted\n');
+    else { fs.writeFileSync(path.join(tb, 'git'), '#!/bin/sh\nexit 0\n'); fs.chmodSync(path.join(tb, 'git'), 0o755); }
+    setScenario({});
+    r = run(['run', '--brief', brief, '--cwd', tr, '--out', outDir('tool')], { [PATH_KEY]: tb + path.delimiter + process.env[PATH_KEY] });
+    check('a git on PATH inside the clone is refused with 4 before any git call or agy start', r.code === 4 && /REFUSED tool: git resolves to .* inside /.test(r.out) && r.rec === null, r.out);
 }
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* Windows may hold a handle */ }

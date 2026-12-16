@@ -103,6 +103,55 @@ const DENY_COMMANDS = [
 function home(env = process.env) { return env.USERPROFILE || env.HOME || os.homedir(); }
 function sourceDir(env = process.env) { return path.resolve(env.AGY_SYNC_SOURCE || path.join(home(env), '.claude', 'autodev', 'agy')); }
 function fwd(p) { return String(p).replace(/\\/g, '/'); }
+function isInside(p, dir) {
+    const rel = path.relative(path.resolve(dir), path.resolve(p));
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+function realOr(p) { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } }
+
+// On Windows a spawn by bare name searches the child's cwd before PATH unless the PARENT sets this, and
+// agy writes the clone the caller's git runs in. The absolute tool paths below are the main guard.
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
+const TOOL_PATHS = {};
+/** The absolute path of `name` on PATH, searched from an empty temp folder so no clone can shadow it. */
+function resolveTool(name) {
+    if (TOOL_PATHS[name]) return TOOL_PATHS[name];
+    let dir = null;
+    let res;
+    try {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-task-which-'));
+        const win = process.platform === 'win32';
+        const r = win
+            ? spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'where.exe'), [name], { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 15000 })
+            : spawnSync('/bin/sh', ['-c', `command -v ${name}`], { cwd: dir, encoding: 'utf8', timeout: 15000 });
+        const lines = (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        // spawn without a shell cannot run a .cmd or .bat, so Windows takes the first real executable.
+        const hit = win ? lines.find((l) => /\.(exe|com)$/i.test(l)) : lines[0];
+        res = !r.error && r.status === 0 && hit && path.isAbsolute(hit) ? { ok: true, path: hit } : { ok: false, reason: `${name} was not found on PATH` };
+    } catch (e) {
+        res = { ok: false, reason: `${name} could not be resolved: ${e.message}` };
+    } finally {
+        if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+    }
+    TOOL_PATHS[name] = res;
+    return res;
+}
+
+/** gh is AUTODEV_GH_BIN when the caller names one, else gh on PATH. */
+function ghTool() {
+    return process.env.AUTODEV_GH_BIN ? { ok: true, path: path.resolve(process.env.AUTODEV_GH_BIN) } : resolveTool('gh');
+}
+
+/** null when each tool resolves outside every dir agy may write, else why not: one inside could be agy's. */
+function toolRefusal(tools, dirs) {
+    for (const [name, t] of tools) {
+        if (!t.ok) return t.reason;
+        const d = dirs.find((x) => isInside(t.path, x) || isInside(realOr(t.path), realOr(x)));
+        if (d) return `${name} resolves to ${fwd(t.path)}, inside ${fwd(d)}, which agy may write. Put the real ${name} first on PATH`;
+    }
+    return null;
+}
 
 function parseArgs(argv) {
     const o = { cmd: null, brief: null, cwd: null, out: null, model: null, route: 'review', timeout: 1800, reserve: 15, rules: null, mcp: [], accept: null, pr: false, dryRun: false, json: false, help: false };
@@ -383,9 +432,11 @@ function gitEnv(env = process.env) {
  */
 function git(cwd, args, { trim = true } = {}) {
     let hooks = null;
+    const bin = resolveTool('git');
+    if (!bin.ok) return { ok: false, out: '', err: bin.reason };
     try {
         hooks = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-task-no-hooks-'));
-        const r = spawnSync('git', ['-c', `core.hooksPath=${fwd(hooks)}`, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env: gitEnv() });
+        const r = spawnSync(bin.path, ['-c', `core.hooksPath=${fwd(hooks)}`, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env: gitEnv() });
         const out = r.stdout || '';
         return { ok: !r.error && r.status === 0, out: trim ? out.trim() : out, err: (r.stderr || String(r.error || '')).trim() };
     } catch (e) {
@@ -592,10 +643,14 @@ function pushAndOpenPr(cwd, branch, target = prTarget(cwd)) {
     // --fill reads commits through a GitHub remote, which a clone of a folder does not have: name them here.
     const title = git(cwd, ['log', '-1', '--format=%s']).out || branch;
     const body = git(cwd, ['log', '-1', '--format=%b']).out;
-    const ghBin = process.env.AUTODEV_GH_BIN || 'gh';
+    const gh = ghTool();
+    if (!gh.ok) return { ok: false, reason: `gh pr create failed: ${gh.reason}` };
+    const ghBin = gh.path;
     const args = ['pr', 'create', '--repo', target.repo, '--base', 'main', '--head', branch, '--title', title, '--body', body];
     const [file, argv] = /\.(c|m)?js$/i.test(ghBin) ? [process.execPath, [ghBin, ...args]] : [ghBin, args];
-    const pr = spawnSync(file, argv, { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    // gh gets git's scrubbed environment plus its own config folder, where its login lives.
+    const ghEnv = Object.assign(gitEnv(), process.env.GH_CONFIG_DIR ? { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR } : {});
+    const pr = spawnSync(file, argv, { cwd, env: ghEnv, encoding: 'utf8', windowsHide: true, timeout: 120000 });
     if (pr.error || pr.status !== 0) return { ok: false, reason: `gh pr create failed: ${(pr.stderr || String(pr.error || '')).trim().split('\n').pop()}` };
     return { ok: true, url: (pr.stdout || '').trim().split('\n').pop() };
 }
@@ -693,6 +748,9 @@ async function cmdRun(o) {
     try { brief = fs.readFileSync(o.brief, 'utf8'); } catch { process.stderr.write(`agy-task: cannot read the brief ${o.brief}\n`); return 2; }
     if (!brief.trim()) { process.stderr.write('agy-task: the brief is empty\n'); return 2; }
     if (o.rules) { try { rules = fs.readFileSync(o.rules, 'utf8'); } catch { process.stderr.write(`agy-task: cannot read the rules ${o.rules}\n`); return 2; } }
+    // Checked before the first git call: a git on PATH inside the clone or --out is one agy could have written.
+    const badGit = toolRefusal([['git', resolveTool('git')]], [cwd, out]);
+    if (badGit) { process.stdout.write(`REFUSED tool: ${badGit}\n`); return 4; }
     const wt = worktreeRefusal(cwd);
     if (wt) { process.stdout.write(`REFUSED worktree: ${wt}\n`); return 4; }
     const unwritable = writeRefusal(cwd, '--cwd') || writeRefusal(out, '--out');
@@ -700,6 +758,8 @@ async function cmdRun(o) {
     // Decided before quota is read or agy starts: a run whose PR cannot open is not worth its quota.
     const target = o.pr ? prTarget(cwd) : null;
     if (target && !target.ok) { process.stdout.write(`REFUSED --pr: ${target.reason}\n`); return 4; }
+    const badGh = o.pr ? toolRefusal([['gh', ghTool()]], [cwd, out]) : null;
+    if (badGh) { process.stdout.write(`REFUSED tool: ${badGh}\n`); return 4; }
     const branch = git(cwd, ['symbolic-ref', '--short', 'HEAD']).out;
     const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']).out;
 
@@ -797,4 +857,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`agy-task: ${e && e.stack || e}\n`); process.exitCode = 2; });
 
-module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, redactUrl, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
+module.exports = { ROUTES, parseArgs, parseUsage, quotaRefusal, groupFor, sealEnv, policySettings, envFiles, localOrigin, CREDENTIAL_PATHS, gitEnv, nestedGitEntries, resolveTool, toolRefusal, worktreeRefusal, buildPrompt, summarize, writeMcp, killTree, pushAndOpenPr, prTarget, githubRepo, redactUrl, DENY_COMMANDS, BRANCH_RE, SEAL_VALUE };
