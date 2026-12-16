@@ -249,6 +249,7 @@ check('the policy keeps writes to the worktree and --out only', settings && sett
     check('the policy denies each .env* file in the worktree by path', ps.deny.includes('read_file(' + fp(clone, '.env.local') + ')') && ps.deny.includes('read_file(' + fp(clone, 'pkg', '.env') + ')'), JSON.stringify(ps.deny.filter((d) => /\.env/.test(d))));
     check('the policy denies the .env* files of the local repo the clone came from', ps.deny.includes('read_file(' + fp(upstream, '.env.production') + ')'), JSON.stringify(ps.deny.filter((d) => /\.env/.test(d))));
     check('the .env walk skips node_modules', !ps.deny.some((d) => d.includes('node_modules')));
+    check('the policy denies agy writes to the .git of the local repo the clone came from', ps.deny.includes('write_file(' + fp(upstream, '.git') + ')'), JSON.stringify(ps.deny.filter((d) => d.startsWith('write_file('))));
 }
 
 // The deny regexes, as agy applies them: ^(?:pattern)$ over the full line.

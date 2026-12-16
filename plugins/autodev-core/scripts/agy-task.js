@@ -341,6 +341,13 @@ function nestedGitEntries(cwd, { maxDepth = 8, maxEntries = 50000 } = {}) {
     return found.sort();
 }
 
+/** The git dir of a local origin: the origin itself when it is bare, else its .git. */
+function originGitDirs(origin) {
+    if (!origin) return [];
+    const bare = fs.existsSync(path.join(origin, 'HEAD')) && fs.existsSync(path.join(origin, 'objects'));
+    return [bare ? origin : path.join(origin, '.git')];
+}
+
 /** The local repo a git clone --local came from, or null when origin is a URL or missing. */
 function localOrigin(cwd) {
     const u = git(cwd, ['remote', 'get-url', 'origin']);
@@ -406,6 +413,8 @@ function policySettings({ cwd, out, mcp = [], env = process.env }) {
                 // One agy creates during the run changes the config digest, which stops the commit.
                 ...nestedGitEntries(cwd).map((p) => `write_file(${fwd(p)})`),
                 `write_file(${fwd(path.join(path.resolve(cwd), '.gitmodules'))})`,
+                // The repo the clone came from: hooks or config planted in its .git run for whoever works there next.
+                ...originGitDirs(origin).map((p) => `write_file(${fwd(p)})`),
             ],
         },
     };
