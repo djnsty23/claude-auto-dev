@@ -717,7 +717,9 @@ async function cmdRun(o) {
     const eventsFile = path.join(out, 'events.jsonl');
     const configBefore = gitConfigDigest(cwd, gitDir);
     const configMoved = () => gitConfigDigest(cwd, gitDir) !== configBefore;
-    const CONFIG_MOVED = `the git config in ${fwd(gitDir)} changed during the run, so its settings may run commands: nothing was committed or pushed. Inspect it by hand`;
+    const configChanged = (done) => `a git config under ${fwd(cwd)} changed during the run, so its settings may run commands: ${done}. Inspect it by hand`;
+    const CONFIG_MOVED_COMMIT = configChanged('nothing was committed or pushed');
+    const CONFIG_MOVED_PUSH = configChanged('the commit stays local and nothing was pushed');
     const r = await runAgy({ args, input, cwd, env, timeoutMs: (o.timeout + 60) * 1000, eventsFile });
     if (mcp.file) fs.rmSync(mcp.file, { force: true });
     let text = '';
@@ -729,11 +731,13 @@ async function cmdRun(o) {
     let code = r.error ? 2 : sum.ok && fs.existsSync(resultFile) ? 0 : 1;
     // Checked before the first git call after agy, and again before the push, because --accept runs between.
     const configOk = !configMoved();
-    const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile) : { ok: false, reason: CONFIG_MOVED }) : null;
+    const commit = code === 0 ? (configOk ? commitLeftChanges(cwd, commitMsgFile) : { ok: false, reason: CONFIG_MOVED_COMMIT }) : null;
     if (commit && !commit.ok) code = 1;
     const accept = o.accept && code === 0 ? runAccept(o.accept, cwd, env, out, o.timeout) : null;
     if (accept && accept.exit !== 0) code = 1;
-    if (o.pr && code === 0) pr = configMoved() ? { ok: false, reason: CONFIG_MOVED } : pushAndOpenPr(cwd, branch, target);
+    if (o.pr && code === 0) pr = configMoved() ? { ok: false, reason: CONFIG_MOVED_PUSH } : pushAndOpenPr(cwd, branch, target);
+    // A failed push or PR fails the run, and the receipt, run log and summary line all carry that exit.
+    if (pr && !pr.ok) code = 1;
     const receipt = {
         schema: 1, at: new Date().toISOString(), cwd: fwd(cwd), branch, model: o.model, durationMs: Date.now() - started,
         exit: code, agyStatus: sum.status, agyExit: r.status, timedOut: r.timedOut, overflow: r.overflow, spawnError: r.error,
@@ -753,7 +757,7 @@ async function cmdRun(o) {
         `receipt ${fwd(path.join(out, 'receipt.json'))}${log ? `, logged to ${fwd(log)}` : ', run log not written'}`,
         pr ? (pr.ok ? `PR ${pr.url}` : `PR not opened: ${pr.reason}`) : null,
     ].filter(Boolean).join('\n') + '\n');
-    return code === 0 && pr && !pr.ok ? 1 : code;
+    return code;
 }
 
 async function main(argv = process.argv.slice(2)) {

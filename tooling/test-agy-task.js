@@ -525,6 +525,9 @@ check('acceptance does not run when agy itself failed', r.code === 1 && !fs.exis
         try { ppOnGh = git(gh, ['rev-parse', '--verify', 'refs/heads/claude/agy-prepush']); } catch { /* not pushed */ }
         check('control: the pre-push run committed locally and its acceptance passed', ppRec.commit && ppRec.commit.ok && ppRec.accept && ppRec.accept.exit === 0 && git(clone, ['rev-parse', 'HEAD']) !== h0p, JSON.stringify({ commit: ppRec.commit, accept: ppRec.accept && ppRec.accept.exit }));
         check('a git config changed by --accept stops the push and the PR, and the run fails with 1', r.code === 1 && ppRec.pr && ppRec.pr.ok === false && /changed during the/.test(ppRec.pr.reason || '') && ppOnGh === null && !fs.existsSync(ghRec), JSON.stringify({ code: r.code, pr: ppRec.pr, ppOnGh }));
+        const ppLog = JSON.parse(fs.readFileSync(runLog, 'utf8').trim().split('\n').pop());
+        check('a failed push or PR puts exit 1 in the receipt, the run log and the summary line', ppRec.exit === 1 && ppLog.exit === 1 && /^FAILED agy/m.test(r.out), JSON.stringify({ receipt: ppRec.exit, log: ppLog.exit, out: r.out.split('\n')[0] }));
+        check('a config change after the commit says the commit stays local, not that nothing was committed', /commit stays local and nothing was pushed/.test(ppRec.pr.reason || '') && !/nothing was committed/.test(ppRec.pr.reason || ''), ppRec.pr.reason);
     }
     // A folder origin with no GitHub origin of its own cannot get a PR: refused before quota is read or agy starts.
     const lone = repo('pr-lone', null);
