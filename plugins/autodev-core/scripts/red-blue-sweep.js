@@ -2035,7 +2035,14 @@ async function liveFindings(run, target) {
 function saveFinding(f) {
   const file = path.join(home(), 'findings', `${f.id}.json`);
   const prior = readJson(file, null);
-  if (prior && prior.status !== 'rejected') return { finding: prior, isNew: false };
+  // A finding the layers find again keeps its status, whatever it is (open,
+  // confirmed, rejected, blocked, refused, undecided). Only its last-seen time
+  // moves. Reopening a rejected finding would send blue, a paid call, every scan.
+  if (prior) {
+    const seen = { ...prior, lastSeen: new Date().toISOString() };
+    writeJson(file, seen);
+    return { finding: seen, isNew: false };
+  }
   // A finding is written to disk too, so it gets the same scan as a payload.
   const leaves = [];
   const collect = (x) => { if (typeof x === 'string') leaves.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(collect); };
