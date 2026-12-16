@@ -359,6 +359,18 @@ check('a clean tree commits nothing and stays exit 0', r.code === 0 && clRec.com
     check('the caller\'s git passes no token to a planted filter', seen.length > 0 && seen.every((s) => s.gh === null && s.key === null && s.dp === null), JSON.stringify(seen));
     const ge = lib.gitEnv({ PATH: 'p', PATHEXT: '.EXE', GITHUB_TOKEN: 'x', GH_HOST: 'x', MY_PAT: 'x', ANTHROPIC_API_KEY: 'x', DOPPLER_PROJECT: 'x', DB_PASSWORD: 'x', GIT_DIR: 'x', HOME: 'h' });
     check('gitEnv keeps PATH, PATHEXT and HOME and drops every credential name', JSON.stringify(Object.keys(ge).sort()) === JSON.stringify(['HOME', 'PATH', 'PATHEXT']), JSON.stringify(ge));
+    // Connection strings: by name, and by a user:password URL under any name. Each value is planted, never real.
+    const credUrl = (scheme) => `${scheme}://u${':'}planted@host.invalid/x`; // built here, so no scanner reads a credential URL in the source
+    const conn = {
+        DATABASE_URL: credUrl('postgres'), POSTGRES_URL: 'x', POSTGRES_PRISMA_URL: 'x', PGPASSWORD: 'x', REDIS_URL: 'x', KV_URL: credUrl('redis'),
+        MONGODB_URI: 'x', MONGO_URL: 'x', MYSQL_URL: 'x', DIRECT_DB_URL: 'x', APP_CONNECTION_STRING: 'x', BROKER: credUrl('amqp'),
+        PATH: 'p', HOME: 'h', SITE_URL: 'https://example.invalid/a', NEXT_PUBLIC_API_URL: 'https://api.example.invalid', HTTP_PORT: '80',
+    };
+    const keep = ['HOME', 'HTTP_PORT', 'NEXT_PUBLIC_API_URL', 'PATH', 'SITE_URL'];
+    const sealed = lib.sealEnv(conn, path.join(root, 'seal-conn'));
+    const geConn = lib.gitEnv(conn);
+    check('sealEnv drops every connection string and keeps plain URLs', Object.keys(conn).every((k) => keep.includes(k) === (k in sealed)), JSON.stringify(Object.keys(conn).filter((k) => keep.includes(k) !== (k in sealed))));
+    check('gitEnv drops every connection string and keeps plain URLs', JSON.stringify(Object.keys(geConn).sort()) === JSON.stringify(keep), JSON.stringify(Object.keys(geConn).sort()));
 }
 
 // agy may not write .git, and a git config that changed during the run stops the commit before git reads it.

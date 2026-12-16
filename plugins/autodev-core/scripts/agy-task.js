@@ -189,6 +189,16 @@ function quotaRefusal(q, reserve) {
 
 const SECRET_NAME = /(TOKEN|SECRET|PASSW(OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|SESSION_?KEY|(^|_)PAT$|(^|_)DSN$)/i;
 const SECRET_PREFIX = /^(DOPPLER_|GH_|GITHUB_|VERCEL_|SUPABASE_|AWS_|NPM_CONFIG__AUTH|STRIPE_|OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_API)/i;
+// Connection strings carry their password inline: DATABASE_URL, REDIS_URL, MONGODB_URI, PGPASSWORD and the like.
+const CONN_NAME = /(DATABASE_URL|(^|_)DB_URL$|(^|_)URI$|CONNECTION_?STRING|(^|_)CONN_?STR$)/i;
+const CONN_PREFIX = /^(POSTGRES|PG(PASSWORD|PASSFILE|USER|HOST|DATABASE|SERVICE)|REDIS|MONGO|MYSQL|MARIADB|DATABASE_)/i;
+// Any other variable whose value is a URL with a user:password part, whatever its name.
+const CRED_URL = /^[a-z][a-z0-9+.-]*:\/\/[^\s/@]*:[^\s/@]*@/i;
+
+/** True when the variable is a credential by its name or by a password inside a URL value. */
+function isSecretVar(k, v) {
+    return SECRET_NAME.test(k) || SECRET_PREFIX.test(k) || CONN_NAME.test(k) || CONN_PREFIX.test(k) || (typeof v === 'string' && CRED_URL.test(v.trim()));
+}
 const SEAL_VALUE = 'sealed-by-agy-task';
 
 /**
@@ -202,7 +212,7 @@ function sealEnv(env, sealDir, { keepDoppler = false } = {}) {
     for (const [k, v] of Object.entries(env)) {
         if (typeof v !== 'string') continue;
         if (keepDoppler && k === 'DOPPLER_CONFIG_DIR') { out[k] = v; continue; }
-        if (SECRET_NAME.test(k) || SECRET_PREFIX.test(k)) continue;
+        if (isSecretVar(k, v)) continue;
         if (/^GIT_/i.test(k)) continue; // an inherited GIT_DIR or GIT_CONFIG_* would steer git elsewhere
         out[k] = v;
     }
@@ -351,8 +361,8 @@ const GIT_SCRUB = /(TOKEN|KEY|SECRET|PASSWORD|DOPPLER|ANTHROPIC|^GH_|^GITHUB_|(^
 
 /** The parent environment minus credentials, and minus anything that steers git to another repo. */
 function gitEnv(env = process.env) {
-    return Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)
-        && !GIT_SCRUB.test(k) && !SECRET_NAME.test(k) && !SECRET_PREFIX.test(k)));
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|CEILING_DIRECTORIES)$/i.test(k)
+        && !GIT_SCRUB.test(k) && !isSecretVar(k, v)));
 }
 
 /**
