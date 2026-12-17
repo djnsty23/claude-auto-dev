@@ -46,9 +46,16 @@ ev = lines().map((l) => JSON.parse(l));
 check('a blocked ask records blocked on the operator with the host id', silent(r) && ev.length === 2
     && ev[1].state === 'blocked' && ev[1].blockedOn === 'operator' && ev[1].ask === 'Merge it?' && ev[1].hostId === HOST);
 
-r = run(wrap({}, { cwd: path.resolve(__dirname, '..') }));
+// A fixture checkout, not this repo: the coverage sandbox copies the tree
+// without its .git, and a real checkout's branch is whatever is checked out.
+const checkout = path.join(root, 'fixture-repo');
+fs.mkdirSync(path.join(checkout, '.git'), { recursive: true });
+fs.mkdirSync(path.join(checkout, 'src'), { recursive: true });
+fs.writeFileSync(path.join(checkout, '.git', 'HEAD'), 'ref: refs/heads/feature-x\n');
+r = run(wrap({}, { cwd: path.join(checkout, 'src') }));
 ev = lines().map((l) => JSON.parse(l));
-check('a cwd inside a git checkout adds repo and branch', silent(r) && ev.length === 3 && typeof ev[2].repoName === 'string');
+check('a cwd inside a git checkout adds repo and branch', silent(r) && ev.length === 3
+    && ev[2].repoName === 'fixture-repo' && ev[2].branch === 'feature-x', JSON.stringify(ev[2]));
 
 const n = lines().length;
 for (const [name, input] of [

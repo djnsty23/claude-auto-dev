@@ -178,6 +178,20 @@ function cli(args, env) {
     const bad = cli(['claim', '--paths', 'x', '--as', 'nobody'], env);
     check('a claim without a real id exits 1', bad.status === 1);
 }
+{
+    // Explicit claims in the conflict scan: a fresh claim holds with no live
+    // presence, a claim past the live window holds only while its owner is live.
+    const now = Date.parse('2026-12-17T12:00:00Z');
+    const fresh1 = new Date(now - 60e3).toISOString();
+    const stale = new Date(now - 3 * 3600e3).toISOString();
+    const st = { claims: { 'path:src/a': { [host(1)]: { seq: 1, at: fresh1 } }, 'path:src/a/b.js': { [host(2)]: { seq: 2, at: stale } } } };
+    check('a stale claim with no live owner is not held', L.findConflicts(st, [], now).length === 0);
+    const pres = [{ owner: host(2), live: true }];
+    const live = L.findConflicts(st, pres, now);
+    check('a stale claim whose owner is live still conflicts', live.length === 1 && live[0].key === 'path:src/a', JSON.stringify(live));
+    st.claims['path:src/a/b.js'][host(2)].at = fresh1;
+    check('two fresh overlapping claims conflict with no presence at all', L.findConflicts(st, [], now).length === 1);
+}
 
 // ---- status CLI
 {

@@ -66,8 +66,8 @@ let phaseTag = null;
 try { phaseTag = require('../scripts/phase-tag.js'); } catch { phaseTag = null; }
 // Repo and branch from the .git files alone, for the fleet ledger's implicit
 // branch claim. A missing module records neither.
-let gitHead = () => ({ repo: null, repoName: null, branch: null });
-try { gitHead = require('../scripts/git-head.js').gitHead; } catch { /* optional */ }
+let gitHead = null;
+try { gitHead = require('../scripts/git-head.js').gitHead; } catch { gitHead = null; }
 
 const FLEET_DIR = process.env.AUTODEV_FLEET_DIR || path.join(claudePaths.configDir(), 'fleet');
 const DIR = path.join(FLEET_DIR, 'sessions');
@@ -171,7 +171,7 @@ function main() {
         const host = process.env.CLAUDE_CODE_HOST_SESSION_ID;
         if (typeof host === 'string' && HOST_RE.test(host)) rec.hostId = host;
         if (typeof payload.model === 'string') rec.model = payload.model.slice(0, 80);
-        if (rec.cwd) {
+        if (rec.cwd && gitHead) {
             const g = gitHead(rec.cwd);
             rec.repo = g.repo;
             rec.repoName = g.repoName;
