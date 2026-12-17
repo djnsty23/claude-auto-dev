@@ -731,7 +731,7 @@
     "test-session-register.js": {
       "isolation": "parallel",
       "reason": "reviewed 2026-12-06: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "911053531b65033bcaa855e114b75ff9f13dee2c480d13f47c64fea69c2e3c7b"
+      "sha256": "940b734b84a074721749e4e419b1f122375cf4b7ea7c61f632b06a66b2c743ad"
     },
     "test-session-start-compact.js": {
       "isolation": "parallel",

@@ -1207,6 +1207,15 @@
     },
     {
       "plugin": "autodev-core",
+      "file": "fleet-ledger-hook.js",
+      "events": [
+        "PostToolUse(mcp__ccd_turn__wrap_up)"
+      ],
+      "kind": "harness",
+      "because": "The host keeps each session's recap, ask and blocked flag inside that session, so a coordinator can learn them only by waking and reading every transcript."
+    },
+    {
+      "plugin": "autodev-core",
       "file": "post-tool-typecheck.js",
       "events": [
         "PostToolUse(Write|Edit)"
