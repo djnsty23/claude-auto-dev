@@ -103,6 +103,15 @@ if (args[0] === 'api') {
         out({ encoding: 'base64', content: Buffer.from(st.basePkg).toString('base64') });
         return;
     }
+    if ((m = /^repos\\/[^/]+\\/[^/]+\\/actions\\/runs\\/([0-9]+)(\\/artifacts)?(\\?.*)?$/.exec(p))) {
+        if (st.runDown) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
+        const run = st.runs && st.runs[m[1]];
+        if (!run) { process.stderr.write('gh: Not Found (HTTP 404)\\n'); process.exitCode = 1; return; }
+        if (m[2]) { out({ total_count: (run.artifacts || []).length, artifacts: run.artifacts || [] }); return; }
+        const { artifacts, ...rest } = run;
+        out(rest);
+        return;
+    }
     if ((m = /\\/commits\\/([0-9a-f]{40})$/.exec(p))) { out({ sha: m[1], commit: { tree: { sha: st.trees[m[1]] } } }); return; }
 }
 if (args[0] === 'pr' && args[1] === 'merge') {
@@ -1184,6 +1193,109 @@ async function main() {
         const t12ev = mergeEv(t12.file);
         check('H12. a padded receipt model and vendor and a padded --builder-model are stored trimmed',
             t12.exit === 0 && t12ev.length === 1 && shape(t12ev[0], { reviewerVendor: 'google', builderModel: 'claude-opus-5-5' }), show(t12));
+    }
+
+    // -----------------------------------------------------------------------
+    // I. The gate run: a receipt from GitHub Actions counts only when the run
+    // that uploaded it concluded success, was the full-gate dispatch in --repo,
+    // and gated --head.
+    // -----------------------------------------------------------------------
+    {
+        const RUN_ID = '987654321';
+        const RUN_REF = `${REPO}#${RUN_ID}`;
+        const runOf = (over = {}) => ({
+            id: Number(RUN_ID), status: 'completed', conclusion: 'success', event: 'workflow_dispatch',
+            head_sha: HEAD, path: '.github/workflows/full-gate-dispatch.yml@refs/heads/main',
+            repository: { full_name: REPO }, artifacts: [], ...over,
+        });
+        const stateWith = (run) => writeState({ runs: { [RUN_ID]: run } });
+        // The receipt the dispatch workflow writes: the head, then the run, then the gate.
+        let receiptNo = 0;
+        const actionsReceipt = (lines) => {
+            const f = path.join(root, `actions-receipt-${++receiptNo}.log`);
+            fs.writeFileSync(f, `${HEAD}\n${lines}> gate\ngate-receipt: exit 0\n`);
+            return f;
+        };
+        const LINE_RECEIPT = actionsReceipt(`gate-run: ${RUN_REF}\n`);
+        const PLAIN_RECEIPT = actionsReceipt('');
+        const runArgs = (receipt, extra = []) => ['--gate-receipt', receipt, ...extra];
+        const merged = (who) => calls(who).some((c) => c.what.startsWith('pr merge'));
+        const readRun = (who) => calls(who).some((c) => c.what.toLowerCase() === `api repos/${REPO}/actions/runs/${RUN_ID}`.toLowerCase());
+        const refused = (r, who, re) => r.exit === 1 && !merged(who) && re.test(r.err) && lockGone();
+
+        // In process: the reference parser.
+        check('I0. parseGateRun reads OWNER/NAME#ID and rejects anything else',
+            JSON.stringify(ml.parseGateRun(RUN_REF)) === JSON.stringify({ repo: REPO, id: RUN_ID })
+            && [null, '', 'Acme/Widget', 'Acme/Widget#', 'Acme/Widget#0', 'Acme/Widget#12x', 'Acme#12', 'a/b/c#1'].every((v) => ml.parseGateRun(v) === null));
+
+        let r = runSync(stateWith(runOf()), 'i1', runArgs(PLAIN_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I1. --gate-run naming a successful dispatch run on --head merges, after reading the run',
+            r.exit === 0 && merged('i1') && readRun('i1'), detail(r));
+
+        r = runSync(stateWith(runOf()), 'i1b', runArgs(LINE_RECEIPT));
+        check('I1b. a "gate-run:" line in the receipt alone makes merge-lock read the run, and a success run merges',
+            r.exit === 0 && merged('i1b') && readRun('i1b'), detail(r));
+
+        r = runSync(stateWith(runOf({ head_sha: sha('7'), artifacts: [{ name: `gate-receipt-${HEAD}`, expired: false }] })), 'i2',
+            runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I2. a dispatch run on another ref tip is bound to --head by its gate-receipt-<head> artifact and merges',
+            r.exit === 0 && merged('i2'), detail(r));
+
+        // The real defect: the receipt says exit 0, the run failed.
+        r = runSync(stateWith(runOf({ conclusion: 'failure' })), 'i3', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I3. a receipt that says exit 0 is refused when its run concluded failure',
+            refused(r, 'i3', /concluded "failure", not success/), detail(r));
+
+        r = runSync(stateWith(runOf({ head_sha: sha('7'), artifacts: [{ name: `gate-receipt-${sha('7')}`, expired: false }] })), 'i4',
+            runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        const r4b = runSync(stateWith(runOf({ head_sha: sha('7'), artifacts: [{ name: `gate-receipt-${HEAD}`, expired: true }] })), 'i4b',
+            runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I4. a run on another sha with no unexpired gate-receipt-<head> artifact is refused (another head, or expired)',
+            refused(r, 'i4', /did not gate --head/) && refused(r4b, 'i4b', /did not gate --head/), `${detail(r)} | ${detail(r4b)}`);
+
+        r = runSync(writeState({ runDown: true, runs: { [RUN_ID]: runOf() } }), 'i5', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        const r5b = runSync(writeState({ runs: {} }), 'i5b', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I5. a gh error or a missing run is INDETERMINATE (exit 2) and merges nothing',
+            r.exit === 2 && /INDETERMINATE/.test(r.err) && !merged('i5') && lockGone()
+            && r5b.exit === 2 && !merged('i5b') && lockGone(), `${detail(r)} | ${detail(r5b)}`);
+
+        r = runSync(stateWith(runOf({ path: '.github/workflows/ci.yml@refs/heads/main' })), 'i6', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I6. a run of another workflow is refused', refused(r, 'i6', /not \.github\/workflows\/full-gate-dispatch\.yml/), detail(r));
+
+        r = runSync(stateWith(runOf({ event: 'push' })), 'i7', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I7. a run not triggered by workflow_dispatch is refused', refused(r, 'i7', /not workflow_dispatch/), detail(r));
+
+        r = runSync(stateWith(runOf()), 'i8', runArgs(PLAIN_RECEIPT, ['--gate-run', `Other/Fork#${RUN_ID}`]));
+        const r8b = runSync(stateWith(runOf({ repository: { full_name: 'Other/Fork' } })), 'i8b', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I8. a run in another repository is refused, by its name or by what the API says',
+            refused(r, 'i8', /is not in --repo/) && !readRun('i8') && refused(r8b, 'i8b', /belongs to "Other\/Fork"/), `${detail(r)} | ${detail(r8b)}`);
+
+        r = runSync(stateWith(runOf()), 'i9', runArgs(LINE_RECEIPT, ['--gate-run', `${REPO}#111`]));
+        const r9b = runSync(stateWith(runOf()), 'i9b', runArgs(actionsReceipt(`gate-run: ${RUN_REF}\ngate-run: ${REPO}#111\n`)));
+        const r9c = runSync(stateWith(runOf()), 'i9c', runArgs(actionsReceipt('gate-run: nonsense\n')));
+        check('I9. a flag that disagrees with the line, two different lines, or a malformed line is refused',
+            refused(r, 'i9', /disagrees with the receipt/) && refused(r9b, 'i9b', /2 different gate runs/)
+            && refused(r9c, 'i9c', /malformed line/), `${detail(r)} | ${detail(r9b)} | ${detail(r9c)}`);
+
+        r = runSync(stateWith(runOf({ status: 'in_progress', conclusion: null })), 'i10', runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I10. a run that has not completed is refused', refused(r, 'i10', /is in_progress, not completed/), detail(r));
+
+        const spawnI11 = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--gate-run', RUN_REF,
+            '--fast-lane-receipt', path.join(root, 'none.json'), '--review-receipt', REVIEW], { encoding: 'utf8', env: env(stateWith(runOf()), 'i11'), windowsHide: true });
+        r = { exit: spawnI11.status, out: spawnI11.stdout || '', err: spawnI11.stderr || '' };
+        check('I11. --gate-run without --gate-receipt (beside --fast-lane-receipt) is refused',
+            r.exit === 1 && !merged('i11') && /--gate-run goes with --gate-receipt only/.test(r.err), detail(r));
+
+        r = runSync(writeState(), 'i12');
+        check('I12. a local receipt with no gate run merges as before and reads no run',
+            r.exit === 0 && merged('i12') && !calls('i12').some((c) => c.what.includes('/actions/runs/')), detail(r));
+
+        // A gate-run line in an earlier run of the log does not reach the last one.
+        const earlier = path.join(root, 'actions-receipt-earlier.log');
+        fs.writeFileSync(earlier, `${HEAD}\ngate-run: ${REPO}#111\n> gate\ngate-receipt: exit 1\n${HEAD}\n> gate\ngate-receipt: exit 0\n`);
+        r = runSync(writeState(), 'i13', runArgs(earlier));
+        check('I13. a gate-run line from an earlier run in the log is not read for the last run',
+            r.exit === 0 && merged('i13') && !calls('i13').some((c) => c.what.includes('/actions/runs/')), detail(r));
     }
 
     fs.rmSync(root, { recursive: true, force: true });
