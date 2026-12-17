@@ -308,7 +308,8 @@ function brainRoute(sessionId) {
 
 /**
  * Record a held ask in the fleet ledger, so the Brain sees it at rank 2 without
- * reading this session. The session's next wrap_up status replaces it. A fixture
+ * reading this session. The recap-only wrap_up the hold asks for keeps it: only
+ * a Brain ack, a CLI status or a new ask replaces it. A fixture
  * id writes nothing, and any failure is swallowed: the hold above must still fire.
  */
 function ledgerHeld(sessionId, what) {
@@ -325,10 +326,10 @@ function ledgerHeld(sessionId, what) {
     } catch { /* the ledger never decides whether a hold fires */ }
 }
 
-function heldAsk(name, what, sessionId) {
+function heldAsk(name, what, sessionId, detail) {
     const state = activeAway();
     if (!state) return 0;
-    ledgerHeld(sessionId, `held while away: ${what}`);
+    ledgerHeld(sessionId, `held while away: ${detail || what}`);
     const mins = Math.max(0, Math.round((state.msRemaining || 0) / 60000));
     const redo = name === WRAP_UP
         ? 'Send wrap_up again with the recap alone: no ask, no actions, no blocked.\n'
@@ -363,7 +364,8 @@ function main(raw) {
     const input = (payload && (payload.tool_input || payload.toolInput)) || {};
     if (name !== 'AskUserQuestion') {
         const what = typeof input === 'object' ? askIn(name, input) : null;
-        return what ? heldAsk(name, what, payload.session_id) : 0;
+        const detail = name === WRAP_UP && typeof input.ask === 'string' && input.ask.trim() ? input.ask.trim() : null;
+        return what ? heldAsk(name, what, payload.session_id, detail) : 0;
     }
 
     const questions = input.questions;
