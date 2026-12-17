@@ -283,6 +283,11 @@ function normPath(p) {
     return s;
 }
 
+// True when one normalised cwd is the other or sits inside it, by whole segments.
+function sameCheckout(a, b) {
+    return a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+}
+
 function overlaps(a, b) {
     if (a === b) return true;
     if (a.startsWith('path:') && b.startsWith('path:')) return a.startsWith(b + '/') || b.startsWith(a + '/');
@@ -313,8 +318,10 @@ function findConflicts(st, pres, now = Date.now()) {
             const a = held[i], b = held[j];
             if (a.owner === b.owner || !overlaps(a.key, b.key)) continue;
             // Two sessions in one checkout (a side session in its parent's
-            // worktree) share the branch by design: not a conflict.
-            if (a.cwd !== undefined && b.cwd !== undefined && a.cwd && a.cwd === b.cwd) continue;
+            // worktree, or in a subfolder of it) share the branch by design:
+            // not a conflict. git refuses one branch in two worktrees, so a
+            // nested cwd is almost always this case.
+            if (a.cwd && b.cwd && sameCheckout(a.cwd, b.cwd)) continue;
             const owners = [a.owner, b.owner].sort();
             const key = a.key.length <= b.key.length ? a.key : b.key;
             const id = `${key}|${owners.join('|')}`;

@@ -62,7 +62,8 @@ claim is live while its owner is live in presence, or for two hours after it was
 
 - **Implicit branch claim.** Every live session on a non-trunk branch holds `branch:<repo>#<branch>`.
   Two live sessions on one branch in different checkouts are a conflict nobody had to declare. Two
-  sessions in one checkout (a side session in its parent's folder) are not. An implicit conflict ranks
+  sessions in one checkout (a side session in its parent's folder or in a subfolder of it) are not. An
+  implicit conflict ranks
   3, so it shows in the digest but never wakes the Brain.
 - **Explicit claims.** `claim --paths a,b` or `claim --topic x`. Path claims overlap on prefix. `claim`
   exits 3 when a live owner already holds an overlapping key, unless `--force`. A forced claim records
@@ -121,7 +122,9 @@ replaces it, so the question never vanishes before the Brain answers it.
 
 **Stale needs a turn boundary.** A session counts as stale only when its last transcript write came more
 than two minutes after its last Stop beat, so a turn is running, and is 30 minutes or more old. With no
-Stop beat nothing is stale, since an idle session also keeps its transcript quiet.
+Stop beat nothing is stale, since an idle session also keeps its transcript quiet. The known gap: a turn
+that hangs within two minutes of its Stop beat never reads as stale. It ranks 5 and wakes nobody, so the
+cost is a missed hint, not a missed block.
 
 ## Activation
 

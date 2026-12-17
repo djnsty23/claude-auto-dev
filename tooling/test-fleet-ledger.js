@@ -171,6 +171,10 @@ function cli(args, env) {
     rec(2, '/r/wt/a/');
     check('two sessions in one checkout are no conflict', !L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
     check('the same-cwd pair records no conflict event', !lines(d).some((l) => l.includes('"type":"conflict"')));
+    rec(2, '/r/wt/a/plugins/core');
+    check('a session in a subfolder of the checkout is no conflict', !L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
+    rec(2, '/r/wt/ab');
+    check('a sibling folder sharing a name prefix is still a conflict', L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
 }
 {
     // A recorded conflict settles once fewer than two owners still hold the key.
@@ -205,6 +209,14 @@ function cli(args, env) {
     L.digest({ d, all: true, peek: true });
     const ids = lines(d).filter((l) => l.includes('"type":"conflict"'));
     check('a nested forced claim logs one conflict, not two', ids.length === 1, ids.join('\n'));
+    // The other direction: the holder has the shorter key, the forced claim the longer one.
+    const { d: d2 } = fresh();
+    const env2 = { AUTODEV_LEDGER_DIR: d2 };
+    cli(['claim', '--paths', 'src/a', '--as', host(1)], env2);
+    cli(['claim', '--paths', 'src/a/b.js', '--as', host(2), '--force'], env2);
+    L.digest({ d: d2, all: true, peek: true });
+    const ev2 = lines(d2).filter((l) => l.includes('"type":"conflict"')).map((l) => JSON.parse(l));
+    check('a forced longer claim records the shorter key', ev2.length === 1 && !String(ev2[0].id).includes('b.js'), JSON.stringify(ev2));
 }
 {
     // The recap-only wrap_up the hold demands keeps the hold at rank 2.
@@ -217,6 +229,19 @@ function cli(args, env) {
     L.append({ type: 'status', source: 'wrap_up', sessionId: id(1), state: 'idle', recap: 'next turn', ask: null, blocked: false, blockedOn: null, held: false }, d);
     const t2 = L.digest({ d, all: true, peek: true }).text;
     check('after a Brain ack the next wrap_up replaces the hold', !/\[R2\]/.test(t2) && t2.includes('next turn'), t2);
+    check('after a Brain ack the held question is gone', !t2.includes('ship it?'), t2);
+    // A wrap_up that carries its own ask or block replaces the hold.
+    const held = (dir) => L.append({ type: 'status', source: 'held-ask', sessionId: id(1), state: 'blocked', blocked: true, held: true, blockedOn: 'brain', ask: 'held while away: ship it?' }, dir);
+    const { d: d3 } = fresh();
+    held(d3);
+    L.append({ type: 'status', source: 'wrap_up', sessionId: id(1), state: 'idle', recap: 'r', ask: 'which colour?', blocked: false, blockedOn: null, held: false }, d3);
+    const t3 = L.digest({ d: d3, all: true, peek: true }).text;
+    check('a wrap_up with a new ask replaces the hold', t3.includes('which colour?') && !t3.includes('ship it?'), t3);
+    const { d: d4 } = fresh();
+    held(d4);
+    L.append({ type: 'status', source: 'wrap_up', sessionId: id(1), state: 'blocked', recap: 'stuck on a login', ask: null, blocked: true, blockedOn: null, held: false }, d4);
+    const t4 = L.digest({ d: d4, all: true, peek: true }).text;
+    check('a blocked wrap_up replaces the hold', /\[R3\]/.test(t4) && !t4.includes('ship it?'), t4);
     const { d: d2 } = fresh();
     L.append({ type: 'status', source: 'held-ask', sessionId: id(1), state: 'blocked', blocked: true, held: true, blockedOn: 'brain', ask: 'q' }, d2);
     L.append({ type: 'status', source: 'cli', sessionId: id(1), state: 'working', ask: null, blocked: false, blockedOn: null, held: false }, d2);
