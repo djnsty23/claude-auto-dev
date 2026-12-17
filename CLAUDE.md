@@ -72,7 +72,7 @@ State no skill, agent or hook-event counts here: they go stale silently. Count o
 
 Readers must distinguish **all five** states, not boolean truthiness and not stop at four. Use `summarise()` in `plugins/autodev-core/scripts/prd-states.js`, including its `unrecognised` bucket. Change this table and the parser together for new states.
 
-`stop-auto-check.js` blocks turn end while work is pending. Escapes: explicit auto-exit, flag older than 2h, missing/unparseable PRD, idle one-shot marker, or drift-audited long-untouched stories.
+`stop-auto-check.js` blocks turn end while work is pending. Escapes: auto-exit, a flag over 2h old, missing/unparseable PRD, idle one-shot, drift-audited stale stories, or 3 no-progress blocks.
 
 ### Hooks run on every turn
 

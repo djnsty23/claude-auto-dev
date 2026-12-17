@@ -875,6 +875,115 @@ for (const [label, prd, expected] of [
     for (const f of [big, small]) { try { fs.unlinkSync(f); } catch { /* best effort */ } }
 }
 
+// ------------------------------- NP: the no-progress release on stop_hook_active
+//
+// `[measured 2026-12-18]` a session in auto edited six files, moved no story,
+// and this hook blocked it nine times running until the harness cap ended the
+// turn. The hook now counts stops that arrive with stop_hook_active set while
+// the story `passes` fingerprint and the git HEAD are unchanged. Stop 1 is a
+// fresh block, stops 2 and 3 are the first and second no-progress stops and
+// still block, and stop 4, the THIRD no-progress stop, approves. Three blocks
+// in a row at most, as scripts/mission-queue.js does.
+{
+    const cp = require('child_process');
+    const git = (dir, ...args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+        '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd: dir, encoding: 'utf8' });
+    const THREE = () => ({ stories: {
+        'NP-1': { title: 'a', passes: null },
+        'NP-2': { title: 'b', passes: null },
+        'NP-3': { title: 'c', passes: null },
+    } });
+    const RELEASE = /No progress across 3 blocked stops/;
+    const stop = (dir, cfg, sid, active) => {
+        const { r, decision } = run(dir, { session_id: sid, stop_hook_active: active }, cfg);
+        return { kind: decision ? decision.decision : 'none', stderr: r.stderr || '', stdout: r.stdout || '' };
+    };
+    const kinds = (xs) => xs.map((x) => x.kind).join(',');
+
+    // NP1: the third no-progress stop approves, and says why on one line.
+    {
+        const dir = project({ auto: true, prd: THREE() });
+        const cfg = path.join(TMP, 'cfg-np1');
+        const seq = [stop(dir, cfg, 'np1', false), stop(dir, cfg, 'np1', true), stop(dir, cfg, 'np1', true), stop(dir, cfg, 'np1', true)];
+        check('NP1: fresh, then two no-progress stops block: ' + kinds(seq.slice(0, 3)), kinds(seq.slice(0, 3)) === 'block,block,block');
+        check('NP1: the third no-progress stop approves', seq[3].kind === 'approve');
+        const lines = seq[3].stderr.split('\n').filter(Boolean);
+        check('NP1: the release writes exactly one stderr line, naming the reason',
+            seq[3].kind !== 'none' && lines.length === 1 && RELEASE.test(lines[0]));
+        check('NP1: the release leaves auto on', exists(dir, 'auto-active'));
+        let files = [];
+        try { files = fs.readdirSync(path.join(cfg, 'autodev', 'stop-notes')); } catch { /* stays empty */ }
+        check('NP1: the count lives in the profile, keyed by session', files.some((f) => /^np1\..*\.noprogress\.json$/.test(f)));
+        check('NP1: and nothing of it lands in the project .claude/',
+            !fs.readdirSync(path.join(dir, '.claude')).some((f) => f.includes('noprogress')));
+    }
+
+    // NP2: progress resets the count, both kinds of it.
+    {
+        const dir = project({ auto: true, prd: THREE() });
+        const cfg = path.join(TMP, 'cfg-np2');
+        const before = [stop(dir, cfg, 'np2', false), stop(dir, cfg, 'np2', true), stop(dir, cfg, 'np2', true)];
+        const prd = THREE();
+        prd.stories['NP-1'].passes = true;
+        fs.writeFileSync(path.join(dir, 'prd.json'), JSON.stringify(prd));
+        const after = [stop(dir, cfg, 'np2', true), stop(dir, cfg, 'np2', true), stop(dir, cfg, 'np2', true), stop(dir, cfg, 'np2', true)];
+        check('NP2: control, three blocks before the story moved: ' + kinds(before), kinds(before) === 'block,block,block');
+        check('NP2: a passes change resets the count: the stop that would have released blocks, '
+            + 'and the release comes three no-progress stops later: ' + kinds(after), kinds(after) === 'block,block,block,approve');
+
+        const repo = project({ auto: true, prd: THREE() });
+        const rcfg = path.join(TMP, 'cfg-np2-head');
+        let ready = false;
+        try {
+            git(repo, 'init', '-q');
+            git(repo, 'add', 'prd.json');
+            git(repo, 'commit', '-q', '-m', 'init');
+            ready = true;
+        } catch { /* ready stays false */ }
+        check('NP2: control, the HEAD fixture is a repo', ready && git(repo, 'rev-parse', '--show-toplevel').trim() !== '');
+        const h1 = [stop(repo, rcfg, 'np2h', false), stop(repo, rcfg, 'np2h', true), stop(repo, rcfg, 'np2h', true)];
+        try { git(repo, 'commit', '-q', '--allow-empty', '-m', 'work'); } catch { /* the check below fails */ }
+        const h2 = [stop(repo, rcfg, 'np2h', true), stop(repo, rcfg, 'np2h', true), stop(repo, rcfg, 'np2h', true), stop(repo, rcfg, 'np2h', true)];
+        check('NP2: a new commit resets the count too: ' + kinds(h1) + ' | ' + kinds(h2),
+            kinds(h1) === 'block,block,block' && kinds(h2) === 'block,block,block,approve');
+    }
+
+    // NP3: another session in the same project keeps its own count.
+    {
+        const dir = project({ auto: true, prd: THREE() });
+        const cfg = path.join(TMP, 'cfg-np3');
+        const a = [stop(dir, cfg, 'npA', false), stop(dir, cfg, 'npA', true), stop(dir, cfg, 'npA', true)];
+        // Session B's own flag: the plain one was claimed by A on its first stop.
+        fs.writeFileSync(path.join(dir, '.claude', 'auto-active.npB'), '');
+        const b = stop(dir, cfg, 'npB', true);
+        const aRelease = stop(dir, cfg, 'npA', true);
+        check('NP3: control, session A blocked three times: ' + kinds(a), kinds(a) === 'block,block,block');
+        check('NP3: session B, same project and fingerprint, blocks on its first no-progress-shaped stop', b.kind === 'block' && !RELEASE.test(b.stderr));
+        check('NP3: and B did not reset A: A still releases on its next stop', aRelease.kind === 'approve' && RELEASE.test(aRelease.stderr));
+    }
+
+    // NP4: without stop_hook_active the hook never releases early.
+    {
+        const dir = project({ auto: true, prd: THREE() });
+        const cfg = path.join(TMP, 'cfg-np4');
+        const seq = [];
+        for (let i = 0; i < 6; i++) seq.push(stop(dir, cfg, 'np4', false));
+        check('NP4: six stops without stop_hook_active all block: ' + kinds(seq), kinds(seq) === 'block,block,block,block,block,block');
+        const mid = [stop(dir, cfg, 'np4', true), stop(dir, cfg, 'np4', true), stop(dir, cfg, 'np4', false), stop(dir, cfg, 'np4', true)];
+        check('NP4: a stop without it restarts the count: ' + kinds(mid), kinds(mid) === 'block,block,block,block');
+    }
+
+    // NP5: a block that does not release says exactly what it said before.
+    {
+        const dir = project({ auto: true, prd: THREE() });
+        const cfg = path.join(TMP, 'cfg-np5');
+        const fresh = stop(dir, cfg, 'np5', false);
+        const repeat = stop(dir, cfg, 'np5', true);
+        check('NP5: a counted no-progress block adds nothing to stderr or stdout',
+            fresh.kind === 'block' && repeat.kind === 'block' && repeat.stderr === fresh.stderr && repeat.stdout === fresh.stdout);
+    }
+}
+
 // ---------------------------------------------------------------- report
 
 let pass = 0, fail = 0, skipped = 0;
