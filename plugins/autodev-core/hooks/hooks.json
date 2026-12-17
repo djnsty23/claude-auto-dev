@@ -149,6 +149,17 @@
         ]
       },
       {
+        "matcher": "mcp__ccd_turn__wrap_up",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/fleet-ledger-hook.js"],
+            "timeout": 3
+          }
+        ]
+      },
+      {
         "matcher": "Write|Edit",
         "hooks": [
           {

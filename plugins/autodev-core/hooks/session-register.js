@@ -64,11 +64,16 @@ try { claudePaths = require('../scripts/claude-paths.js'); } catch { process.exi
 // records no phase rather than costing the session its registry record.
 let phaseTag = null;
 try { phaseTag = require('../scripts/phase-tag.js'); } catch { phaseTag = null; }
+// Repo and branch from the .git files alone, for the fleet ledger's implicit
+// branch claim. A missing module records neither.
+let gitHead = () => ({ repo: null, repoName: null, branch: null });
+try { gitHead = require('../scripts/git-head.js').gitHead; } catch { /* optional */ }
 
 const FLEET_DIR = process.env.AUTODEV_FLEET_DIR || path.join(claudePaths.configDir(), 'fleet');
 const DIR = path.join(FLEET_DIR, 'sessions');
 const RETAIN_DAYS = 7;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HOST_RE = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readPayload() {
     try {
@@ -93,7 +98,7 @@ function readRecord(file) {
 
 // Write-then-rename, so a reader never parses a half-written record.
 function writeRecord(file, rec) {
-    const tmp = file + '.tmp';
+    const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(rec) + '\n', 'utf8');
     fs.renameSync(tmp, file);
 }
@@ -161,6 +166,17 @@ function main() {
             endedAt: null,
             endReason: null,
         };
+        // The desktop host id survives /clear and names the session the app
+        // shows, so the fleet ledger keys ownership on it.
+        const host = process.env.CLAUDE_CODE_HOST_SESSION_ID;
+        if (typeof host === 'string' && HOST_RE.test(host)) rec.hostId = host;
+        if (typeof payload.model === 'string') rec.model = payload.model.slice(0, 80);
+        if (rec.cwd) {
+            const g = gitHead(rec.cwd);
+            rec.repo = g.repo;
+            rec.repoName = g.repoName;
+            rec.branch = g.branch;
+        }
         if (event === 'SessionStart') {
             // A start after an end is the same session resumed: it is live again.
             if (!rec.startedAt) rec.startedAt = now;

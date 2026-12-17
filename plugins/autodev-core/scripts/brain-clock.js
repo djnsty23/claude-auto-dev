@@ -82,6 +82,7 @@
 //   BRAIN_CLOCK_UNATTENDED_WORKER  unattended-worker.js (default: beside this file)
 //   BRAIN_CLOCK_BRAIN_JUDGE  brain-judge.js (default: beside this file), "off" skips it
 //   BRAIN_CLOCK_WORKER_RECONCILE  worker-reconcile.js (default: beside this file), "off" skips it
+//   BRAIN_CLOCK_LEDGER       "off" skips the fleet-ledger wake check (<CLAUDE_DIR>/autodev/ledger)
 //   AUTODEV_MISSIONS_DIR     <claude dir>/autodev/missions, as mission-queue.js reads it
 //   BRAIN_CLOCK_STALL_MIN    60, minutes a mission with pending work may sit idle
 //   BRAIN_CLOCK_PS           Git's MSYS ps (default: found beside git), "off" means absent.
@@ -1229,6 +1230,11 @@ function tick(opts, now) {
     try { observers = observeScheduled(now); } catch (e) { observers = { events: [], line: `observers: COULD-NOT-RUN ${String(e && e.message || e).slice(0, 300)}`, save: null }; }
     events.push(...observers.events);
     lines.push(observers.line);
+    // The fleet ledger wakes the Brain by mail only for rank 1-2 items, under its own TTL and daily cap.
+    // It reads this clock's own Claude dir, so a fixture CLAUDE_DIR never reaches the real ledger.
+    if (process.env.BRAIN_CLOCK_LEDGER !== "off") {
+      try { lines.push(require("./fleet-ledger.js").wakeCheck({ d: path.join(AUTODEV, "ledger"), now: started }).line); } catch (e) { lines.push(`ledger: COULD-NOT-CHECK ${String(e && e.message || e).slice(0, 200)}`); }
+    }
     // Acting runs after the observe pass and cannot break it: an act failure is one line, not a failed pass.
     let act = null;
     if (a.caps) {

@@ -48,7 +48,7 @@ const startPayload = (fleet, extra) => Object.assign({
 // The suite itself may run under a config dir, a headless flag or a worker code;
 // every case starts from none of them and sets only what it asserts.
 function run(args, input, fleet, envExtra) {
-    const env = Object.assign({}, process.env, { AUTODEV_FLEET_DIR: fleet });
+    const env = Object.assign({}, process.env, { AUTODEV_FLEET_DIR: fleet, AUTODEV_LEDGER_DIR: path.join(fleet, 'ledger') });
     delete env.CLAUDE_CONFIG_DIR;
     delete env.AUTODEV_HEADLESS;
     delete env.AUTODEV_WORKER_CODE;
@@ -80,7 +80,7 @@ try {
     }
 
     // ---- 2. SessionStart writes a full record ------------------------------
-    const FIELDS = ['sessionId', 'configDir', 'cwd', 'pid', 'headless', 'workerCode', 'phase', 'transcriptPath', 'startedAt', 'refreshedAt', 'endedAt', 'endReason'];
+    const FIELDS = ['sessionId', 'configDir', 'cwd', 'pid', 'headless', 'workerCode', 'phase', 'transcriptPath', 'startedAt', 'refreshedAt', 'endedAt', 'endReason', 'hostId', 'repo', 'repoName', 'branch'];
     {
         const fleet = freshFleet();
         const before = Date.now();
@@ -242,6 +242,7 @@ try {
         // The other direction: the real heartbeat module, pointed at this fixture,
         // must neither read sessions/ as a heartbeat nor prune it.
         process.env.AUTODEV_FLEET_DIR = fleet;
+        process.env.AUTODEV_LEDGER_DIR = path.join(fleet, 'ledger');
         const hb = require(path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'fleet-heartbeat.js'));
         check('  control: fleet-heartbeat.js DIR is this fixture', hb.DIR === fleet, hb.DIR);
         hb.prune();

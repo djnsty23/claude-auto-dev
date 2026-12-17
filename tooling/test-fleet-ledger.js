@@ -1,0 +1,244 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * test-fleet-ledger.js - the fleet ledger's fold, ranking, budget, cursor,
+ * claims and wake policy (plugins/autodev-core/scripts/fleet-ledger.js).
+ *
+ * Every case runs in a private ledger dir and a private fleet dir, so the
+ * operator's ledger is never read or written.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const SCRIPT = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'fleet-ledger.js');
+const L = require(SCRIPT);
+
+let fails = 0;
+function check(name, cond, detail) {
+    if (cond) console.log(`  ok   ${name}`);
+    else { fails++; console.log(`  FAIL ${name}${detail ? `\n       ${detail}` : ''}`); }
+}
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-ledger-test-'));
+let n = 0;
+function fresh() {
+    n += 1;
+    const d = path.join(root, `case-${n}`);
+    const fleet = path.join(d, 'fleet');
+    fs.mkdirSync(path.join(fleet, 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ fleetDirs: [fleet] }));
+    return { d, fleet };
+}
+const id = (k) => `${String(k).padStart(8, '0')}-aaaa-4bbb-8ccc-dddddddddddd`;
+const host = (k) => `local_${id(k)}`;
+const lines = (d) => { try { return fs.readFileSync(path.join(d, 'events.jsonl'), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+
+function cli(args, env) {
+    return spawnSync(process.execPath, [SCRIPT, ...args], {
+        encoding: 'utf8', timeout: 20000,
+        env: Object.assign({}, process.env, { CLAUDE_CODE_HOST_SESSION_ID: '', CLAUDE_CODE_SESSION_ID: '' }, env),
+    });
+}
+
+// ---- append and fold
+{
+    const { d } = fresh();
+    check('append writes one line', L.append({ type: 'status', sessionId: id(1), state: 'working', recap: 'a' }, d) && lines(d).length === 1);
+    L.append({ type: 'status', sessionId: id(1), recap: 'x'.repeat(1000) }, d);
+    const ev = JSON.parse(lines(d)[1]);
+    check('long text is clipped to its field cap', ev.recap.length === 240 && ev.recap.endsWith('~'));
+    check('an oversized line is refused, not truncated', L.append({ type: 'status', sessionId: id(1), blob: 'y'.repeat(5000) }, d) === false && lines(d).length === 2);
+    check('append never throws on an unwritable dir', L.append({ type: 'status' }, path.join(d, 'events.jsonl', 'sub')) === false);
+    const st = L.fold(d);
+    check('fold keeps the latest status and the earlier state', st.sessions[id(1)].state === 'working' && st.sessions[id(1)].recap.length === 240 && st.maxSeq === 2);
+}
+{
+    const { d } = fresh();
+    L.append({ type: 'status', sessionId: id(1), state: 'idle' }, d);
+    fs.appendFileSync(path.join(d, 'events.jsonl'), 'not json\n');
+    L.append({ type: 'status', sessionId: id(2), state: 'idle' }, d);
+    fs.appendFileSync(path.join(d, 'events.jsonl'), '{"type":"status","sessionId":"' + id(3));
+    const st = L.fold(d);
+    check('a malformed line still takes a seq', st.sessions[id(2)].seq === 3);
+    check('a partial last line is left for the next fold', !st.sessions[id(3)] && st.maxSeq === 3);
+}
+{
+    const { d } = fresh();
+    L.append({ type: 'status', sessionId: id(1), state: 'idle' }, d);
+    L.fold(d, { writeSnapshot: true });
+    L.append({ type: 'status', sessionId: id(2), state: 'working' }, d);
+    const a = L.fold(d);
+    check('fold from a snapshot sees later lines', a.sessions[id(1)] && a.sessions[id(2)] && a.maxSeq === 2);
+    fs.writeFileSync(path.join(d, 'snapshot.json'), JSON.stringify({ gen: 0, bytes: 999999, lines: 9, state: { sessions: {} } }));
+    const b = L.fold(d);
+    check('a snapshot past the end of the log is rebuilt from zero', b.sessions[id(1)] && b.maxSeq === 2);
+    fs.writeFileSync(path.join(d, 'snapshot.json'), '{broken');
+    check('a malformed snapshot is rebuilt from zero', L.fold(d).maxSeq === 2);
+    fs.writeFileSync(path.join(d, 'snapshot.json'), JSON.stringify({ gen: 0, bytes: 5, lines: 1, state: { sessions: {} } }));
+    check('a snapshot not on a line boundary is rebuilt', Object.keys(L.fold(d).sessions).length === 2);
+}
+{
+    const { d } = fresh();
+    L.append({ type: 'status', hostId: host(1), sessionId: id(1), state: 'working' }, d);
+    L.append({ type: 'status', hostId: host(1), sessionId: id(9), state: 'idle' }, d);
+    const st = L.fold(d);
+    check('the host id is the owner across a cli id change', Object.keys(st.sessions).length === 1 && st.sessions[host(1)].state === 'idle');
+    L.append({ type: 'status', sessionId: 'worker-cli', state: 'idle' }, d);
+    check('a fixture id owns nothing', Object.keys(L.fold(d).sessions).length === 1);
+}
+
+// ---- ranking, budget, cursor
+{
+    const { d } = fresh();
+    L.append({ type: 'status', sessionId: id(1), state: 'working', recap: 'plain work' }, d);
+    L.append({ type: 'status', sessionId: id(2), state: 'blocked', blocked: true, blockedOn: 'operator', ask: 'Merge?' }, d);
+    L.append({ type: 'status', sessionId: id(3), state: 'blocked', held: true, blockedOn: 'brain', ask: 'held' }, d);
+    L.append({ type: 'status', sessionId: id(4), state: 'done-unverified', recap: 'shipped' }, d);
+    const r = L.digest({ d, all: true, peek: true });
+    const body = r.text.split('\n').slice(1, -1);
+    check('ranks print in order R2, R3, R4, R6', /^\[R2\]/.test(body[0]) && /^\[R3\]/.test(body[1]) && /^\[R4\]/.test(body[2]) && /^\[R6\]/.test(body[3]), r.text);
+    check('ranks 1-3 print the full owner id', body[0].includes(id(3)) && body[1].includes(id(2)));
+    check('the footer counts dropped and open items', /^-- dropped=0 open-older=0 wakes-unread=0/.test(r.text.split('\n').pop()));
+    check('a digest logs its cost', lines(d).length === 4 && fs.readFileSync(path.join(d, 'digest-cost.jsonl'), 'utf8').trim().split('\n').length === 1);
+}
+{
+    const { d } = fresh();
+    for (let i = 1; i <= 40; i++) L.append({ type: 'status', sessionId: id(i), state: 'working', recap: `recap ${i} ${'z'.repeat(150)}` }, d);
+    L.append({ type: 'status', sessionId: id(99), held: true, blockedOn: 'brain', ask: 'held ask' }, d);
+    const r = L.digest({ d, reader: 'brain', budget: 120 });
+    check('the budget drops rank 3+ items', r.dropped > 30 && r.tokens <= 200, `tokens=${r.tokens} dropped=${r.dropped}`);
+    check('rank 2 always prints under any budget', /\[R2\].*held ask/.test(r.text));
+    const cur = JSON.parse(fs.readFileSync(path.join(d, 'cursors', 'brain.json'), 'utf8')).seq;
+    const minDropped = Math.min(...r.items.filter((x) => !new RegExp('#' + x.seq + '\\b').test(r.text)).map((x) => x.seq));
+    check('the cursor stops before the oldest dropped item', cur === minDropped - 1, `cursor=${cur} minDropped=${minDropped}`);
+    const r2 = L.digest({ d, reader: 'brain', budget: 100000 });
+    const droppedSeqs = r.items.filter((x) => !new RegExp('#' + x.seq + '\\b').test(r.text)).map((x) => x.seq);
+    check('the next read picks up what was dropped', droppedSeqs.length === r.dropped && droppedSeqs.every((q) => new RegExp('#' + q + '\\b').test(r2.text)), r2.text.slice(0, 300));
+    const r3 = L.digest({ d, reader: 'brain' });
+    check('a read with nothing new prints only head and footer', r3.text.split('\n').length === 2, r3.text);
+    check('a peek never moves the cursor', (() => {
+        L.append({ type: 'status', sessionId: id(5), state: 'blocked', ask: 'new' }, d);
+        L.digest({ d, reader: 'brain', peek: true });
+        return /ask:"new"/.test(L.digest({ d, reader: 'brain', peek: true }).text);
+    })());
+}
+{
+    const { d } = fresh();
+    L.append({ type: 'status', sessionId: id(1), state: 'blocked', ask: 'q' }, d);
+    L.append({ type: 'ack', target: 1, acted: true }, d);
+    const r = L.digest({ d, all: true, peek: true });
+    check('an acked status drops to rank 6', /\[R6\]/.test(r.text) && !/\[R3\]/.test(r.text), r.text);
+}
+
+// ---- presence and conflicts
+{
+    const { d, fleet } = fresh();
+    const now = Date.now();
+    const rec = (k, branch, extra) => fs.writeFileSync(path.join(fleet, 'sessions', `${k}.json`), JSON.stringify(Object.assign({
+        sessionId: id(k), hostId: host(k), pid: 0, startedAt: new Date(now).toISOString(),
+        refreshedAt: new Date(now).toISOString(), repo: '/r/.git', repoName: 'r', branch,
+    }, extra || {})));
+    rec(1, 'feat/x');
+    rec(2, 'feat/x');
+    rec(3, 'main');
+    rec(4, 'main');
+    rec(5, 'feat/x', { endedAt: new Date(now).toISOString() });
+    const pres = L.presence([fleet], now);
+    check('presence marks recent records live and ended ones not', pres.filter((p) => p.live).length === 4);
+    const r = L.digest({ d, all: true, peek: true, now });
+    const conflicts = r.text.split('\n').filter((l) => l.startsWith('[R1]'));
+    check('two live sessions on one branch are one conflict', conflicts.length === 1 && conflicts[0].includes('feat/x'), r.text);
+    check('sessions on main are no conflict', !r.text.includes('#main'));
+    L.digest({ d, all: true, peek: true, now });
+    check('a conflict is recorded once', lines(d).filter((l) => l.includes('"type":"conflict"')).length === 1);
+    const seq = lines(d).findIndex((l) => l.includes('"type":"conflict"')) + 1;
+    L.append({ type: 'ack', target: seq, acted: false }, d);
+    check('an acked conflict leaves the digest', !L.digest({ d, all: true, peek: true, now }).text.includes('[R1]'));
+}
+{
+    const { d } = fresh();
+    const env = { AUTODEV_LEDGER_DIR: d };
+    const a = cli(['claim', '--paths', 'src/a', '--as', host(1)], env);
+    check('a free claim exits 0', a.status === 0, a.stderr);
+    const b = cli(['claim', '--paths', 'src/a/b.js', '--as', host(2)], env);
+    check('an overlapping claim exits 3 and names the holder', b.status === 3 && b.stderr.includes(host(1)), `${b.status} ${b.stderr}`);
+    const c = cli(['claim', '--paths', 'src/c', '--as', host(2)], env);
+    check('a disjoint claim exits 0', c.status === 0, c.stderr);
+    const f = cli(['claim', '--paths', 'src/a', '--as', host(2), '--force'], env);
+    check('--force records the claim and a conflict', f.status === 0 && lines(d).some((l) => l.includes('"type":"conflict"')));
+    cli(['release', '--all', '--as', host(1)], env);
+    const st = L.fold(d);
+    check('release --all drops every claim of that owner', Object.values(st.claims).every((o) => !o[host(1)]));
+    const t1 = cli(['claim', '--topic', 'Fleet Ledger', '--as', host(3)], env);
+    const t2 = cli(['claim', '--topic', 'fleet ledger', '--as', host(4)], env);
+    check('topic claims match case-insensitively', t1.status === 0 && t2.status === 3);
+    const bad = cli(['claim', '--paths', 'x', '--as', 'nobody'], env);
+    check('a claim without a real id exits 1', bad.status === 1);
+}
+
+// ---- status CLI
+{
+    const { d } = fresh();
+    const env = { AUTODEV_LEDGER_DIR: d };
+    const s = cli(['status', '--as', host(1), '--state', 'done-unverified', '--recap', 'merged', '--next', 'verify live'], env);
+    check('status writes one event', s.status === 0 && lines(d).length === 1);
+    check('status rejects an unknown state', cli(['status', '--as', host(1), '--state', 'nope'], env).status === 1);
+    cli(['status', '--as', host(1), '--blocked-on', 'brain', '--ask', 'pick'], env);
+    check('--blocked-on brain ranks 2', /\[R2\]/.test(L.digest({ d, all: true, peek: true }).text));
+    cli(['status', '--as', host(1), '--unblock', '--state', 'working'], env);
+    check('--unblock clears the ask', !/\[R[23]\]/.test(L.digest({ d, all: true, peek: true }).text));
+    check('ack needs --acted or --ignored', cli(['ack', '1'], env).status === 1 && cli(['ack', '1', '--acted'], env).status === 0);
+    check('an unknown verb exits 1', cli(['frobnicate'], env).status === 1);
+}
+
+// ---- wake policy
+{
+    const { d } = fresh();
+    const box = path.join(d, 'mail');
+    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ fleetDirs: [path.join(d, 'fleet')], wakeMailbox: box, wakeTtlMin: 45, wakeCap: 2 }));
+    const t0 = Date.parse('2026-12-17T10:00:00Z');
+    check('nothing to wake for', L.wakeCheck({ d, now: t0 }).woke === false);
+    L.append({ type: 'status', sessionId: id(1), held: true, blockedOn: 'brain', ask: 'held' }, d);
+    const w1 = L.wakeCheck({ d, now: t0 });
+    const mails = () => { try { return fs.readdirSync(box).filter((f) => f.endsWith('.md')); } catch { return []; } };
+    check('a rank 2 item wakes once, mail on disk', w1.woke && mails().length === 1);
+    check('the wake event follows the mail', lines(d).some((l) => l.includes('"type":"wake"') && l.includes(mails()[0])));
+    check('an unread wake holds the next one inside the TTL', L.wakeCheck({ d, now: t0 + 10 * 60000 }).woke === false && mails().length === 1);
+    const w3 = L.wakeCheck({ d, now: t0 + 50 * 60000 });
+    check('an unread wake re-sends after the TTL', w3.woke && mails().length === 2);
+    L.append({ type: 'status', sessionId: id(2), held: true, blockedOn: 'brain', ask: 'second' }, d);
+    check('the daily cap holds further wakes', L.wakeCheck({ d, now: t0 + 120 * 60000 }).line.includes('cap'));
+    L.digest({ d, reader: 'brain', now: t0 + 121 * 60000 });
+    check('a read clears the pending wake', L.wakeCheck({ d, now: t0 + 26 * 3600000 }).line.includes('nothing'));
+    const before = lines(d).length;
+    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ fleetDirs: [path.join(d, 'fleet')], wakeMailbox: path.join(d, 'events.jsonl', 'box') }));
+    L.append({ type: 'status', sessionId: id(3), held: true, blockedOn: 'brain', ask: 'third' }, d);
+    let threw = false;
+    try { L.wakeCheck({ d, now: t0 + 27 * 3600000 }); } catch { threw = true; }
+    check('a failed mail write records no wake', threw && !lines(d).slice(before).some((l) => l.includes('"type":"wake"')));
+    check('without a wakeMailbox nothing wakes', (() => {
+        const x = fresh();
+        L.append({ type: 'status', sessionId: id(1), held: true, blockedOn: 'brain' }, x.d);
+        return L.wakeCheck({ d: x.d }).woke === false;
+    })());
+}
+
+// ---- the CLI digest is the shape the brain reads
+{
+    const { d } = fresh();
+    L.append({ type: 'status', sessionId: id(1), state: 'working', recap: 'r' }, d);
+    const r = cli(['digest', '--reader', 'brain'], { AUTODEV_LEDGER_DIR: d });
+    check('digest prints head, items and footer on stdout', r.status === 0 && /^fleet-ledger since=0 upto=1/.test(r.stdout) && /-- dropped=0/.test(r.stdout) && r.stderr === '', r.stderr);
+    const j = cli(['digest', '--json', '--peek'], { AUTODEV_LEDGER_DIR: d });
+    let ok = false;
+    try { ok = typeof JSON.parse(j.stdout).tokens === 'number'; } catch { /* fail */ }
+    check('--json prints parseable output', ok);
+}
+
+fs.rmSync(root, { recursive: true, force: true });
+console.log('');
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exitCode = fails ? 1 : 0;

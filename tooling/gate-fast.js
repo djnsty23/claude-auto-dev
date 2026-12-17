@@ -192,7 +192,14 @@ const SUITE_TIMEOUT_OVERRIDES_MS = Object.freeze({ 'test-merge-lock.js': 1500000
 const suiteCapMs = (suite) => (Object.prototype.hasOwnProperty.call(SUITE_TIMEOUT_OVERRIDES_MS, path.basename(String(suite)))
     ? SUITE_TIMEOUT_OVERRIDES_MS[path.basename(String(suite))] : SUITE_TIMEOUT_MS);
 const LEAKY_ENV = ['CLAUDE_CONFIG_DIR'];
-const suiteEnv = () => { const env = { ...process.env }; for (const k of LEAKY_ENV) delete env[k]; return env; };
+// Same private fleet ledger as test-all.js: no suite appends to the operator's ledger.
+const LEDGER_DIR = path.join(os.tmpdir(), `autodev-test-ledger-${process.pid}`);
+const suiteEnv = () => {
+    const env = { ...process.env };
+    for (const k of LEAKY_ENV) delete env[k];
+    if (!env.AUTODEV_LEDGER_DIR) env.AUTODEV_LEDGER_DIR = LEDGER_DIR;
+    return env;
+};
 const SUITE_CONCURRENCY = Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
 
 function git(root, args) {
