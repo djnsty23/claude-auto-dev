@@ -49,6 +49,10 @@ node tooling/publish-release.js --version 8.193.0 --gate-receipt gate.log --head
 node tooling/publish-release.js --version 8.193.0 --gate-receipt gate.log --head <PR head sha>
 ```
 
+A receipt from a `full-gate-dispatch.yml` run also takes `--gate-run
+djnsty23/claude-auto-dev#<run id>` on the merge-lock line.
+Without it merge-lock refuses the receipt whenever GitHub shows a dispatch gate for that head.
+
 `--head` is the commit the receipt names. The rebase merge gives the main
 commit a new SHA with the same tree, and the script checks the trees match.
 Without `--head` the receipt must name the tag commit itself. The script pushes

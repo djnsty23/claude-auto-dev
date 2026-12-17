@@ -44,6 +44,16 @@ if (args[0] === 'pr' && args[1] === 'view') {
     process.stdout.write(JSON.stringify({ headRefOid: '0'.repeat(40), baseRefName: 'main', state: 'CLOSED' }));
     return;
 }
+// merge-lock asks whether a dispatch gate ran for the head. These are the
+// empty shapes GitHub returns for a repo with none, so a local receipt passes.
+if (args[0] === 'api' && /\\/actions\\/runs\\?/.test(args[1] || '')) {
+    process.stdout.write(JSON.stringify({ total_count: 0, workflow_runs: [] }));
+    return;
+}
+if (args[0] === 'api' && /\\/actions\\/artifacts\\?/.test(args[1] || '')) {
+    process.stdout.write(JSON.stringify({ total_count: 0, artifacts: [] }));
+    return;
+}
 process.stderr.write('gh stub: unexpected call ' + args.join(' ') + '\\n');
 process.exitCode = 1;
 `);

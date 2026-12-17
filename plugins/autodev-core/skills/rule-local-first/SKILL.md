@@ -64,6 +64,10 @@ holder and queue. Where the lane hours went is `node
 hold, lane hours and re-runs of one head, per project, read from the release
 records beside the lock.
 
+A gate that ran instead as a GitHub Actions dispatch, where the operator allows
+one, is bound to its run: pass `--gate-run OWNER/NAME#<run id>` with its
+downloaded receipt to `merge-lock.js`, which refuses that receipt without it.
+
 ## The fast lane for a small candidate
 
 Where the operator's policy grants a fast lane, a candidate that is small and
