@@ -59,9 +59,13 @@ const timeoutValid = (timeoutRaw === undefined || /^\d+$/.test(timeoutRaw))
 // suite that needs a config dir sets its own. check-suites-can-fail.js and
 // find-untested-functions.js strip the same name from the children they spawn.
 const LEAKY_ENV = ['CLAUDE_CONFIG_DIR'];
+// The fleet ledger lives under the config dir. A suite that fires a hook with a real
+// session id would append to the operator's ledger, so every suite gets a private one.
+const LEDGER_DIR = path.join(require('os').tmpdir(), `autodev-test-ledger-${process.pid}`);
 const suiteEnv = () => {
   const env = { ...process.env };
   for (const k of LEAKY_ENV) delete env[k];
+  if (!env.AUTODEV_LEDGER_DIR) env.AUTODEV_LEDGER_DIR = LEDGER_DIR;
   return env;
 };
 

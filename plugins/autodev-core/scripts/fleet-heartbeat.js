@@ -93,11 +93,21 @@ function write(payload, cwd) {
             // stop-hook continuation, which is not the same kind of "waiting".
             stopHookActive: !!(payload && payload.stop_hook_active),
         };
+        // The branch can change mid-session, so the heartbeat refreshes what
+        // session-register recorded at start. Read from .git files, no spawn.
+        if (cwd) {
+            try {
+                const g = require('./git-head.js').gitHead(cwd);
+                rec.repo = g.repo;
+                rec.repoName = g.repoName;
+                rec.branch = g.branch;
+            } catch { /* optional */ }
+        }
 
         const file = path.join(DIR, id + '.json');
         // Write-then-rename: a board reading this directory must never catch a
         // half-written record and parse it as a corrupt session.
-        const tmp = file + '.tmp';
+        const tmp = `${file}.${process.pid}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(rec) + '\n');
         fs.renameSync(tmp, file);
 

@@ -8,6 +8,8 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 
 const HOOK = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'hooks', 'panel-recommendation.js');
+// A held ask with a real session id lands in the fleet ledger: keep it in a private dir.
+const LEDGER = require('fs').mkdtempSync(path.join(require('os').tmpdir(), 'panel-ledger-'));
 
 const fails = [];
 const check = (name, cond) => {
@@ -28,7 +30,8 @@ const run = (payload, env) => spawnSync('node', [HOOK], {
     // Nor his real proxy folder: test-panel-proxy.js covers the proxy with fixtures.
     env: Object.assign({}, process.env, { AUTODEV_AWAY_CHECK: 'off',
         AUTODEV_BRAIN_ROLE_FILE: path.join(require('os').tmpdir(), `no-brain-role-${process.pid}.json`),
-        AUTODEV_PROXY_DIR: path.join(require('os').tmpdir(), `no-proxy-${process.pid}`) }, env || {}),
+        AUTODEV_PROXY_DIR: path.join(require('os').tmpdir(), `no-proxy-${process.pid}`),
+        AUTODEV_LEDGER_DIR: LEDGER }, env || {}),
 });
 
 const panel = (questions) => ({ tool_name: 'AskUserQuestion', tool_input: { questions } });
@@ -233,6 +236,28 @@ r = run({ tool_name: 'mcp__ccd_turn__wrap_up', tool_input: null }, AWAY_ON);
 check('a null wrap_up input fails open', r.status === 0);
 r = run({ tool_name: 'mcp__other__wrap_up', tool_input: { ask: 'x' } }, AWAY_ON);
 check('a same-named tool on another server passes', r.status === 0);
+
+// A held ask is recorded in the fleet ledger at rank 2, so the Brain sees it without a wake per session.
+const ledgerLines = () => {
+    try { return fs.readFileSync(path.join(LEDGER, 'events.jsonl'), 'utf8').split('\n').filter(Boolean); } catch { return []; }
+};
+const before = ledgerLines().length;
+const REAL = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+r = run(asSession(wrap({ ask: 'Ship it?' }), REAL), AWAY_ON);
+let added = ledgerLines().slice(before).map((l) => JSON.parse(l));
+check('a held wrap_up with a real session id writes one held ledger event',
+    r.status === 2 && added.length === 1 && added[0].sessionId === REAL && added[0].held === true && added[0].blockedOn === 'brain');
+r = run(asSession(marked(), REAL), AWAY_ON);
+added = ledgerLines().slice(before);
+check('a held panel writes a ledger event too', r.status === 2 && added.length === 2);
+r = run(asSession(wrap({ ask: 'Ship it?' }), 'worker-cli'), AWAY_ON);
+check('a fixture session id writes nothing to the ledger', r.status === 2 && ledgerLines().length === before + 2);
+r = run(asSession(wrap({ ask: 'Ship it?' }), REAL), { AUTODEV_AWAY_FILE: EXPIRED, AUTODEV_AWAY_CHECK: '' });
+check('no hold, no ledger event', r.status === 0 && ledgerLines().length === before + 2);
+fs.writeFileSync(path.join(LEDGER, 'blocker'), 'x');
+r = run(asSession(wrap({ ask: 'Ship it?' }), REAL), Object.assign({ AUTODEV_LEDGER_DIR: path.join(LEDGER, 'blocker', 'sub') }, AWAY_ON));
+check('an unwritable ledger still holds the ask', r.status === 2 && /Ask held/.test(r.stderr || ''));
+fs.rmSync(LEDGER, { recursive: true, force: true });
 
 fs.rmSync(awayDir, { recursive: true, force: true });
 

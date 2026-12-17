@@ -216,6 +216,7 @@ function proxyBlock(dir) {
 function awayBranch(questions, sessionId) {
     const state = activeAway();
     if (!state) return 0;
+    ledgerHeld(sessionId, `panel held while away: ${String((questions[0] && questions[0].question) || '').slice(0, 150)}`);
 
     const mins = Math.max(0, Math.round((state.msRemaining || 0) / 60000));
     const proxy = proxyDir();
@@ -305,9 +306,29 @@ function brainRoute(sessionId) {
         + 'everything it does not block. The Brain decides or parks it.\n\n';
 }
 
+/**
+ * Record a held ask in the fleet ledger, so the Brain sees it at rank 2 without
+ * reading this session. The session's next wrap_up status replaces it. A fixture
+ * id writes nothing, and any failure is swallowed: the hold above must still fire.
+ */
+function ledgerHeld(sessionId, what) {
+    try {
+        if (typeof sessionId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) return;
+        const ledger = require('../scripts/fleet-ledger.js');
+        const host = process.env.CLAUDE_CODE_HOST_SESSION_ID;
+        ledger.append({
+            type: 'status', source: 'held-ask', sessionId,
+            hostId: typeof host === 'string' && ledger.HOST.test(host) ? host : null,
+            state: 'blocked', blocked: true, held: true, blockedOn: 'brain',
+            ask: String(what).slice(0, 200),
+        });
+    } catch { /* the ledger never decides whether a hold fires */ }
+}
+
 function heldAsk(name, what, sessionId) {
     const state = activeAway();
     if (!state) return 0;
+    ledgerHeld(sessionId, `held while away: ${what}`);
     const mins = Math.max(0, Math.round((state.msRemaining || 0) / 60000));
     const redo = name === WRAP_UP
         ? 'Send wrap_up again with the recap alone: no ask, no actions, no blocked.\n'

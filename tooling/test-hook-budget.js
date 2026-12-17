@@ -208,6 +208,8 @@ const DECISIONS = {
         'it kills processes on positive evidence only, and a payload is not evidence'),
     'plugins/autodev-core/hooks/session-register.js': OPEN(
         'a registry must never be the reason a session cannot start or end'),
+    'plugins/autodev-core/hooks/fleet-ledger-hook.js': OPEN(
+        'a ledger must never be the reason a turn fails: an unreadable payload records nothing'),
     'plugins/autodev-core/hooks/instruction-envelope.js': OPEN(
         'it reports on the profile, not the payload, and a session cannot repair its rules before it starts',
         INFORMS()),
