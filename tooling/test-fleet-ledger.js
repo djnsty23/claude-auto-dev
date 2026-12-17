@@ -149,14 +149,110 @@ function cli(args, env) {
     const pres = L.presence([fleet], now);
     check('presence marks recent records live and ended ones not', pres.filter((p) => p.live).length === 4);
     const r = L.digest({ d, all: true, peek: true, now });
-    const conflicts = r.text.split('\n').filter((l) => l.startsWith('[R1]'));
-    check('two live sessions on one branch are one conflict', conflicts.length === 1 && conflicts[0].includes('feat/x'), r.text);
+    const conflicts = r.text.split('\n').filter((l) => l.includes('conflict '));
+    check('two live sessions on one branch are one rank-3 conflict, never rank 1',
+        conflicts.length === 1 && conflicts[0].startsWith('[R3]') && conflicts[0].includes('feat/x'), r.text);
     check('sessions on main are no conflict', !r.text.includes('#main'));
     L.digest({ d, all: true, peek: true, now });
     check('a conflict is recorded once', lines(d).filter((l) => l.includes('"type":"conflict"')).length === 1);
     const seq = lines(d).findIndex((l) => l.includes('"type":"conflict"')) + 1;
     L.append({ type: 'ack', target: seq, acted: false }, d);
-    check('an acked conflict leaves the digest', !L.digest({ d, all: true, peek: true, now }).text.includes('[R1]'));
+    check('an acked conflict leaves the digest', !L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
+}
+{
+    // A side session in its parent's checkout shares the branch by design.
+    const { d, fleet } = fresh();
+    const now = Date.now();
+    const rec = (k, cwd) => fs.writeFileSync(path.join(fleet, 'sessions', `${k}.json`), JSON.stringify({
+        sessionId: id(k), hostId: host(k), pid: 0, startedAt: new Date(now).toISOString(),
+        refreshedAt: new Date(now).toISOString(), repo: '/r/.git', repoName: 'r', branch: 'feat/y', cwd,
+    }));
+    rec(1, '/r/wt/a');
+    rec(2, '/r/wt/a/');
+    check('two sessions in one checkout are no conflict', !L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
+    check('the same-cwd pair records no conflict event', !lines(d).some((l) => l.includes('"type":"conflict"')));
+}
+{
+    // A recorded conflict settles once fewer than two owners still hold the key.
+    const { d, fleet } = fresh();
+    const now = Date.now();
+    const rec = (k, extra) => fs.writeFileSync(path.join(fleet, 'sessions', `${k}.json`), JSON.stringify(Object.assign({
+        sessionId: id(k), hostId: host(k), pid: 0, startedAt: new Date(now).toISOString(),
+        refreshedAt: new Date(now).toISOString(), repo: '/r/.git', repoName: 'r', branch: 'feat/z', cwd: `/w${k}`,
+    }, extra || {})));
+    rec(1);
+    rec(2);
+    check('a branch pair in two checkouts shows', L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
+    rec(2, { endedAt: new Date(now).toISOString() });
+    check('an ended owner settles the conflict without an ack', !L.digest({ d, all: true, peek: true, now }).text.includes('conflict '));
+}
+{
+    // Branch keys from two spellings of one repo path are one key.
+    const now = Date.now();
+    const pres = [
+        { owner: host(1), live: true, repo: '/r/x/.git', branch: 'b', cwd: '/w1' },
+        { owner: host(2), live: true, repo: '/r/x/.git/', branch: 'b', cwd: '/w2' },
+    ];
+    const c = L.findConflicts({ claims: {} }, pres, now);
+    check('the repo in a branch key is normalised', c.length === 1 && c[0].implicit === true, JSON.stringify(c));
+}
+{
+    // A nested --force claim records the id the scan gives the pair: one conflict.
+    const { d } = fresh();
+    const env = { AUTODEV_LEDGER_DIR: d };
+    cli(['claim', '--paths', 'src/a/b.js', '--as', host(1)], env);
+    cli(['claim', '--paths', 'src/a', '--as', host(2), '--force'], env);
+    L.digest({ d, all: true, peek: true });
+    const ids = lines(d).filter((l) => l.includes('"type":"conflict"'));
+    check('a nested forced claim logs one conflict, not two', ids.length === 1, ids.join('\n'));
+}
+{
+    // The recap-only wrap_up the hold demands keeps the hold at rank 2.
+    const { d } = fresh();
+    L.append({ type: 'status', source: 'held-ask', sessionId: id(1), state: 'blocked', blocked: true, held: true, blockedOn: 'brain', ask: 'held while away: ship it?' }, d);
+    L.append({ type: 'status', source: 'wrap_up', sessionId: id(1), state: 'idle', recap: 'decided: shipped', ask: null, blocked: false, blockedOn: null, held: false }, d);
+    const t = L.digest({ d, all: true, peek: true }).text;
+    check('a recap-only wrap_up keeps the held ask at rank 2', /\[R2\].*ship it\?/.test(t) && t.includes('decided: shipped'), t);
+    L.append({ type: 'ack', target: 1, acted: true }, d);
+    L.append({ type: 'status', source: 'wrap_up', sessionId: id(1), state: 'idle', recap: 'next turn', ask: null, blocked: false, blockedOn: null, held: false }, d);
+    const t2 = L.digest({ d, all: true, peek: true }).text;
+    check('after a Brain ack the next wrap_up replaces the hold', !/\[R2\]/.test(t2) && t2.includes('next turn'), t2);
+    const { d: d2 } = fresh();
+    L.append({ type: 'status', source: 'held-ask', sessionId: id(1), state: 'blocked', blocked: true, held: true, blockedOn: 'brain', ask: 'q' }, d2);
+    L.append({ type: 'status', source: 'cli', sessionId: id(1), state: 'working', ask: null, blocked: false, blockedOn: null, held: false }, d2);
+    check('a CLI status replaces the hold', !/\[R2\]/.test(L.digest({ d: d2, all: true, peek: true }).text));
+}
+{
+    // A branch-only conflict never wakes the Brain.
+    const { d, fleet } = fresh();
+    const box = path.join(d, 'mail');
+    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ fleetDirs: [fleet], wakeMailbox: box, wakeTtlMin: 45, wakeCap: 4 }));
+    const now = Date.now();
+    for (const k of [1, 2]) {
+        fs.writeFileSync(path.join(fleet, 'sessions', `${k}.json`), JSON.stringify({
+            sessionId: id(k), hostId: host(k), pid: 0, startedAt: new Date(now).toISOString(),
+            refreshedAt: new Date(now).toISOString(), repo: '/r/.git', repoName: 'r', branch: 'feat/w', cwd: `/w${k}`,
+        }));
+    }
+    check('a branch-only conflict does not wake the Brain', L.wakeCheck({ d, now }).woke === false);
+}
+{
+    // No Stop beat means no turn boundary, so nothing is stale.
+    const { d, fleet } = fresh();
+    const now = Date.now();
+    const tp = path.join(d, 't.jsonl');
+    fs.writeFileSync(tp, '{}');
+    const m = now - 3600e3;
+    fs.utimesSync(tp, m / 1000, m / 1000);
+    fs.writeFileSync(path.join(fleet, 'sessions', '1.json'), JSON.stringify({
+        sessionId: id(1), hostId: host(1), pid: process.pid, startedAt: new Date(now).toISOString(),
+        refreshedAt: new Date(now).toISOString(), transcriptPath: tp,
+    }));
+    check('a live session with no Stop beat is not stale', L.presence([fleet], now).every((p) => !p.stale));
+    fs.writeFileSync(path.join(fleet, 'beat.json'), JSON.stringify({ cliSessionId: id(1), stoppedAt: new Date(m - 60e3).toISOString() }));
+    check('a write inside the slack after Stop is not stale', L.presence([fleet], now).every((p) => !p.stale));
+    fs.writeFileSync(path.join(fleet, 'beat.json'), JSON.stringify({ cliSessionId: id(1), stoppedAt: new Date(m - 600e3).toISOString() }));
+    check('quiet 30m+ well past the last Stop is stale', L.presence([fleet], now).some((p) => p.stale));
 }
 {
     const { d } = fresh();

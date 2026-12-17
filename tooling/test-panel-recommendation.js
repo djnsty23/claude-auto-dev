@@ -247,6 +247,7 @@ r = run(asSession(wrap({ ask: 'Ship it?' }), REAL), AWAY_ON);
 let added = ledgerLines().slice(before).map((l) => JSON.parse(l));
 check('a held wrap_up with a real session id writes one held ledger event',
     r.status === 2 && added.length === 1 && added[0].sessionId === REAL && added[0].held === true && added[0].blockedOn === 'brain');
+check('the held ledger event carries the wrap_up question itself', /Ship it\?/.test(added[0].ask || ''), JSON.stringify(added[0]));
 r = run(asSession(marked(), REAL), AWAY_ON);
 added = ledgerLines().slice(before);
 check('a held panel writes a ledger event too', r.status === 2 && added.length === 2);

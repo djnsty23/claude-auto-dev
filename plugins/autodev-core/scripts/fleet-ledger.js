@@ -49,6 +49,7 @@ const MAX_LINE = 4000;
 const TEXT = { recap: 240, ask: 200, next: 200, evidence: 200, note: 200 };
 const LIVE_MS = 2 * 3600 * 1000;
 const STALE_MS = 30 * 60 * 1000;
+const STALE_SLACK_MS = 2 * 60 * 1000;
 const LINE_CHARS = 200;
 const GEN = 0;
 /** Clip a digest line to LINE_CHARS, keeping its trailing age and #seq so a reader can still ack it. */
@@ -119,6 +120,12 @@ function apply(st, ev) {
         case 'status': {
             if (!owner) return;
             const s = st.sessions[owner] || (st.sessions[owner] = { owner });
+            // A held ask survives the recap-only wrap_up the hold itself asks for.
+            // Only a Brain ack, a CLI status or a new ask or block replaces it.
+            if (s.held === true && !st.acks[s.seq] && ev.source === 'wrap_up' && !ev.ask && !ev.blocked) {
+                if (typeof ev.recap === 'string') s.recap = ev.recap;
+                return;
+            }
             for (const k of STATUS_FIELDS) if (ev[k] !== undefined) s[k] = ev[k];
             s.seq = ev.seq;
             s.at = ev.at;
@@ -142,7 +149,7 @@ function apply(st, ev) {
         }
         case 'conflict': {
             if (typeof ev.id !== 'string') return;
-            if (!st.conflicts[ev.id]) st.conflicts[ev.id] = { id: ev.id, key: ev.key, owners: ev.owners, seq: ev.seq, at: ev.at, acked: false };
+            if (!st.conflicts[ev.id]) st.conflicts[ev.id] = { id: ev.id, key: ev.key, owners: ev.owners, implicit: ev.implicit === true, seq: ev.seq, at: ev.at, acked: false };
             return;
         }
         case 'ack': {
@@ -253,7 +260,9 @@ function presence(fleetDirs, now = Date.now()) {
             if (live && alivePid && r.transcriptPath) {
                 try {
                     const m = fs.statSync(r.transcriptPath).mtimeMs;
-                    stale = m > stoppedAt && now - m > STALE_MS;
+                    // Quiet past the last Stop means mid-turn. With no Stop beat
+                    // there is no turn boundary to compare, so nothing is stale.
+                    stale = stoppedAt > 0 && m > stoppedAt + STALE_SLACK_MS && now - m > STALE_MS;
                 } catch { /* no transcript yet */ }
             }
             out.push({
@@ -294,17 +303,23 @@ function findConflicts(st, pres, now = Date.now()) {
         for (const [owner, c] of Object.entries(owners)) if (isLive(owner, c.at)) held.push({ key, owner });
     }
     for (const p of pres) {
-        if (p.live && p.repo && p.branch && !TRUNK.has(p.branch)) held.push({ key: `branch:${p.repo}#${p.branch}`, owner: p.owner });
+        if (p.live && p.repo && p.branch && !TRUNK.has(p.branch)) {
+            held.push({ key: `branch:${normPath(p.repo)}#${p.branch}`, owner: p.owner, cwd: p.cwd ? normPath(p.cwd) : null });
+        }
     }
     const pairs = new Map();
     for (let i = 0; i < held.length; i++) {
         for (let j = i + 1; j < held.length; j++) {
             const a = held[i], b = held[j];
             if (a.owner === b.owner || !overlaps(a.key, b.key)) continue;
+            // Two sessions in one checkout (a side session in its parent's
+            // worktree) share the branch by design: not a conflict.
+            if (a.cwd !== undefined && b.cwd !== undefined && a.cwd && a.cwd === b.cwd) continue;
             const owners = [a.owner, b.owner].sort();
             const key = a.key.length <= b.key.length ? a.key : b.key;
             const id = `${key}|${owners.join('|')}`;
-            if (!pairs.has(id)) pairs.set(id, { id, key, owners });
+            const implicit = a.cwd !== undefined && b.cwd !== undefined;
+            if (!pairs.has(id)) pairs.set(id, implicit ? { id, key, owners, implicit } : { id, key, owners });
         }
     }
     return [...pairs.values()];
@@ -345,9 +360,12 @@ function rankOf(s, acks) {
 /** Ranked items: conflicts, session statuses and stale live sessions. */
 function items(st, pres, now) {
     const out = [];
+    // A recorded conflict shows only while both owners still hold the key, so
+    // it settles by itself once one of them ends or releases.
+    const current = new Set(findConflicts(st, pres, now).map((c) => c.id));
     for (const c of Object.values(st.conflicts)) {
-        if (c.acked) continue;
-        out.push({ rank: 1, seq: c.seq, text: `conflict ${keyLabel(c.key)} owners ${c.owners.join(',')} ack: ack ${c.seq}` });
+        if (c.acked || !current.has(c.id)) continue;
+        out.push({ rank: c.implicit ? 3 : 1, seq: c.seq, text: `conflict ${keyLabel(c.key)} owners ${c.owners.join(',')} ack: ack ${c.seq}` });
     }
     const presBy = new Map(pres.map((p) => [p.owner, p]));
     for (const s of Object.values(st.sessions)) {
@@ -540,7 +558,11 @@ function cli(argv, out = process.stdout, err = process.stderr) {
         if (!append({ type: 'claim', ...ownerFields(me), keys }, d)) return 1;
         for (const h of holders) {
             const owners = [me, h.owner].sort();
-            append({ type: 'conflict', id: `${h.k}|${owners.join('|')}`, key: h.k, owners }, d);
+            for (const mine of keys.filter((k) => overlaps(k, h.k))) {
+                // The same id findConflicts gives the pair: the shorter key.
+                const key = mine.length <= h.k.length ? mine : h.k;
+                append({ type: 'conflict', id: `${key}|${owners.join('|')}`, key, owners }, d);
+            }
         }
         return 0;
     }

@@ -61,10 +61,15 @@ The owner of a claim is the desktop session id (`local_<uuid>`) when known, else
 claim is live while its owner is live in presence, or for two hours after it was made.
 
 - **Implicit branch claim.** Every live session on a non-trunk branch holds `branch:<repo>#<branch>`.
-  Two live sessions on one branch are a conflict without anyone declaring anything.
+  Two live sessions on one branch in different checkouts are a conflict nobody had to declare. Two
+  sessions in one checkout (a side session in its parent's folder) are not. An implicit conflict ranks
+  3, so it shows in the digest but never wakes the Brain.
 - **Explicit claims.** `claim --paths a,b` or `claim --topic x`. Path claims overlap on prefix. `claim`
-  exits 3 when a live owner already holds an overlapping key, unless `--force`.
-- **Conflicts.** Each new overlapping pair is appended once as a `conflict` event and ranks 1 until acked.
+  exits 3 when a live owner already holds an overlapping key, unless `--force`. A forced claim records
+  the conflict under the shorter of the two keys, the same id the scan gives the pair.
+- **Conflicts.** Each new overlapping pair is appended once as a `conflict` event. An explicit one ranks
+  1. A conflict leaves the digest when it is acked or when fewer than two of its owners still hold the
+  key.
 
 ## Q4. Digest
 
@@ -72,9 +77,9 @@ claim is live while its owner is live in presence, or for two hours after it was
 
 | Rank | Item |
 |---|---|
-| 1 | a conflict |
+| 1 | an explicit claim conflict |
 | 2 | an ask held for the Brain, or `blocked-on brain` |
-| 3 | blocked or asking (on the operator) |
+| 3 | blocked or asking (on the operator), or a branch-only conflict |
 | 4 | done-unverified |
 | 5 | stale: live, mid-turn, transcript quiet 30 minutes or more |
 | 6 | everything else live |
@@ -107,7 +112,16 @@ accept.
 
 `config.json` lists every `fleetDirs` entry presence is read from. A second account either points
 `AUTODEV_LEDGER_DIR` and `AUTODEV_FLEET_DIR` at the first account's dirs, or the first account lists both
-fleet dirs. Headless workers use the CLI, with `--as <id>` when they write for a named session.
+fleet dirs. Headless workers use the CLI and pass no id: it reads `CLAUDE_CODE_HOST_SESSION_ID`, then
+`CLAUDE_CODE_SESSION_ID`, so a session reads its own id from its environment before it refuses to write.
+
+**A held ask stays held.** The hold hook makes the turn end on a recap-only `wrap_up`. That status updates
+the recap and keeps the held ask at rank 2. Only a Brain `ack` of the held seq, a CLI status or a new ask
+replaces it, so the question never vanishes before the Brain answers it.
+
+**Stale needs a turn boundary.** A session counts as stale only when its last transcript write came more
+than two minutes after its last Stop beat, so a turn is running, and is 30 minutes or more old. With no
+Stop beat nothing is stale, since an idle session also keeps its transcript quiet.
 
 ## Activation
 
