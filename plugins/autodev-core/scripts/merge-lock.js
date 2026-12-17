@@ -102,6 +102,22 @@
  * A receipt is text, so a hand-written one passes. It stops an honest mistake
  * (merging an ungated or red head), not a forgery.
  *
+ * THE GATE RUN. A receipt.log downloaded from a GitHub Actions run is text the
+ * code under test could rewrite after its closing line, so it is bound to the
+ * run that uploaded it. --gate-run OWNER/NAME#RUN_ID names that run, and the
+ * receipt may name it too in a `gate-run: OWNER/NAME#RUN_ID` line inside its
+ * last run (the dispatch workflows print it on line 2). Either one makes
+ * merge-lock read `gh api repos/OWNER/NAME/actions/runs/RUN_ID` before the
+ * lock and refuse unless the run is in --repo, was a workflow_dispatch of
+ * .github/workflows/full-gate-dispatch.yml, is completed with conclusion
+ * success, and is bound to --head: its head_sha is --head, or it holds an
+ * unexpired artifact named gate-receipt-<head>. The flag and the line must
+ * agree when both are given, and a receipt line with two different runs
+ * refuses. A gh failure is indeterminate (exit 2): no run read, no merge. The
+ * line alone is text in the receipt, so the flag, taken from the Actions page
+ * or the dispatch, is the guard. With neither, a receipt is judged as before.
+ * It is only valid beside --gate-receipt.
+ *
  * THE FAST-LANE RECEIPT, in place of --gate-receipt, is the JSON that
  * `fast-lane.js run` writes after lint, typecheck, test and build on a small
  * candidate. Before the lock it must name --head, say eligible, and record
@@ -193,6 +209,9 @@ const VERDICT_RE = /gate-lock: verdict [A-Z]+ \(exit \d+\)/g;
 const EXIT_PASS = 'gate-receipt: exit 0';
 const EXIT_RE = /^gate-receipt:[^\r\n]*/gm;
 const SHA_ANY_RE = /\b[0-9a-f]{40}\b/i;
+const GATE_RUN_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,19})$/;
+const GATE_RUN_LINE_RE = /^gate-run:([^\r\n]*)$/gm;
+const GATE_RUN_WORKFLOW = '.github/workflows/full-gate-dispatch.yml';
 const WRAPPER_BASH = '{ git rev-parse HEAD; <gate command>; echo "gate-receipt: exit $?"; } > receipt.log 2>&1';
 const WRAPPER_PWSH = '& { git rev-parse HEAD; <gate command>; "gate-receipt: exit $LASTEXITCODE" } *> receipt.log';
 const STALE_MS = 600000;
@@ -288,6 +307,89 @@ function receiptProblem(file, head, { full = false } = {}) {
             + 'so the exit is not the gate\'s. A pipe after the gate command reports the pipe\'s status';
     }
     return full ? fullProblem(run) : null;
+}
+
+// ---------------------------------------------------------------------------
+// The gate run: the GitHub Actions run a downloaded receipt came from.
+// ---------------------------------------------------------------------------
+
+/** { repo, id } for OWNER/NAME#RUN_ID, else null. */
+function parseGateRun(value) {
+    const m = GATE_RUN_RE.exec(String(value == null ? '' : value).trim());
+    return m ? { repo: m[1], id: m[2] } : null;
+}
+
+/**
+ * { run } with the `gate-run:` value of the receipt's last run (null when it
+ * has none), else { problem }. The last run starts after the
+ * `gate-receipt:` line before the closing one, as receiptProblem reads it.
+ */
+function receiptGateRun(file) {
+    let text;
+    try { text = readText(file); } catch (e) { return { problem: `cannot read --gate-receipt ${file} (${e.code || e.message})` }; }
+    const exits = [...text.matchAll(EXIT_RE)];
+    const verdicts = [...text.matchAll(VERDICT_RE)];
+    const lastMark = Math.max(-1, ...exits.map((m) => m.index), ...verdicts.map((m) => m.index));
+    const before = exits.filter((m) => m.index < lastMark).pop();
+    const from = before ? before.index + before[0].length : 0;
+    const values = new Set();
+    for (const m of text.slice(from).matchAll(GATE_RUN_LINE_RE)) {
+        const v = m[1].trim();
+        if (!parseGateRun(v)) return { problem: `--gate-receipt ${file} has a malformed line "gate-run:${m[1]}", expected gate-run: OWNER/NAME#RUN_ID` };
+        values.add(v.toLowerCase());
+    }
+    if (values.size > 1) return { problem: `--gate-receipt ${file} names ${values.size} different gate runs in its last run: ${[...values].join(', ')}` };
+    return { run: values.size ? [...values][0] : null };
+}
+
+/**
+ * null when no run is named or the named run proves `head`, else a Stop:
+ * refuse when the run does not prove it, unsure when gh cannot say.
+ * `flag` is --gate-run, `file` the --gate-receipt.
+ */
+function gateRunProblem({ flag, file, repo, head, env = process.env }) {
+    const fromFile = receiptGateRun(file);
+    if (fromFile.problem) return refuse(fromFile.problem);
+    let named = null;
+    if (flag !== null && flag !== undefined) {
+        named = parseGateRun(flag);
+        if (!named) return refuse(`--gate-run must be OWNER/NAME#RUN_ID, got "${flag}"`);
+        if (fromFile.run && fromFile.run !== `${named.repo}#${named.id}`.toLowerCase()) {
+            return refuse(`--gate-run ${flag} disagrees with the receipt's "gate-run: ${fromFile.run}" line`);
+        }
+    } else if (fromFile.run) {
+        named = parseGateRun(fromFile.run);
+    }
+    if (!named) return null;
+    const label = `gate run ${named.repo}#${named.id}`;
+    if (named.repo.toLowerCase() !== repo.toLowerCase()) return refuse(`${label} is not in --repo ${repo}`);
+    let run;
+    try {
+        run = ghJson(['api', `repos/${named.repo}/actions/runs/${named.id}`], `reading ${label}`, env);
+    } catch (e) {
+        if (e instanceof Stop) return e;
+        throw e;
+    }
+    const full = String((run && run.repository && run.repository.full_name) || '');
+    if (full.toLowerCase() !== repo.toLowerCase()) return refuse(`${label} belongs to "${full || 'no repository'}", not --repo ${repo}`);
+    const wf = String((run && run.path) || '').replace(/@.*$/, '');
+    if (wf !== GATE_RUN_WORKFLOW) return refuse(`${label} ran workflow "${wf || 'none'}", not ${GATE_RUN_WORKFLOW}`);
+    if (run.event !== 'workflow_dispatch') return refuse(`${label} was triggered by "${run.event}", not workflow_dispatch`);
+    if (run.status !== 'completed') return refuse(`${label} is ${run.status || 'in an unknown state'}, not completed`);
+    if (run.conclusion !== 'success') return refuse(`${label} concluded "${run.conclusion}", not success, so its receipt does not count`);
+    if (String(run.head_sha || '').toLowerCase() === head) return null;
+    // A dispatch runs on its ref's tip and gates the sha it was given, which
+    // the workflow names in its artifact.
+    let arts;
+    try {
+        arts = ghJson(['api', `repos/${named.repo}/actions/runs/${named.id}/artifacts?per_page=100`], `reading the artifacts of ${label}`, env);
+    } catch (e) {
+        if (e instanceof Stop) return e;
+        throw e;
+    }
+    const list = Array.isArray(arts && arts.artifacts) ? arts.artifacts : [];
+    if (list.some((a) => a && a.name === `gate-receipt-${head}` && a.expired !== true)) return null;
+    return refuse(`${label} ran on ${run.head_sha || 'no sha'} and holds no unexpired artifact gate-receipt-${head}, so it did not gate --head ${head}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -798,11 +900,11 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
 
 function parseArgs(argv) {
     const out = {
-        cmd: null, repo: null, pr: null, head: null, receipt: null, fastLane: null, timeoutMs: null,
+        cmd: null, repo: null, pr: null, head: null, receipt: null, gateRun: null, fastLane: null, timeoutMs: null,
         reviewReceipt: null, reviewOverride: null, escalation: null, builderModel: null, help: false, bad: null,
     };
     const takes = {
-        '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt',
+        '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt', '--gate-run': 'gateRun',
         '--fast-lane-receipt': 'fastLane', '--wait-timeout-ms': 'timeoutMs',
         '--review-receipt': 'reviewReceipt', '--review-override': 'reviewOverride', '--escalation-receipt': 'escalation',
         '--builder-model': 'builderModel',
@@ -831,6 +933,7 @@ function help() {
     console.log('                                  [--escalation-receipt FILE] [--wait-timeout-ms N]');
     console.log('       node merge-lock.js merge ... --review-override "<reason>"   (in place of --review-receipt)');
     console.log('       node merge-lock.js merge ... --builder-model <id>   (optional: the model that wrote the change, for the merge event)');
+    console.log('       node merge-lock.js merge ... --gate-receipt FILE --gate-run OWNER/NAME#RUN_ID   (a receipt from a GitHub Actions run)');
     console.log('       node merge-lock.js status --repo OWNER/NAME');
     console.log('');
     console.log('Merges one PR under a per-repo lock (<home>/.claude/autodev/locks/merge-<owner>__<name>.lock),');
@@ -842,6 +945,11 @@ function help() {
     console.log('A receipt from any repo\'s gate (the gate command last, never piped):');
     console.log(`  bash: ${WRAPPER_BASH}`);
     console.log(`  pwsh: ${WRAPPER_PWSH}`);
+    console.log('A receipt downloaded from GitHub Actions is bound to its run: --gate-run OWNER/NAME#RUN_ID, or a');
+    console.log('"gate-run: OWNER/NAME#RUN_ID" line in its last run, makes merge-lock read the run and refuse unless it');
+    console.log(`is in --repo, a workflow_dispatch of ${GATE_RUN_WORKFLOW}, completed with conclusion success, and`);
+    console.log('either ran on --head or holds an unexpired artifact gate-receipt-<head>. Flag and line must agree.');
+    console.log('A gh failure reading the run is indeterminate (exit 2) and merges nothing.');
     console.log('A small candidate can pass --fast-lane-receipt instead, the JSON that fast-lane.js run writes. It');
     console.log('must name --head and its tree on GitHub, record lint, typecheck, test and build at exit 0, and');
     console.log('GitHub\'s own diff must classify eligible too. A receipt with profile "preview" records typecheck');
@@ -893,6 +1001,7 @@ async function main() {
     const timeoutMs = args.timeoutMs === null ? DEFAULT_TIMEOUT_MS : Number(args.timeoutMs);
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) return fail(1, '--wait-timeout-ms must be a number of milliseconds');
     if (args.receipt && args.fastLane) return fail(1, 'pass --gate-receipt or --fast-lane-receipt, not both');
+    if (args.gateRun !== null && !args.receipt) return fail(1, '--gate-run goes with --gate-receipt only');
     if (args.reviewReceipt && args.reviewOverride !== null) return fail(1, 'pass --review-receipt or --review-override, not both');
     let fastReceipt = null;
     if (args.fastLane) {
@@ -902,6 +1011,8 @@ async function main() {
     } else {
         const why = receiptProblem(args.receipt, head);
         if (why) return fail(1, why);
+        const runStop = gateRunProblem({ flag: args.gateRun, file: args.receipt, repo: args.repo, head, env });
+        if (runStop) return fail(runStop.exit, runStop.message);
     }
     const target = { repo: args.repo, pr, head };
     const carry = { from: null };
@@ -950,7 +1061,7 @@ async function main() {
 }
 
 module.exports = {
-    lockPathFor, receiptProblem, reviewReceiptProblem, escalationReceiptProblem, normalizeOverride, sensitiveReasons,
+    lockPathFor, receiptProblem, gateRunProblem, receiptGateRun, parseGateRun, GATE_RUN_WORKFLOW, reviewReceiptProblem, escalationReceiptProblem, normalizeOverride, sensitiveReasons,
     riskClassesOnGitHub, samePatchOnGitHub, appendDeployEvent, readText, parseArgs, ghCommand, signalHandler, acquire, PASS_LINE, EXIT_PASS,
 };
 
