@@ -8,15 +8,26 @@
 // A mission queue (scripts/mission-queue.js) holds a turn the same way for work
 // outside prd.json, and releases after three stops with no change to it.
 //
+// THIS HOOK'S OWN CEILING: three blocked stops with no progress. A stop that
+// arrives with `stop_hook_active` set, while the story `passes` fingerprint and
+// the git HEAD of cwd are unchanged since the last block, counts one more. The
+// third such stop approves with one stderr line saying why (noProgressRelease),
+// so at most three blocks run back to back. Any change to either resets the
+// count, so a working auto loop runs on. A stop without `stop_hook_active`
+// never releases: it starts a fresh count.
+// `[measured 2026-12-18]` without it, a session that had edited six files but
+// moved no story ran into the harness cap below after nine blocks.
+//
 // TWO WAYS A TURN CAN END THAT THIS FILE DOES NOT CONTROL, both enforced by the
 // harness rather than by any path below:
 //
 //   1. Eight consecutive blocks. Claude Code 2.1.143 ends the turn with a
 //      warning after eight, overridable with CLAUDE_CODE_STOP_HOOK_BLOCK_CAP.
-//      So the auto loop has an undocumented ceiling of eight blocked turns, and
-//      the warning it ends on reads like the sprint finished rather than like a
-//      cap being hit. Do not raise that cap from a shipped settings.json: it is
-//      the backstop against a runaway Stop hook, and this is a public plugin.
+//      The no-progress release above fires first. The cap stays the backstop
+//      for a loop that keeps changing the fingerprint without finishing, and
+//      its warning reads like the sprint finished rather than like a cap being
+//      hit. Do not raise that cap from a shipped settings.json: it is the
+//      backstop against a runaway Stop hook, and this is a public plugin.
 //
 //   2. An API error (rate limit, auth failure, overload). The turn then ends
 //      through StopFailure and this hook never runs at all, so none of the
@@ -202,6 +213,56 @@ function staleStories(ids, cwd) {
     } catch { return none; }
 }
 
+// No-progress stops (see the header) before a block is released.
+const NO_PROGRESS_LIMIT = 3;
+
+// What counts as progress: any story's `passes` value, or the git HEAD of cwd.
+// Outside a repo HEAD is a constant, so only the stories can move. git's own
+// stderr is discarded: a quiet block must stay quiet.
+function progressPrint(cwd, stories) {
+    const passes = Object.keys(stories || {}).sort()
+        .map((id) => [id, stories[id] && stories[id].passes !== undefined ? stories[id].passes : null]);
+    let head = 'no-head';
+    try {
+        head = require('child_process').execFileSync('git', ['rev-parse', 'HEAD'], {
+            cwd, encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim() || 'no-head';
+    } catch { /* not a repo, no commit yet, or no git: the stories decide */ }
+    return require('crypto').createHash('sha256').update(JSON.stringify([passes, head])).digest('hex').slice(0, 16);
+}
+
+// Called on each of this hook's two holding blocks, before it blocks. Records
+// the fingerprint and returns true when the block should be released instead.
+// The count lives beside the notes ledger: one file per session and project, so
+// another session's stops never move it. A count that cannot be read starts at
+// zero. One that cannot be WRITTEN while stop_hook_active is set releases,
+// because a count that never advances leaves the harness cap as the only exit.
+function noProgressRelease(cwd, sid, stories, hookActive) {
+    let prior = null;
+    let count = 0;
+    let saved = false;
+    try {
+        const file = ledgerPath(cwd, sid).replace(/\.json$/, '.noprogress.json');
+        try { prior = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+        const fp = progressPrint(cwd, stories);
+        const same = hookActive && prior && prior.fp === fp && Number.isInteger(prior.count);
+        count = same ? prior.count + 1 : 0;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ fp, count, at: new Date().toISOString() }));
+        saved = true;
+    } catch { /* see above */ }
+    if (!hookActive) return false;
+    if (count >= NO_PROGRESS_LIMIT) {
+        process.stderr.write(`[Auto-Dev] No progress across ${NO_PROGRESS_LIMIT} blocked stops (story passes and git HEAD unchanged). Allowing stop; auto stays on.\n`);
+        return true;
+    }
+    if (!saved) {
+        process.stderr.write('[Auto-Dev] Cannot record the no-progress count, so this repeated stop is allowed; auto stays on.\n');
+        return true;
+    }
+    return false;
+}
+
 // Keyed on the SESSION, not the directory: scripts/auto-flag.js says why.
 const autoFlags = require(path.join(__dirname, '..', 'scripts', 'auto-flag.js'));
 
@@ -209,10 +270,13 @@ try {
     // The project Claude is working in, not the shell that spawned the hook.
     let cwd = process.cwd();
     let sid = 'no-session';
+    // Set when a Stop hook, this one or another, blocked the previous stop.
+    let hookActive = false;
     try {
         const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
         if (payload && payload.cwd) cwd = payload.cwd;
         sid = autoFlags.sidOf(payload);
+        hookActive = !!payload && payload.stop_hook_active === true;
 
         // Computed BEFORE any approve()/block() below, since most turns exit at
         // the first one. Wrapped separately: a queue note must never be the
@@ -378,6 +442,7 @@ try {
         // A previous reconciliation/completion nudge cannot consume the next
         // idle transition after real work became ready again.
         try { fs.unlinkSync(idleMarker); } catch { /* no prior idle transition */ }
+        if (noProgressRelease(cwd, sid, plan.stories, hookActive)) approve();
         process.stderr.write(`[Auto-Dev] Auto mode active. ${active.length} tasks remaining. Continuing...\n`);
         block(`${active.length} tasks remaining. Next: ${active[0][0]}. Continue working.`);
     }
@@ -427,6 +492,9 @@ try {
         approve();
     }
 
+    // Released before the marker is written, so a release leaves the idle
+    // one-shot exactly as it found it.
+    if (noProgressRelease(cwd, sid, plan.stories, hookActive)) approve();
     fs.writeFileSync(idleMarker, new Date().toISOString());
     process.stderr.write(status + blockedNote + '\n');
     block(
