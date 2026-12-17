@@ -116,7 +116,11 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/merge-lock.js" merge --repo "$REPO" --pr "$P
 ```
 
 Use `--fast-lane-receipt` instead of `--gate-receipt` when the fast lane was the
-bar. When the reviewer could not run and a person read the diff, the only
+bar. When the gate ran as a GitHub Actions dispatch (`full-gate-dispatch.yml`), add
+`--gate-run OWNER/NAME#<run id>`: merge-lock then reads the run and refuses unless
+it concluded success. A receipt with no run is refused when GitHub holds a
+dispatch run or a `gate-receipt-<head>` artifact for the head, so deleting the
+`gate-run:` line from a downloaded receipt does not pass it off as local. When the reviewer could not run and a person read the diff, the only
 substitute is `--review-override "<reason>"` with a reason of at least ten
 characters. It is recorded in the deploy ledger. It does not clear a risk class,
 and a diff over 1000 lines is one: that takes the Opus escalation receipt.

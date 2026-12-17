@@ -103,6 +103,19 @@ if (args[0] === 'api') {
         out({ encoding: 'base64', content: Buffer.from(st.basePkg).toString('base64') });
         return;
     }
+    // The dispatch probe: GitHub's runs by head and artifacts by name, empty unless a case plants them.
+    if (/^repos\\/[^/]+\\/[^/]+\\/actions\\/runs\\?/.test(p) || /^repos\\/[^/]+\\/[^/]+\\/actions\\/artifacts\\?/.test(p)) {
+        if (st.probeDown) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
+        const q = new URLSearchParams(p.slice(p.indexOf('?') + 1));
+        if (p.includes('/actions/runs?')) {
+            const list = (st.dispatchRuns || []).filter((r) => r.head_sha === q.get('head_sha') && r.event === q.get('event'));
+            out({ total_count: list.length, workflow_runs: list });
+        } else {
+            const list = (st.headArtifacts || []).filter((a) => a.name === q.get('name'));
+            out({ total_count: list.length, artifacts: list });
+        }
+        return;
+    }
     if ((m = /^repos\\/[^/]+\\/[^/]+\\/actions\\/runs\\/([0-9]+)(\\/artifacts)?(\\?.*)?$/.exec(p))) {
         if (st.runDown) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
         const run = st.runs && st.runs[m[1]];
@@ -207,6 +220,11 @@ function runSync(stateFile, who, extra = [], envExtra = {}) {
     const r = spawnSync(process.execPath, mergeArgs(extra), { encoding: 'utf8', env: env(stateFile, who, envExtra), timeout: 120000, windowsHide: true });
     return { exit: r.status, out: r.stdout || '', err: r.stderr || '' };
 }
+
+// The receipt reads merge-lock makes before it waits for the lock: a gate run
+// and the dispatch probe. Everything else it asks gh must come after the lock.
+const RECEIPT_READ = /^api repos\/[^/]+\/[^/]+\/actions\//;
+const lockedCalls = (who) => calls(who).filter((c) => !RECEIPT_READ.test(c.what));
 
 function calls(who) {
     let text = '';
@@ -623,7 +641,7 @@ async function main() {
         const b = start('B', sb);
         await Promise.all([a.done, b.done]);
         const aEnd = calls('A').filter((c) => c.what === 'merge-end').map((c) => c.t)[0];
-        const bFirst = calls('B').map((c) => c.t)[0];
+        const bFirst = lockedCalls('B').map((c) => c.t)[0];
         const waited = new RegExp(`waiting for merge-acme__widget\\.lock: place 1 of 1\\. Held by pid ${a.child.pid}: merge-lock\\.js merge ${REPO}#7`).test(b.out);
         check('C1. a second merger waits, naming the holder, and starts only after the first merge ended',
             a.exit === 0 && b.exit === 0 && waited && aEnd !== undefined && bFirst !== undefined && bFirst >= aEnd,
@@ -724,7 +742,7 @@ async function main() {
                 const still = fs.existsSync(LOCK) && fs.readFileSync(LOCK, 'utf8').startsWith(`${msysPid}\n`);
                 spawnSync('taskkill', ['/F', '/T', '/PID', String(shell.pid)], { stdio: 'ignore', windowsHide: true });
                 check('D2. a live holder seen only by ps (an MSYS pid tasklist cannot list) is not reclaimed',
-                    r.exit === 2 && still && /Held by pid/.test(r.out) && !calls('msys').length,
+                    r.exit === 2 && still && /Held by pid/.test(r.out) && !lockedCalls('msys').length,
                     `MSYS pid ${msysPid}, Windows pid ${shell.pid}; ${detail(r)}`);
                 try { fs.unlinkSync(LOCK); } catch { /* gone */ }
             }
@@ -1296,6 +1314,39 @@ async function main() {
         r = runSync(writeState(), 'i13', runArgs(earlier));
         check('I13. a gate-run line from an earlier run in the log is not read for the last run',
             r.exit === 0 && merged('i13') && !calls('i13').some((c) => c.what.includes('/actions/runs/')), detail(r));
+
+        // The forgery: a downloaded Actions receipt with its gate-run line
+        // deleted reads exactly like a local one. Hand-written here, not built
+        // from actionsReceipt(), so the plant does not move with the helper.
+        const FORGED = path.join(root, 'forged-receipt.log');
+        fs.writeFileSync(FORGED, `${HEAD}\n> gate\ngate-lock: lock taken\ngate-lock: verdict PASS (exit 0), the chain finished: the chain exited 0\n`);
+        const failedDispatch = { id: 555000111, event: 'workflow_dispatch', head_sha: HEAD, status: 'completed', conclusion: 'failure',
+            path: '.github/workflows/full-gate-dispatch.yml@refs/heads/main' };
+        r = runSync(writeState({ dispatchRuns: [failedDispatch] }), 'i14', runArgs(FORGED));
+        check('I14. a receipt naming no run is refused when GitHub holds a dispatch gate run on --head',
+            refused(r, 'i14', /dispatch gate run for --head .*555000111.*pass --gate-run/), detail(r));
+
+        r = runSync(writeState({ headArtifacts: [{ name: `gate-receipt-${HEAD}`, workflow_run: { id: 555000222 } }] }), 'i15', runArgs(FORGED));
+        check('I15. a receipt naming no run is refused when a gate-receipt-<head> artifact exists (a dispatch on another ref tip)',
+            refused(r, 'i15', /555000222/), detail(r));
+
+        r = runSync(writeState({ dispatchRuns: [{ ...failedDispatch, path: '.github/workflows/ci.yml@refs/heads/main' }] }), 'i16', runArgs(FORGED));
+        check('I16. a dispatch run of another workflow on --head does not make a local receipt Actions-shaped',
+            r.exit === 0 && merged('i16'), detail(r));
+
+        r = runSync(writeState({ probeDown: true }), 'i17', runArgs(FORGED));
+        check('I17. when the dispatch probe cannot reach GitHub the merge is INDETERMINATE (exit 2)',
+            r.exit === 2 && /INDETERMINATE/.test(r.err) && !merged('i17') && lockGone(), detail(r));
+
+        // Head case: --head in capitals reads the same run and artifact names.
+        const upper = runSync(writeState({ dispatchRuns: [failedDispatch] }), 'i18', ['--gate-receipt', FORGED, '--head', HEAD.toUpperCase()]);
+        check('I18. an uppercase --head is lowercased before the probe',
+            upper.exit === 1 && !merged('i18') && /555000111/.test(upper.err), detail(upper));
+
+        r = runSync(stateWith(runOf({ head_sha: sha('7'), artifacts: [{ name: `gate-receipt-${HEAD}` }] })), 'i19',
+            runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
+        check('I19. an artifact with no "expired" field is not taken as live',
+            refused(r, 'i19', /did not gate --head/), detail(r));
     }
 
     fs.rmSync(root, { recursive: true, force: true });

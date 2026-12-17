@@ -348,6 +348,7 @@ function receiptGateRun(file) {
  * `flag` is --gate-run, `file` the --gate-receipt.
  */
 function gateRunProblem({ flag, file, repo, head, env = process.env }) {
+    head = String(head || '').toLowerCase();
     const fromFile = receiptGateRun(file);
     if (fromFile.problem) return refuse(fromFile.problem);
     let named = null;
@@ -360,7 +361,7 @@ function gateRunProblem({ flag, file, repo, head, env = process.env }) {
     } else if (fromFile.run) {
         named = parseGateRun(fromFile.run);
     }
-    if (!named) return null;
+    if (!named) return dispatchGateFor({ repo, head, env });
     const label = `gate run ${named.repo}#${named.id}`;
     if (named.repo.toLowerCase() !== repo.toLowerCase()) return refuse(`${label} is not in --repo ${repo}`);
     let run;
@@ -388,8 +389,44 @@ function gateRunProblem({ flag, file, repo, head, env = process.env }) {
         throw e;
     }
     const list = Array.isArray(arts && arts.artifacts) ? arts.artifacts : [];
-    if (list.some((a) => a && a.name === `gate-receipt-${head}` && a.expired !== true)) return null;
+    // An artifact with no `expired` field is not known to be live.
+    if (list.some((a) => a && a.name === `gate-receipt-${head}` && a.expired === false)) return null;
     return refuse(`${label} ran on ${run.head_sha || 'no sha'} and holds no unexpired artifact gate-receipt-${head}, so it did not gate --head ${head}`);
+}
+
+/**
+ * null when GitHub holds no dispatch gate for `head`, else a Stop. A receipt
+ * that names no run may still be a downloaded Actions receipt with its
+ * gate-run line deleted, so whether it is one is read from GitHub, never from
+ * the receipt: a dispatch run of the gate workflow on `head`, or a
+ * gate-receipt-<head> artifact (a dispatch gates a sha other than its ref's
+ * tip, and only its artifact names that sha). Either one means the receipt
+ * counts only with --gate-run naming the run, which gateRunProblem checks
+ * concluded success. Expired artifacts count too: expiry hides the receipt,
+ * not the run.
+ */
+function dispatchGateFor({ repo, head, env }) {
+    let runs;
+    let arts;
+    try {
+        runs = ghJson(['api', `repos/${repo}/actions/runs?head_sha=${head}&event=workflow_dispatch&per_page=100`],
+            `looking for a dispatch gate run on ${head}`, env);
+        arts = ghJson(['api', `repos/${repo}/actions/artifacts?name=gate-receipt-${head}&per_page=100`],
+            `looking for a gate-receipt-${head} artifact`, env);
+    } catch (e) {
+        if (e instanceof Stop) return e;
+        throw e;
+    }
+    const ids = new Set();
+    for (const r of (Array.isArray(runs && runs.workflow_runs) ? runs.workflow_runs : [])) {
+        if (r && String(r.path || '').replace(/@.*$/, '') === GATE_RUN_WORKFLOW) ids.add(String(r.id));
+    }
+    for (const a of (Array.isArray(arts && arts.artifacts) ? arts.artifacts : [])) {
+        if (a && a.name === `gate-receipt-${head}`) ids.add(String((a.workflow_run && a.workflow_run.id) || 'unknown'));
+    }
+    if (!ids.size) return null;
+    return refuse(`${repo} has a dispatch gate run for --head ${head} (run ${[...ids].join(', ')}), so this receipt counts only `
+        + `as that run's: pass --gate-run ${repo}#<run id> and merge-lock checks the run concluded success`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,8 +1048,6 @@ async function main() {
     } else {
         const why = receiptProblem(args.receipt, head);
         if (why) return fail(1, why);
-        const runStop = gateRunProblem({ flag: args.gateRun, file: args.receipt, repo: args.repo, head, env });
-        if (runStop) return fail(runStop.exit, runStop.message);
     }
     const target = { repo: args.repo, pr, head };
     const carry = { from: null };
@@ -1028,6 +1063,12 @@ async function main() {
     if (args.escalation !== null) {
         const why = escalationReceiptProblem(args.escalation, target, carry);
         if (why) return fail(1, why);
+    }
+    // Last of the receipt checks: it is the only one that asks GitHub, so a
+    // receipt refused on its own text is refused before gh is called.
+    if (!args.fastLane) {
+        const runStop = gateRunProblem({ flag: args.gateRun, file: args.receipt, repo: args.repo, head, env });
+        if (runStop) return fail(runStop.exit, runStop.message);
     }
     // Read now, straight after the receipts were checked, not after a lock wait
     // in which a receipt file could be rewritten.

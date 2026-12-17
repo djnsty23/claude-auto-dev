@@ -133,7 +133,9 @@ enqueue` carries three things:
   receipt path. Once the record is `closed`, you land it: `git -C <worktree> push
   -u origin claude/<slug>`, `gh pr create`, review it with the `autoreview` skill
   (it writes the review receipt), then `merge-lock.js merge --pr <n> --head <sha>
-  --gate-receipt <file> --review-receipt <file>`. A sensitive diff (money, auth,
+  --gate-receipt <file> --review-receipt <file>`. A receipt downloaded from an Actions
+  gate run also takes `--gate-run OWNER/NAME#<run id>`, without which merge-lock
+  refuses it once GitHub shows a dispatch gate for that head. A sensitive diff (money, auth,
   migrations, anything `fast-lane.js` classifies sensitive, or a risk class
   that merge-lock derives from GitHub's diff) also takes
   `--escalation-receipt <file>`, the JSON an opus `code-reviewer` pass prints.
