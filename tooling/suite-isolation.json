@@ -730,8 +730,8 @@
     },
     "test-session-register.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-12-06: writes only under its own mkdtemp fixtures; any profile, config or HOME it touches is pointed into them; no git outside temp repos; no fixed port",
-      "sha256": "940b734b84a074721749e4e419b1f122375cf4b7ea7c61f632b06a66b2c743ad"
+      "reason": "re-reviewed 2026-12-18 after edits since the 2026-12-06 review: the edit sets or clears one environment variable in the child env and adds one more run in its own mkdtemp fleet; still no git outside temp repos and no fixed port",
+      "sha256": "d1c0c26b08f0744b80dacb64faf8b11125ba09c5ba613fe293e361e57eb793bf"
     },
     "test-session-start-compact.js": {
       "isolation": "parallel",
