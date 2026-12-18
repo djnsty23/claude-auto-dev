@@ -877,9 +877,8 @@ for (const [label, prd, expected] of [
 
 // ------------------------------- NP: the no-progress release on stop_hook_active
 //
-// `[measured 2026-12-18]` a session in auto edited six files, moved no story,
-// and this hook blocked it nine times running until the harness cap ended the
-// turn. The hook now counts stops that arrive with stop_hook_active set while
+// `[measured 2026-12-18]` this hook blocked a session in auto mode nine times
+// running, until the harness cap ended the turn. The hook now counts stops that arrive with stop_hook_active set while
 // the story `passes` fingerprint and the git HEAD are unchanged. Stop 1 is a
 // fresh block, stops 2 and 3 are the first and second no-progress stops and
 // still block, and stop 4, the THIRD no-progress stop, approves. Three blocks
