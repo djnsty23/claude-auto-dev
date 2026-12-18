@@ -809,8 +809,8 @@
     },
     "test-stop-auto-check.js": {
       "isolation": "parallel",
-      "reason": "re-reviewed 2026-12-01 after edits since the 2026-10-02 review: cpSync only copies plugin hooks and scripts OUT of the repo into TMP/lat-plant under its mkdtemp root; nothing is written to the repo",
-      "sha256": "bf3830997c6962b6728561370bfc0befb9f89cf813e4cdbe20151eef6377f655",
+      "reason": "re-reviewed 2026-12-18 after the NP cases: they write only under its mkdtemp TMP (fixtures and per-case CLAUDE_CONFIG_DIR), and their git calls target fixture repos initialised there; cpSync only copies plugin hooks and scripts OUT of the repo into TMP/lat-plant; nothing is written to the repo",
+      "sha256": "5dbd71a39c84ef072a6f57696860c4dc19700665b7021eed89e9c13e1872674e",
       "accepted": [
         "repo-write: cpSync on a path built from the repo root"
       ]

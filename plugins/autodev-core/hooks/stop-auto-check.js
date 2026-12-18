@@ -15,8 +15,8 @@
 // so at most three blocks run back to back. Any change to either resets the
 // count, so a working auto loop runs on. A stop without `stop_hook_active`
 // never releases: it starts a fresh count.
-// `[measured 2026-12-18]` without it, a session that had edited six files but
-// moved no story ran into the harness cap below after nine blocks.
+// `[measured 2026-12-18]` without it, a session in auto mode was blocked nine
+// times running and its turn ended only on the harness cap below.
 //
 // TWO WAYS A TURN CAN END THAT THIS FILE DOES NOT CONTROL, both enforced by the
 // harness rather than by any path below:
@@ -253,11 +253,11 @@ function noProgressRelease(cwd, sid, stories, hookActive) {
     } catch { /* see above */ }
     if (!hookActive) return false;
     if (count >= NO_PROGRESS_LIMIT) {
-        process.stderr.write(`[Auto-Dev] No progress across ${NO_PROGRESS_LIMIT} blocked stops (story passes and git HEAD unchanged). Allowing stop; auto stays on.\n`);
+        process.stderr.write(`[Auto-Dev] No progress across ${NO_PROGRESS_LIMIT} blocked stops (story passes and git HEAD unchanged). Allowing stop, auto stays on.\n`);
         return true;
     }
     if (!saved) {
-        process.stderr.write('[Auto-Dev] Cannot record the no-progress count, so this repeated stop is allowed; auto stays on.\n');
+        process.stderr.write('[Auto-Dev] Cannot record the no-progress count, so this repeated stop is allowed, and auto stays on.\n');
         return true;
     }
     return false;
