@@ -11,7 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const SCRIPT = path.resolve(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'fleet-ledger.js');
 const L = require(SCRIPT);
@@ -88,6 +88,119 @@ function cli(args, env) {
     check('the host id is the owner across a cli id change', Object.keys(st.sessions).length === 1 && st.sessions[host(1)].state === 'idle');
     L.append({ type: 'status', sessionId: 'worker-cli', state: 'idle' }, d);
     check('a fixture id owns nothing', Object.keys(L.fold(d).sessions).length === 1);
+}
+
+// ---- two sessions folding at once
+{
+    // Real processes, one held at a chosen point by a preload, so the interleaving is the same every run.
+    // "read" holds it after its last fold read the log and before it publishes, "publish" at the rename itself.
+    const preload = path.join(root, 'pause.js');
+    fs.writeFileSync(preload, `
+const fs = require('fs');
+const path = require('path');
+const at = process.env.FLEET_LEDGER_PAUSE;
+const mark = (n) => path.join(process.env.AUTODEV_LEDGER_DIR, n);
+const cell = new Int32Array(new SharedArrayBuffer(4));
+let armed = false;
+let held = false;
+function hold() {
+    if (held) return;
+    held = true;
+    fs.writeFileSync(mark('paused'), '');
+    const end = Date.now() + 30000;
+    while (!fs.existsSync(mark('go')) && Date.now() < end) Atomics.wait(cell, 0, 0, 5);
+}
+const rename = fs.renameSync;
+fs.renameSync = function (from, to) {
+    if (at === 'publish' && path.basename(String(to)) === 'snapshot.json') hold();
+    const r = rename.apply(this, arguments);
+    // The cursor moves just before the fold that writes the snapshot.
+    if (path.basename(path.dirname(String(to))) === 'cursors') armed = true;
+    return r;
+};
+const close = fs.closeSync;
+fs.closeSync = function (fd) {
+    const r = close.apply(this, arguments);
+    if (at === 'read' && armed) hold();
+    return r;
+};
+process.on('exit', (code) => { fs.writeFileSync(mark('exited'), String(code)); });
+`);
+    const cell = new Int32Array(new SharedArrayBuffer(4));
+    const until = (file) => {
+        const end = Date.now() + 30000;
+        while (!fs.existsSync(file) && Date.now() < end) Atomics.wait(cell, 0, 0, 5);
+        return fs.existsSync(file);
+    };
+    const snapOf = (d) => { try { return JSON.parse(fs.readFileSync(path.join(d, 'snapshot.json'), 'utf8')); } catch { return null; } };
+    /** The state the log alone gives, with no snapshot to start from. */
+    const fromZero = (d) => {
+        const c = fresh().d;
+        fs.copyFileSync(path.join(d, 'events.jsonl'), path.join(c, 'events.jsonl'));
+        return L.fold(c);
+    };
+    const same = (d) => JSON.stringify(L.fold(d)) === JSON.stringify(fromZero(d));
+    /** Session A digests and stops at the point named, "during" runs, then A finishes. */
+    const race = (at, d, during) => {
+        for (const m of ['paused', 'go', 'exited']) fs.rmSync(path.join(d, m), { force: true });
+        const a = spawn(process.execPath, ['--require', preload, SCRIPT, 'digest', '--reader', 'a'], {
+            stdio: 'ignore', windowsHide: true,
+            env: { ...process.env, AUTODEV_LEDGER_DIR: d, FLEET_LEDGER_PAUSE: at },
+        });
+        a.unref();
+        const paused = until(path.join(d, 'paused'));
+        const out = during();
+        fs.writeFileSync(path.join(d, 'go'), '');
+        const done = until(path.join(d, 'exited'));
+        return { paused, out, code: done ? fs.readFileSync(path.join(d, 'exited'), 'utf8') : 'never exited' };
+    };
+    const add = (d, from, to) => { for (let i = from; i <= to; i++) L.append({ type: 'status', sessionId: id(i), state: 'working', recap: `r${i}` }, d); };
+
+    const { d } = fresh();
+    add(d, 1, 5);
+    const r1 = race('read', d, () => {
+        add(d, 6, 10);
+        const b = cli(['digest', '--reader', 'b'], { AUTODEV_LEDGER_DIR: d });
+        return { status: b.status, lines: (snapOf(d) || {}).lines };
+    });
+    check('control: A was held mid-fold while B published 10 lines', r1.paused && r1.out.status === 0 && r1.out.lines === 10 && r1.code === '0', JSON.stringify(r1));
+    check('an older fold never replaces a newer snapshot', (snapOf(d) || {}).lines === 10, `snapshot went from 10 lines back to ${(snapOf(d) || {}).lines}`);
+    check('no event is lost when two sessions fold at once', same(d) && Object.keys(L.fold(d).sessions).length === 10);
+
+    const { d: d2 } = fresh();
+    add(d2, 1, 5);
+    const r2 = race('publish', d2, () => {
+        add(d2, 6, 10);
+        const t0 = Date.now();
+        const b = cli(['digest', '--reader', 'b'], { AUTODEV_LEDGER_DIR: d2 });
+        return { status: b.status, all: /sessions=10/.test(b.stdout), err: b.stderr, ms: Date.now() - t0 };
+    });
+    check('a digest while another session holds the snapshot still prints every session', r2.paused && r2.out.status === 0 && r2.out.all && r2.out.err === '' && r2.code === '0', JSON.stringify(r2));
+    check('no event is lost when the second snapshot write is skipped', same(d2) && Object.keys(L.fold(d2).sessions).length === 10);
+
+    // The lock of a session that died holding it is reclaimed by the next digest.
+    const gone = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+    const lock = path.join(d2, 'snapshot.json.write-lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: gone, start: new Date().toISOString(), token: 'dead' }));
+    const r3 = cli(['digest', '--reader', 'c'], { AUTODEV_LEDGER_DIR: d2 });
+    check('a dead holder never stops the snapshot from moving on', r3.status === 0 && (snapOf(d2) || {}).lines === 10 && !fs.existsSync(lock), JSON.stringify({ status: r3.status, lines: (snapOf(d2) || {}).lines, err: r3.stderr }));
+
+    // A live holder leaves the snapshot alone, and an append never looks at the lock.
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, start: new Date(Date.now() - process.uptime() * 1000).toISOString(), token: 'live' }));
+    add(d2, 11, 11);
+    const r4 = cli(['digest', '--reader', 'd'], { AUTODEV_LEDGER_DIR: d2 });
+    check('a live holder costs the next digest its cache write and nothing else', r4.status === 0 && /sessions=11/.test(r4.stdout) && (snapOf(d2) || {}).lines === 10 && fs.existsSync(lock), JSON.stringify({ status: r4.status, lines: (snapOf(d2) || {}).lines }));
+    fs.rmSync(lock, { force: true });
+    fs.writeFileSync(path.join(d2, 'snapshot.json'), JSON.stringify({ gen: 0, bytes: 999999, lines: 999, state: { sessions: {} } }));
+    L.fold(d2, { writeSnapshot: true });
+    check('a snapshot past the end of the log is replaced, not kept as newer', (snapOf(d2) || {}).lines === 11, JSON.stringify((snapOf(d2) || {}).lines));
+
+    const hookPath = spawnSync(process.execPath, ['-e', `
+        const L = require(process.argv[1]);
+        const ok = L.append({ type: 'status', sessionId: process.argv[2], state: 'idle' }, process.argv[3]);
+        console.log(ok, Object.keys(require.cache).some((f) => /ledger-lock/.test(f)));
+    `, SCRIPT, id(12), d2], { encoding: 'utf8', windowsHide: true });
+    check('an append, all a hook does, never loads the lock', hookPath.stdout.trim() === 'true false', hookPath.stdout + hookPath.stderr);
 }
 
 // ---- ranking, budget, cursor

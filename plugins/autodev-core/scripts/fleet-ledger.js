@@ -18,14 +18,16 @@
  * Files under the ledger dir (AUTODEV_LEDGER_DIR, else <config>/autodev/ledger):
  *   events.jsonl       the log. An event's seq is its 1-based line number.
  *   snapshot.json      a cache of the fold up to a byte offset, rebuilt when
- *                      missing, malformed or past the end of the log
+ *                      missing, malformed or past the end of the log, and
+ *                      published only over an older one (publishSnapshot)
  *   cursors/<r>.json   how far reader <r> has read: { gen, seq, at }
  *   digest-cost.jsonl  one line per digest: chars, tokens, lines, dropped
  *   config.json        { fleetDirs, wakeMailbox, wakeTtlMin, wakeCap }
  *
  * Hooks append one line with a single O_APPEND write and take no lock: a lock
  * that can stall or spawn has no place on a turn's critical path. Everything
- * that reads, folds or wakes is CLI only.
+ * that reads, folds or wakes is CLI only. A digest takes the snapshot lock
+ * without waiting, and skips that one cache write when another session holds it.
  *
  * Usage
  *   fleet-ledger.js digest [--reader brain] [--since N] [--all] [--budget 1500] [--json] [--peek]
@@ -168,9 +170,44 @@ function apply(st, ev) {
 }
 
 /**
+ * True when a snapshot lines up with the log open at fd: same gen, offset
+ * inside the file, the byte before the offset a newline.
+ */
+function snapshotFits(snap, fd, size) {
+    if (!(snap && snap.gen === GEN && Number.isInteger(snap.bytes) && Number.isInteger(snap.lines)
+        && snap.bytes > 0 && snap.bytes <= size && snap.state)) return false;
+    const b = Buffer.alloc(1);
+    fs.readSync(fd, b, 0, 1, snap.bytes - 1);
+    return b[0] === 0x0a;
+}
+
+/**
+ * Publish a fold as the snapshot, unless the one on disk already reaches as far.
+ * Two sessions fold at once, and the slower one holds the older fold: without
+ * the check its late write put an older snapshot over a newer one. The check
+ * and the write share one lock, tried once and never waited for. Held by a live
+ * session: skip, the log is the record and the next fold reads further. Left by
+ * a dead one: reclaimed on this same try. Returns true when it wrote.
+ */
+function publishSnapshot(d, next) {
+    const { acquireLock, writeAtomic } = require('./ledger-lock.js');
+    const snapFile = path.join(d, 'snapshot.json');
+    const held = acquireLock(`${snapFile}.write-lock`, { waitMs: 0 });
+    if (!held.acquired) return false;
+    try {
+        const onDisk = readJson(snapFile);
+        const fd = fs.openSync(eventsFile(d), 'r');
+        try {
+            if (snapshotFits(onDisk, fd, fs.fstatSync(fd).size) && onDisk.bytes >= next.bytes) return false;
+        } finally { fs.closeSync(fd); }
+        writeAtomic(snapFile, JSON.stringify(next));
+        return true;
+    } finally { held.release(); }
+}
+
+/**
  * Fold the log into state. Starts from snapshot.json when it still lines up
- * with the log (same gen, offset inside the file, the byte before the offset a
- * newline), else from zero. A trailing line with no newline is a write still in
+ * with the log (snapshotFits), else from zero. A trailing line with no newline is a write still in
  * flight and is left for the next fold. A malformed line still takes a seq, so
  * seq stays the line number.
  */
@@ -179,20 +216,14 @@ function fold(d = dir(), { writeSnapshot = false } = {}) {
     let size = 0;
     try { size = fs.statSync(file).size; } catch { return emptyState(); }
 
-    const snapFile = path.join(d, 'snapshot.json');
     let st = emptyState();
     let offset = 0;
     let line = 0;
-    const snap = readJson(snapFile);
+    const snap = readJson(path.join(d, 'snapshot.json'));
     let fd;
     try {
         fd = fs.openSync(file, 'r');
-        if (snap && snap.gen === GEN && Number.isInteger(snap.bytes) && Number.isInteger(snap.lines)
-            && snap.bytes > 0 && snap.bytes <= size && snap.state) {
-            const b = Buffer.alloc(1);
-            fs.readSync(fd, b, 0, 1, snap.bytes - 1);
-            if (b[0] === 0x0a) { st = snap.state; offset = snap.bytes; line = snap.lines; }
-        }
+        if (snapshotFits(snap, fd, size)) { st = snap.state; offset = snap.bytes; line = snap.lines; }
         const buf = Buffer.alloc(size - offset);
         if (buf.length) fs.readSync(fd, buf, 0, buf.length, offset);
         const end = buf.lastIndexOf(0x0a);
@@ -212,7 +243,7 @@ function fold(d = dir(), { writeSnapshot = false } = {}) {
     }
     st.maxSeq = Math.max(st.maxSeq, line);
     if (writeSnapshot) {
-        try { writeJson(snapFile, { gen: GEN, bytes: offset, lines: line, state: st }); } catch { /* a cache */ }
+        try { publishSnapshot(d, { gen: GEN, bytes: offset, lines: line, state: st }); } catch { /* a cache */ }
     }
     return st;
 }
