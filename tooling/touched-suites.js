@@ -41,10 +41,12 @@ const { isSuiteFile } = require('./coverage-receipt.js');
 const LITERAL = /(['"`])([^'"`\r\n]{2,240}?)\1/g;
 const REQUIRE = /require\(([^)]*)\)/g;
 const PLUGIN_CODE = /^plugins\/[^/]+\/(?:hooks|scripts)\/.+\.js$/;
-/** Suites that walk the tree at run time, with the paths they grade. */
+/** Suites that walk the tree at run time: each takes a touched path and a reader of its text. */
 const WALKERS = Object.freeze({
     'tooling/test-find-shared-rmw.js': (f) => PLUGIN_CODE.test(f),
     'tooling/test-ledger-writers.js': (f) => PLUGIN_CODE.test(f) || f === 'tooling/frontier/run.js',
+    // It greps the plugins for modules that require ledger-lock.js. It takes 24 s, so only a file naming the lock selects it.
+    'tooling/test-window-probe.js': (f, text) => PLUGIN_CODE.test(f) && text().includes('ledger-lock'),
 });
 const TEXT_MAX = 2 * 1024 * 1024;
 
@@ -156,7 +158,8 @@ function selectSuites(root, tracked, touched) {
     for (const s of suites) {
         const reach = reachOf(root, s, idx);
         const walks = Object.hasOwn(WALKERS, s) ? WALKERS[s] : () => false;
-        const why = [...touchedSet].filter((t) => reach.has(t) || walks(t));
+        const text = (t) => () => { try { return fs.readFileSync(path.join(root, t), 'utf8'); } catch { return ''; } };
+        const why = [...touchedSet].filter((t) => reach.has(t) || walks(t, text(t)));
         if (why.length) hit.push({ suite: s, because: why });
     }
     return { suites: suites.length, selected: hit };
