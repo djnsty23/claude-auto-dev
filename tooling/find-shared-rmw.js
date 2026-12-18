@@ -599,6 +599,7 @@ const SHARED_LEDGER_WRITERS = [
     ['plugins/autodev-core/hooks/stop-brain-report.js', 'keyed-ledger caller'],
     ['plugins/autodev-core/hooks/stop-intent-record.js', 'keyed-ledger caller'],
     ['plugins/autodev-core/hooks/stop-workflow-wall-note.js', 'keyed-ledger caller'],
+    ['plugins/autodev-core/scripts/fleet-ledger.js', 'publishSnapshot'],
     ['plugins/autodev-core/scripts/headless-worker.js', 'withLedger'],
     ['plugins/autodev-core/scripts/keyed-ledger.js', 'write'],
     // Reads through a descriptor it keeps for the post-rename drain, which the scan cannot follow.
