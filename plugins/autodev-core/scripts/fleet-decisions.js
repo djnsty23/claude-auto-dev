@@ -62,14 +62,15 @@ function lockDecisions() {
             Atomics.wait(wait, 0, 0, 20);
             continue;
         }
-        const identity = fs.fstatSync(fd);
+        // BigInt: a Windows file id runs past 2^53, where a Number rounds two neighbouring files to one id.
+        const identity = fs.fstatSync(fd, { bigint: true });
         let released = false;
         const release = () => {
             if (released) return;
             released = true;
             try { fs.closeSync(fd); } catch { /* already closed */ }
             try {
-                const current = fs.statSync(lock);
+                const current = fs.statSync(lock, { bigint: true });
                 if (current.dev === identity.dev && current.ino === identity.ino) fs.unlinkSync(lock);
             } catch { /* removed externally; do not touch another path */ }
         };

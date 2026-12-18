@@ -236,8 +236,8 @@
     },
     "test-fleet-decisions.js": {
       "isolation": "parallel",
-      "reason": "re-reviewed 2026-12-08 after edits since the 2026-10-02 review: the release and lifetime cases keep their preloads, logs, locks and markers in fresh config dirs under its mkdtemp ROOT, set as CLAUDE_CONFIG_DIR in each child; every wait is on a file in that dir",
-      "sha256": "150c1ae1a9325b3ed30a71bf673a309b7437fc6d703161e9bb2361e2cb603a23"
+      "reason": "re-reviewed 2026-12-18 after edits since the 2026-12-08 review: the new case stubs two stat calls in its own child's preload and, like its siblings, keeps its log and lock in a fresh config dir under the mkdtemp ROOT",
+      "sha256": "01f6a0c6e5b9e354ffad8e5ca87adbb400b53fa68102453a86f1bc597a4ca7e2"
     },
     "test-fleet-heartbeat.js": {
       "isolation": "serial",
