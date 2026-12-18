@@ -59,6 +59,9 @@
  *     The provider key is read from the env variable keyEnv names, never from
  *     config.json, and never appears in argv, the ledger, an error or output.
  *   - A host is proven by DNS or a well-known file, never by attestation.
+ *   - A repo is refused unless every url in its git config is a github.com url
+ *     of an owner in targets.json, whatever its proof. A config this script
+ *     cannot parse with certainty is refused too.
  *   - Findings live in the operator's private reports folder, never in a repo.
  *   - Nothing here writes to a target, pushes, opens a PR, deploys or writes
  *     to a database.
@@ -75,6 +78,8 @@
  *   - The walk reads .gitignore files only: the global excludes file and
  *     .git/info/exclude are not read, so untracked output they hide can be
  *     sent, after the scans above.
+ *   - The owner check reads the repo's own git config. It does not read the
+ *     operator's global config, a .gitmodules file or a repo nested inside.
  *   - The security gate module holds a git lookup for its own command line.
  *     This script never calls it, and the planted-program test proves that.
  *   - GLM reasoning tokens against max_tokens are unmeasured until the first
@@ -247,12 +252,163 @@ function loadTargets() {
   return t && Array.isArray(t.targets) ? t : { owners: [], targets: [] };
 }
 
+/** The owner of a github.com repo url, lower case, or null for any other text. */
+function githubOwner(url) {
+  const m = /^(?:https:\/\/(?:[\w.~-]+(?::[\w.~-]*)?@)?|ssh:\/\/git@|git@(?=[^/]*:))([A-Za-z0-9.-]+)([:/])([A-Za-z0-9_-]+)\/([\w.-]+)(?:\/info\/lfs)?\/?$/.exec(url);
+  if (!m || m[1].toLowerCase() !== 'github.com' || /^\.+$/.test(m[4])) return null;
+  // Only the scp form puts a colon after the host.
+  return (m[2] === ':') === url.startsWith('git@') ? m[3].toLowerCase() : null;
+}
+
+/** Text that names a place outside the repo: a url, user@host:path, host.name:path, or a network share. */
+const URL_LIKE = /:\/\/|::|[^\s@]@[^\s:]+:|(?:^|[\s'"=!])[\w-]+(?:\.[\w-]+)+:|^\s*[\\/]{2}/;
+/** A plain remote name, which git cannot read as a url or as a path outside the repo. */
+const REMOTE_NAME = /^\w[\w.-]*$/;
+
 /**
- * The origin url of a repo, read from its git config. A worktree or submodule
- * has a .git FILE that points at its git dir, and the origin lives in the
- * common dir's config (named by its `commondir` file). `readable` is false
- * when a .git exists but that config cannot be reached, so the caller refuses.
- * It is false too when the config has an include line, and `include` is then true.
+ * Parses a git config the way git does, and returns { entries, remotes } or
+ * { problem }. It refuses what git itself rejects, and also the rare forms a
+ * line reader could take differently: a lone CR, a control character, a line
+ * that ends with a backslash, a dotted section name, and anything but a
+ * comment after a header. Sections and keys come back in lower case.
+ */
+function parseGitConfig(raw) {
+  const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
+  const entries = [];
+  const remotes = [];
+  let section = null;
+  for (let n = 0; n < lines.length; n += 1) {
+    const line = lines[n];
+    const unsure = { problem: `has a git config this check cannot parse with certainty (line ${n + 1}), so client work cannot be ruled out` };
+    if (/[\u0000-\u0008\u000A-\u001F\u007F\uFFFD]|\\$/.test(line)) return unsure;
+    if (/^[ \t]*(?:[#;].*)?$/.test(line)) continue;
+    if (/^[ \t]*\[/.test(line)) {
+      const h = /^[ \t]*\[([A-Za-z0-9-]+)(?:[ \t]+"([^"\\]*)")?\][ \t]*([#;].*)?$/.exec(line);
+      if (!h) return unsure;
+      section = { name: h[1].toLowerCase(), sub: h[2] === undefined ? null : h[2], noted: !!h[3] };
+      entries.push({ section: section.name, sub: section.sub, key: null, value: null });
+      continue;
+    }
+    const kv = /^[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*(?:=(.*))?$/.exec(line);
+    if (!kv || !section) return unsure;
+    const value = kv[2] === undefined ? null : configValue(kv[2]);
+    if (value === undefined) return unsure;
+    const key = kv[1].toLowerCase();
+    entries.push({ section: section.name, sub: section.sub, key, value });
+    if (section.name === 'remote' && section.sub !== null && key === 'url' && value) remotes.push({ name: section.sub, url: value, noted: section.noted });
+  }
+  return { entries, remotes };
+}
+
+/** One config value after its `=`: quotes, escapes, comments and outer blanks as git reads them, or undefined. */
+function configValue(body) {
+  let value = '';
+  let quoted = false;
+  let keep = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    let c = body[i];
+    if (!quoted && (c === ' ' || c === '\t')) {
+      if (value) value += c;
+      continue;
+    }
+    if (!quoted && (c === '#' || c === ';')) break;
+    if (c === '"') {
+      quoted = !quoted;
+    } else {
+      if (c === '\\') {
+        i += 1;
+        c = { n: '\n', t: '\t', b: '\b', '"': '"', '\\': '\\' }[body[i]];
+        if (c === undefined) return undefined;
+      }
+      value += c;
+    }
+    keep = value.length;
+  }
+  return quoted ? undefined : value.slice(0, keep);
+}
+
+/** True for a key whose value is a remote name, or a url in its place. */
+function namesRemote(section, key) {
+  return (section === 'branch' && (key === 'remote' || key === 'pushremote')) || (section === 'remote' && key === 'pushdefault')
+    || (section === 'checkout' && key === 'defaultremote') || (section === 'extensions' && key === 'partialclone') || section === 'remotes';
+}
+
+/**
+ * Why the parsed entries of a git config may point at somebody else's repo, or
+ * null. Every url, in any section and under any key, must be a github.com url
+ * of a listed owner. A branch or a push default may name a remote instead.
+ */
+function configProblem(entries, owners) {
+  const foreign = (where) => `has a url in its git config that is not a github.com url of an owner in targets.json "owners" (${where}), so client work cannot be ruled out`;
+  const owned = (v) => owners.includes(githubOwner(v));
+  for (const { section, sub, key, value } of entries) {
+    if (section === 'url' || key === 'insteadof' || key === 'pushinsteadof') return 'has a url rewrite in its git config, so client work cannot be ruled out';
+    if (key === null) {
+      if (sub === null) continue;
+      // Git reads the name of a remote with no url as the url, so the name itself is checked.
+      if (section === 'remote' && !/^\w(?!.*\.\.)[\w.+/-]*$/.test(sub)) return foreign('a remote name');
+      const host = (section === 'credential' || section === 'http') && /^https:\/\/github\.com\/?$/i.test(sub);
+      if (URL_LIKE.test(sub) && !host && !owned(sub)) return foreign(`a ${section} section name`);
+      continue;
+    }
+    const where = `${section} ${key}`;
+    if (section === 'remote' && key === 'vcs') return foreign(where);
+    if (/ur[il]$/.test(key)) {
+      if (value === null || !owned(value)) return foreign(where);
+    } else if (value !== null && namesRemote(section, key)) {
+      const parts = section === 'remotes' ? value.split(/\s+/).filter(Boolean) : [value];
+      if (!parts.every((p) => p === '.' || REMOTE_NAME.test(p) || owned(p))) return foreign(where);
+    } else if (value !== null && URL_LIKE.test(value) && !owned(value)) return foreign(where);
+  }
+  return null;
+}
+
+/** True when nothing is at p. An error other than "not there" counts as present. */
+function isAbsent(p) {
+  try { fs.lstatSync(p); return false; } catch (e) { return e.code === 'ENOENT'; }
+}
+
+/** The path a git pointer file names, without its line end, or null when it is not one plain path. */
+function pointerPath(text) {
+  const p = text.replace(/[\r\n]+$/, '');
+  return p && p === p.trim() && !/[\r\n\uFFFD]/.test(p) ? p : null;
+}
+
+/**
+ * The config texts git reads for the checkout at root, and its common dir, or
+ * null when one cannot be read. A worktree or submodule has a .git FILE that
+ * points at its git dir, and the config lives in the common dir named by that
+ * git dir's `commondir` file. The main config is always first.
+ */
+function configTexts(root, gitFile) {
+  if (!gitFile) {
+    // A plain repo's config is read through readInside, which refuses symlinks and paths outside the repo.
+    const texts = [readInside(root, '.git/config')];
+    if (!isAbsent(path.join(root, '.git', 'config.worktree'))) texts.push(readInside(root, '.git/config.worktree'));
+    return texts.includes(null) ? null : { texts, common: path.join(root, '.git') };
+  }
+  const pointer = readInside(root, '.git');
+  const named = pointer !== null && pointer.startsWith('gitdir: ') ? pointerPath(pointer.slice(8)) : null;
+  if (!named) return null;
+  const gitDir = path.resolve(root, named);
+  let common = gitDir;
+  try {
+    if (!isAbsent(path.join(gitDir, 'commondir'))) {
+      const to = pointerPath(fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8'));
+      if (!to) return null;
+      common = path.resolve(gitDir, to);
+      if (common !== gitDir && !isAbsent(path.join(common, 'commondir'))) return null;
+    }
+    const files = [path.join(common, 'config'), ...[...new Set([common, gitDir])].map((d) => path.join(d, 'config.worktree')).filter((f) => !isAbsent(f))];
+    return { texts: files.map((f) => fs.readFileSync(f, 'utf8')), common };
+  } catch { return null; }
+}
+
+/**
+ * What the git config of a repo says about its remotes. `readable` is false
+ * when a .git exists but its config cannot be reached, so the caller refuses.
+ * `problem` says why a config that was read cannot be accepted, and the remotes
+ * are then empty. `include` is true when that reason is an include line.
  */
 function remotesOf(dir, walk = false) {
   let root = path.resolve(dir);
@@ -263,64 +419,63 @@ function remotesOf(dir, walk = false) {
     if (!walk || up === root) break;
     root = up;
   }
-  if (!st) return { found: false, gitFile: false, readable: true, remotes: [] };
-  const gitFile = !st.isDirectory();
-  let text = null;
-  if (!gitFile) {
-    // A plain repo's config is read through readInside, which refuses symlinks and paths outside the repo.
-    text = readInside(root, '.git/config');
-  } else {
-    const pointer = readInside(root, '.git');
-    const m = pointer === null ? null : /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
-    const gitDir = m ? path.resolve(root, m[1]) : null;
-    if (gitDir && fs.existsSync(gitDir)) {
-      let common = gitDir;
-      if (fs.existsSync(path.join(gitDir, 'commondir'))) common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
-      try { text = fs.readFileSync(path.join(common, 'config'), 'utf8'); } catch { text = null; }
-    }
+  const base = { found: !!st, gitFile: !!st && !st.isDirectory(), readable: true, include: false, problem: null, remotes: [], entries: [] };
+  if (!st) return base;
+  const read = configTexts(root, base.gitFile);
+  if (!read) return { ...base, readable: false };
+  const { texts, common } = read;
+  // An include can bring in a remote this file does not show.
+  if (texts.some((t) => t.split('\n').some((l) => /^\[\s*include/i.test(l.trim())))) return { ...base, include: true, problem: 'has an include line in its git config, which can bring in a remote this check does not read, so client work cannot be ruled out' };
+  if (!base.gitFile && !isAbsent(path.join(common, 'commondir'))) return { ...base, problem: 'has a commondir file in its .git folder, which names another git config, so client work cannot be ruled out' };
+  if (texts.some((t) => /bitbucket\.org/i.test(t))) return { ...base, problem: 'names bitbucket.org in its git config, which marks client work' };
+  // Git still reads remotes from these two folders.
+  for (const old of ['remotes', 'branches']) {
+    let held = [];
+    try { held = fs.readdirSync(path.join(common, old)); } catch (e) { if (e.code !== 'ENOENT') held = [old]; }
+    if (held.length) return { ...base, problem: `has files in its .git/${old} folder, where git keeps old-style remotes, so client work cannot be ruled out` };
   }
-  if (text === null) return { found: true, gitFile, readable: false, remotes: [] };
-  const remotes = [];
-  let name = null;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    const sec = /^\[\s*remote\s+"([^"]*)"\s*\]$/i.exec(line);
-    if (sec) { name = sec[1]; continue; }
-    // An include can bring in a remote this file does not show, so the config is unreadable.
-    if (/^\[include/i.test(line)) return { found: true, gitFile, readable: false, include: true, remotes: [] };
-    if (/^\[/.test(line)) { name = null; continue; }
-    const kv = /^url\s*=\s*(.+)$/i.exec(line);
-    if (name !== null && kv) remotes.push({ name, url: kv[1].trim().replace(/^"|"$/g, '') });
-  }
-  return { found: true, gitFile, readable: true, remotes };
+  const parsed = texts.map(parseGitConfig);
+  const bad = parsed.find((p) => p.problem);
+  if (bad) return { ...base, problem: bad.problem };
+  return { ...base, remotes: parsed[0].remotes, entries: parsed.flatMap((p) => p.entries) };
+}
+
+/** The origin among the remotes. A header with a comment after it has never counted as one. */
+function originIn(remotes) {
+  return remotes.find((x) => x.name === 'origin' && !x.noted);
 }
 
 /**
  * The origin url of the repo at dir itself. A worktree or submodule keeps its
  * origin in the common dir's config. `readable` is false when that config
- * cannot be reached, so the caller refuses.
+ * cannot be reached, and `problem` is set when it cannot be accepted, so the
+ * caller refuses.
  */
 function originOf(dir) {
   const r = remotesOf(dir, false);
-  const origin = r.remotes.find((x) => x.name === 'origin');
-  return { url: origin ? origin.url : null, gitFile: r.gitFile, readable: r.readable };
+  const origin = originIn(r.remotes);
+  return { url: origin ? origin.url : null, gitFile: r.gitFile, readable: r.readable, include: r.include, problem: r.problem };
 }
 
 /**
  * Why a repo cannot be a target on client-work grounds, or null. A directory
  * inside a checkout is judged by the checkout (the nearest .git up the tree),
- * and every remote counts, not only origin. Fails closed: an unreadable config
- * is refused, and so is a config with an include line, whatever the included
- * file holds, and a repo that was added with a git remote and has no origin
- * now, because client work cannot be ruled out.
+ * and every url in its config counts, not only origin, whatever the proof.
+ * Fails closed: it refuses a config that cannot be read or parsed, an include
+ * line whatever the included file holds, a url rewrite, any url that is not a
+ * listed owner's on github.com, and a repo that was added with a git remote and
+ * has no origin now.
  */
 function clientRemoteProblem(dir, proofKind = null) {
   const r = remotesOf(dir, true);
-  if (r.include) return 'has an include line in its git config, which can bring in a remote this check does not read, so client work cannot be ruled out';
+  if (r.problem) return r.problem;
   if (!r.readable && !r.gitFile) return 'has a git config that cannot be read, so client work cannot be ruled out';
   if (!r.readable) return 'is a worktree or submodule whose origin cannot be read, so client work cannot be ruled out';
-  if (r.remotes.some((x) => /bitbucket\.org/i.test(x.url))) return 'has a bitbucket remote, which marks client work';
-  if (proofKind === 'git-remote' && !r.remotes.some((x) => x.name === 'origin')) return 'had an origin when it was added and has none now, so client work cannot be ruled out';
+  const listed = loadTargets().owners;
+  const owners = (Array.isArray(listed) ? listed : []).filter((x) => typeof x === 'string').map((x) => x.toLowerCase());
+  const problem = configProblem(r.entries, owners);
+  if (problem) return problem;
+  if (proofKind === 'git-remote' && !originIn(r.remotes)) return 'had an origin when it was added and has none now, so client work cannot be ruled out';
   return null;
 }
 
@@ -2505,12 +2660,13 @@ async function addTarget(name, o) {
   const entry = { name, kind: o.repo ? 'repo' : 'site', addedAt: at };
   if (o.repo) {
     entry.path = path.resolve(o.repo);
-    const { url: remote, gitFile, readable } = originOf(entry.path);
+    const { url: remote, gitFile, readable, include, problem } = originOf(entry.path);
+    // An attested repo with an include line is recorded, and red refuses it.
+    if (problem && !(include && o.proof === 'attested')) throw new Refused(`refused: the repo ${problem}`);
     if (gitFile && !readable && o.proof !== 'attested') throw new Refused('refused: the repo\'s .git is a worktree or submodule whose gitdir cannot be read, so its origin cannot be read either. Pass --proof attested if you own it');
     if (!remote && o.proof !== 'attested') throw new Refused('refused: the repo has no origin remote. Pass --proof attested if you own it');
-    if (remote && /bitbucket\.org/i.test(remote)) throw new Refused('refused: a bitbucket remote marks client work');
-    const owner = remote && (/github\.com[:/]([^/]+)\//i.exec(remote) || [])[1];
-    if (remote && !(t.owners || []).map((x) => x.toLowerCase()).includes(String(owner).toLowerCase())) throw new Refused('refused: the origin owner is not in targets.json "owners"');
+    const foreign = readable && !include && clientRemoteProblem(entry.path, remote ? 'git-remote' : 'attested');
+    if (foreign) throw new Refused(`refused: the repo ${foreign}`);
     entry.proof = { kind: remote ? 'git-remote' : 'attested', at };
   }
   if (o.url) {
