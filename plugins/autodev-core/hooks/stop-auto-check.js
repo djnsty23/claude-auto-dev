@@ -218,14 +218,15 @@ const NO_PROGRESS_LIMIT = 3;
 
 // What counts as progress: any story's `passes` value, or the git HEAD of cwd.
 // Outside a repo HEAD is a constant, so only the stories can move. git's own
-// stderr is discarded: a quiet block must stay quiet.
+// stderr is discarded: a quiet block must stay quiet. cwd is untrusted, so git
+// runs through trusted-git.js, never by bare name with cwd as its folder.
 function progressPrint(cwd, stories) {
     const passes = Object.keys(stories || {}).sort()
         .map((id) => [id, stories[id] && stories[id].passes !== undefined ? stories[id].passes : null]);
     let head = 'no-head';
     try {
-        head = require('child_process').execFileSync('git', ['rev-parse', 'HEAD'], {
-            cwd, encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+        head = require(path.join(__dirname, '..', 'scripts', 'trusted-git.js')).runGit(cwd, ['rev-parse', 'HEAD'], {
+            encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
         }).trim() || 'no-head';
     } catch { /* not a repo, no commit yet, or no git: the stories decide */ }
     return require('crypto').createHash('sha256').update(JSON.stringify([passes, head])).digest('hex').slice(0, 16);
