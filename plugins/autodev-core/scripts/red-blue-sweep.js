@@ -2665,7 +2665,7 @@ async function addTarget(name, o) {
     if (problem && !(include && o.proof === 'attested')) throw new Refused(`refused: the repo ${problem}`);
     if (gitFile && !readable && o.proof !== 'attested') throw new Refused('refused: the repo\'s .git is a worktree or submodule whose gitdir cannot be read, so its origin cannot be read either. Pass --proof attested if you own it');
     if (!remote && o.proof !== 'attested') throw new Refused('refused: the repo has no origin remote. Pass --proof attested if you own it');
-    const foreign = remote && clientRemoteProblem(entry.path, 'git-remote');
+    const foreign = readable && !include && clientRemoteProblem(entry.path, remote ? 'git-remote' : 'attested');
     if (foreign) throw new Refused(`refused: the repo ${foreign}`);
     entry.proof = { kind: remote ? 'git-remote' : 'attested', at };
   }
