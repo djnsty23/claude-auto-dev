@@ -472,8 +472,15 @@ function scanText(src, file) {
     // loads its seen-set once at the top level and a timer's scan() saves it,
     // so every save writes back a copy read when the process started.
     const depths = braceDepths(text);
+    // The holder of a read does not depend on the write it is paired with, and finding it
+    // scans the file once per module-scope name, so each read pays for it once.
+    const holders = new Map();
+    const holderOf = (at) => {
+        if (!holders.has(at)) holders.set(at, heldIn(text, spans, depths, at));
+        return holders.get(at);
+    };
     const holds = (r, w) => {
-        const n = heldIn(text, spans, depths, r.at);
+        const n = holderOf(r.at);
         if (!n || shadowed(text, spans, n, w.at)) return false;
         const named = new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}(?![\\w$])`);
         return w.args.some((a) => named.test(a.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, ' ')));
