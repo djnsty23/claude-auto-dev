@@ -252,8 +252,7 @@ function loadTargets() {
  * has a .git FILE that points at its git dir, and the origin lives in the
  * common dir's config (named by its `commondir` file). `readable` is false
  * when a .git exists but that config cannot be reached, so the caller refuses.
- * It is false too when the config has an include line: `include` then says what
- * the check of that include found, and clientRemoteProblem judges it.
+ * It is false too when the config has an include line, and `include` is then true.
  */
 function remotesOf(dir, walk = false) {
   let root = path.resolve(dir);
@@ -267,7 +266,6 @@ function remotesOf(dir, walk = false) {
   if (!st) return { found: false, gitFile: false, readable: true, remotes: [] };
   const gitFile = !st.isDirectory();
   let text = null;
-  let hasInclude = false;
   if (!gitFile) {
     // A plain repo's config is read through readInside, which refuses symlinks and paths outside the repo.
     text = readInside(root, '.git/config');
@@ -288,89 +286,13 @@ function remotesOf(dir, walk = false) {
     const line = raw.trim();
     const sec = /^\[\s*remote\s+"([^"]*)"\s*\]$/i.exec(line);
     if (sec) { name = sec[1]; continue; }
-    // An include can bring in a remote this file does not show, so the config is not readable on its own.
-    if (/^\[\s*include/i.test(line)) hasInclude = true;
+    // An include can bring in a remote this file does not show, so the config is unreadable.
+    if (/^\[include/i.test(line)) return { found: true, gitFile, readable: false, include: true, remotes: [] };
     if (/^\[/.test(line)) { name = null; continue; }
     const kv = /^url\s*=\s*(.+)$/i.exec(line);
     if (name !== null && kv) remotes.push({ name, url: kv[1].trim().replace(/^"|"$/g, '') });
   }
-  if (hasInclude) {
-    const origins = remotes.filter((x) => x.name === 'origin').map((x) => x.url);
-    return { found: true, gitFile, readable: false, remotes: [], include: { origins, problem: gitFile ? null : includeProblem(path.join(root, '.git', 'config'), text) } };
-  }
   return { found: true, gitFile, readable: true, remotes };
-}
-
-/**
- * The sections of a git config, or a string that says why its layout is not
- * read. Stricter than git: a header stands alone on its line, with no dot, no
- * escape and no comment, and no line continues on the next. Any other layout
- * could hide a section from a line by line read.
- */
-function strictSections(text) {
-  const sections = [];
-  let cur = null;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.endsWith('\\')) return 'holds a line that continues on the next';
-    if (line.startsWith('[')) {
-      const m = /^\[([A-Za-z0-9-]+)(?:[ \t]+"([^"\\]*)")?\]$/.exec(line);
-      if (!m) return 'holds a section header in a layout this check does not read';
-      cur = { name: m[1].toLowerCase(), sub: m[2], lines: [] };
-      sections.push(cur);
-    } else if (cur && line) cur.lines.push(line);
-  }
-  // Git drops quotes and backslashes inside a value, so the words are looked for without them.
-  const word = /bitbucket|insteadof|worktreeconfig/i.exec(text.replace(/["\\]/g, ''));
-  return word ? `names ${word[0].toLowerCase()}` : sections;
-}
-
-/**
- * Why the include lines of a plain repo's git config could hide a client
- * remote, or null when they cannot. Each included file is read, and it must
- * exist and hold no remote, no url rewrite and no further include. The
- * condition of an includeIf is not judged: its file must pass either way.
- * Every path or layout this does not read is a problem, so it fails closed.
- */
-function includeProblem(configFile, text) {
-  const top = strictSections(text);
-  if (typeof top === 'string') return `the config ${top}`;
-  for (const sec of top.filter((x) => x.name.startsWith('include'))) {
-    if (!(sec.name === 'include' && sec.sub === undefined) && !(sec.name === 'includeif' && sec.sub !== undefined)) return 'the include header is in a layout this check does not read';
-    for (const line of sec.lines) {
-      if (!/^path(?![A-Za-z0-9-])/i.test(line)) continue;
-      const m = /^path\s*=\s*(?:"([^"]+)"|([^"]+))$/i.exec(line);
-      const want = m && (m[1] || m[2]);
-      // No quote inside, escape, comment, %(prefix) or ~. A leading slash means another folder to git on Windows.
-      if (!want || /[\\;#%]/.test(want) || want.startsWith('~') || (process.platform === 'win32' && want.startsWith('/'))) return 'the include path is in a form this check does not read';
-      const target = path.resolve(path.dirname(configFile), want);
-      let body = null;
-      try { if (fs.statSync(target).isFile()) body = fs.readFileSync(target, 'utf8'); } catch { body = null; }
-      const named = `the included file ${JSON.stringify(want)}`;
-      if (body === null) return `${named} is missing or cannot be read`;
-      const inner = strictSections(body);
-      if (typeof inner === 'string') return `${named} ${inner}`;
-      const bad = inner.find((x) => x.name === 'remote' || x.name === 'url' || x.name.startsWith('include'));
-      if (bad) return `${named} holds a [${bad.name}] section`;
-    }
-  }
-  return null;
-}
-
-/**
- * The verdict on a repo whose git config has an include line, or null. Only a
- * plain repo with an attested proof can pass, only when no include can hide a
- * client remote, and only when an origin it shows belongs to a listed owner:
- * addTarget saw no origin for it, so the owner is checked here.
- */
-function includeRefusal(r, proofKind) {
-  const tail = 'so client work cannot be ruled out';
-  if (r.gitFile) return `is a worktree or submodule whose git config has an include line, ${tail}`;
-  if (r.include.problem) return `has an include line in its git config and ${r.include.problem}, ${tail}`;
-  if (proofKind !== 'attested') return `has an include line in its git config and its proof is not attested, ${tail}. Run add again with --proof attested if you own it`;
-  const owners = (loadTargets().owners || []).map((x) => x.toLowerCase());
-  const foreign = r.include.origins.some((url) => !owners.includes(String((/github\.com[:/]([^/]+)\//i.exec(url) || [])[1]).toLowerCase()));
-  return foreign ? 'has an include line in its git config and an origin whose owner is not in targets.json "owners"' : null;
 }
 
 /**
@@ -387,14 +309,14 @@ function originOf(dir) {
 /**
  * Why a repo cannot be a target on client-work grounds, or null. A directory
  * inside a checkout is judged by the checkout (the nearest .git up the tree),
- * and every remote counts, not only origin. An include line in the config is
- * judged by includeRefusal. Fails closed: an unreadable config is refused, and
- * so is a repo that was added with a git remote and has no origin now, because
- * client work cannot be ruled out.
+ * and every remote counts, not only origin. Fails closed: an unreadable config
+ * is refused, and so is a config with an include line, whatever the included
+ * file holds, and a repo that was added with a git remote and has no origin
+ * now, because client work cannot be ruled out.
  */
 function clientRemoteProblem(dir, proofKind = null) {
   const r = remotesOf(dir, true);
-  if (r.include) return includeRefusal(r, proofKind);
+  if (r.include) return 'has an include line in its git config, which can bring in a remote this check does not read, so client work cannot be ruled out';
   if (!r.readable && !r.gitFile) return 'has a git config that cannot be read, so client work cannot be ruled out';
   if (!r.readable) return 'is a worktree or submodule whose origin cannot be read, so client work cannot be ruled out';
   if (r.remotes.some((x) => /bitbucket\.org/i.test(x.url))) return 'has a bitbucket remote, which marks client work';
@@ -1493,8 +1415,9 @@ function weekSpentUsd(now = Date.now()) {
  *   3. The worst case is reserved: every payload byte as an input token plus
  *      maxOutputTokens. A call that does not fit the run budget or the weekly
  *      ceiling is not made. The reserve line is written before the call.
- *      meta.onSend runs after those refusals and the key check, and before the
- *      reserve line, so a caller counts an attempt only when the call is made.
+ *      meta.onSend runs after those refusals, the key check and the deadline
+ *      check, and before the reserve line, so a caller counts an attempt only
+ *      when the call is made.
  *   4. After the call, or after it fails, the charge line records the larger
  *      of the reservation and the reported usage. Missing, negative or
  *      non-finite usage is charged as the full reservation. An answer over
@@ -1525,6 +1448,8 @@ async function send(run, role, system, prompt, meta = {}) {
   const p = run.provider;
   const key = process.env[p.keyEnv];
   if (!key) throw new Error(`no key: set ${p.keyEnv} in the environment (doppler run --)`);
+  // A run past its deadline would have its request aborted before it goes out.
+  checkDeadline();
   if (meta.onSend) meta.onSend();
   const call = crypto.randomBytes(6).toString('hex');
   appendLedger({ kind: 'reserve', call, run: run.id, role, target: meta.target || null, model: run.model, usd: round8(reservation) });
@@ -2452,7 +2377,7 @@ async function blue(id, opts) {
       const mask = (v) => String(v).split(String(f.path)).join(shownPath(f.path));
       const sent = maskedView(view, f.path);
       // send() claims the attempt after every refusal that makes no call (budget, weekly ceiling,
-      // missing key) and before the paid request goes out. Any failure after the claim has spent it.
+      // missing key, run deadline) and before the paid request goes out. Any failure after the claim has spent it.
       const onSend = () => {
         f = spend('sent');
         writeJson(path.join(home(), 'findings', `${f.id}.json`), f);
