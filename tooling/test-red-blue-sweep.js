@@ -768,7 +768,7 @@ async function main() {
     }
 
     // Issue 676 item 1: a refusal that makes no model call (run budget, weekly
-    // ceiling, missing key) spends no attempt. Three of them used to park a
+    // ceiling, missing key, run deadline) spends no attempt. Three of them used to park a
     // finding that no model had judged.
     const reopen = (extra = {}) => fs.writeFileSync(findingFile(sid), JSON.stringify({ ...storedAt(sid), status: 'open', attempts: 0, attemptCauses: [], undecidedReason: undefined, undecidedAt: undefined, ...extra }));
     {
@@ -787,6 +787,10 @@ async function main() {
       check('676-1: three weekly-ceiling stops make no call and spend no attempt', got.ok && r.code === 4 && /weekly ceiling/.test(r.err), got.detail);
       got = free([], ['FAKE_KEY']);
       check('676-1: three missing-key errors make no call and spend no attempt', got.ok && r.code === 2 && /no key/.test(r.err), got.detail);
+      writeConfig({ runDeadlineMs: 1 });
+      got = free([]);
+      writeConfig();
+      check('676-1: three runs past their deadline before the request make no call and spend no attempt', got.ok && r.code === 4 && /deadline/.test(r.err), got.detail);
       // Item 8: a readable verdict gives its own attempt back and keeps the earlier ones.
       reopen({ attempts: 2, attemptCauses: ['error', 'unreadable'] });
       reset();
@@ -826,12 +830,10 @@ async function main() {
       check('676-2: three probes with no answer are named as probes, not blue answers', dead.status === 'undecided' && /3 probes with no answer/.test(dead.undecidedReason) && !/unreadable/.test(dead.undecidedReason), `status ${dead.status} reason ${dead.undecidedReason}`);
     }
 
-    // Issue 676 item 4: an include line in an attested plain repo is read, and
-    // the repo is refused only when the include could hide a client remote.
+    // Issue 676 item 4: an include line refuses the repo, whatever the included
+    // file holds, and the message names the include line. It does not call a
+    // plain repo a worktree or submodule.
     {
-      const IH = path.join(tmp, 'home-676');
-      writeConfig({}, IH);
-      fs.writeFileSync(path.join(IH, 'targets.json'), JSON.stringify({ owners: ['fixture-owner'], targets: [] }));
       let n = 0;
       const repo = (tail, files = {}) => {
         n += 1;
@@ -844,23 +846,16 @@ async function main() {
       const INC = '[include]\n\tpath = extra.config\n';
       const PLAIN = '[core]\n\tautocrlf = false\n[alias "x"]\n\tst = status\n';
       const BB = '[remote "up"]\n\turl = https://bitbucket.org/acme/client.git\n';
+      const OTHER = '[remote "up"]\n\turl = https://example.invalid/acme/client.git\n';
       const OWN = '[remote "origin"]\n\turl = https://github.com/fixture-owner/x.git\n';
-      const judge = (dir, proof = 'attested') => {
-        process.env.RED_BLUE_HOME = IH;
-        try { return sweep.clientRemoteProblem(dir, proof); } finally { process.env.RED_BLUE_HOME = HOME; }
-      };
-      for (const [name, dir] of [
-        ['an include of a file with no remote', repo(INC, { 'extra.config': PLAIN })],
-        ['a quoted include path next to an owned origin', repo(`${OWN}[include]\n\tpath = "../shared/git.config"\n`, { '../shared/git.config': PLAIN })],
-        ['an includeIf of a file with no remote', repo('[includeIf "gitdir:/nowhere/"]\n\tpath = extra.config\n', { 'extra.config': PLAIN })],
-      ]) {
-        const got = judge(dir);
-        check(`676-4: an attested plain repo with ${name} is allowed`, got === null, String(got));
-      }
-
-      // The plants: each of these could hide a client remote, so each is still refused.
+      const NBSP = String.fromCharCode(0xa0);
       const inc = (text) => repo(INC, { 'extra.config': text });
+      const beside = (text) => repo(`${text}${INC}`, { 'extra.config': PLAIN });
+      const harmless = inc(PLAIN);
       for (const [name, dir] of [
+        ['a file with no remote', harmless],
+        ['a quoted path next to an owned origin', repo(`${OWN}[include]\n\tpath = "../shared/git.config"\n`, { '../shared/git.config': PLAIN })],
+        ['an includeIf of a file with no remote', repo('[includeIf "gitdir:/nowhere/"]\n\tpath = extra.config\n', { 'extra.config': PLAIN })],
         ['a bitbucket remote in the included file', inc(BB)],
         ['a bitbucket remote in an includeIf file', repo('[includeIf "onbranch:x"]\n\tpath = extra.config\n', { 'extra.config': BB })],
         ['a path on the header line', repo('[include] path = extra.config\n', { 'extra.config': BB })],
@@ -877,39 +872,44 @@ async function main() {
         ['a path with an escape', repo('[include]\n\tpath = "extra\\\\config"\n', { 'extra/config': PLAIN })],
         ['a path that starts at the home folder', repo('[include]\n\tpath = ~/extra.config\n', { '~/extra.config': PLAIN })],
         ['a second path that brings a remote', repo('[include]\n\tpath = extra.config\n\tpath = two.config\n', { 'extra.config': PLAIN, 'two.config': BB })],
-        ['a bitbucket push url beside the include', repo(`${OWN}\tpushurl = https://bit"bucket".org/acme/c.git\n${INC}`, { 'extra.config': PLAIN })],
-        ['a url rewrite beside the include', repo(`[url "https://example.invalid/"]\n\tinsteadOf = gh:\n${INC}`, { 'extra.config': PLAIN })],
-        ['a worktree config beside the include', repo(`[extensions]\n\tworktreeConfig = true\n${INC}`, { 'extra.config': PLAIN, 'config.worktree': BB })],
-        ['an origin of an owner not on the list', repo(`[remote "origin"]\n\turl = https://github.com/someone-else/x.git\n${INC}`, { 'extra.config': PLAIN })],
+        ['a bitbucket push url beside it', beside(`${OWN}\tpushurl = https://bit"bucket".org/acme/c.git\n`)],
+        ['a url rewrite beside it', beside('[url "https://example.invalid/"]\n\tinsteadOf = gh:\n')],
+        ['a worktree config beside it', repo(`[extensions]\n\tworktreeConfig = true\n${INC}`, { 'extra.config': PLAIN, 'config.worktree': BB })],
+        ['an origin of an owner not on the list', beside('[remote "origin"]\n\turl = https://github.com/someone-else/x.git\n')],
+        ['a branch remote url in the included file', inc('[branch "main"]\n\tremote = https://example.invalid/acme/client.git\n')],
+        ['a second remote in the main config', beside(`${OWN}${OTHER}`)],
+        ['a listed owner only in a comment', beside('[remote "origin"]\n\turl = https://example.invalid/acme/client.git # github.com/fixture-owner/x\n')],
+        ['a listed owner only in the path of another host', beside('[remote "origin"]\n\turl = https://example.invalid/github.com/fixture-owner/client.git\n')],
+        ['a push url of another host', beside(`${OWN}\tpushurl = https://example.invalid/acme/client.git\n`)],
+        ['a path that ends in U+00A0', repo(`[include]\n\tpath = extra.config${NBSP}\n`, { 'extra.config': PLAIN, [`extra.config${NBSP}`]: OTHER })],
+        ['a drive-relative path', repo('[include]\n\tpath = C:extra.config\n', { 'extra.config': PLAIN, '../extra.config': OTHER })],
       ]) {
-        const got = judge(dir);
-        check(`676-4: an include is still refused with ${name}`, typeof got === 'string' && !/worktree or submodule/.test(got), String(got));
+        const got = String(sweep.clientRemoteProblem(dir, 'attested'));
+        check(`676-4: an include line refuses an attested plain repo, and is named as the reason: ${name}`, /include line/.test(got) && !/worktree|submodule/.test(got), got);
       }
-      const harmless = repo(INC, { 'extra.config': PLAIN });
-      const unattested = String(judge(harmless, 'git-remote'));
-      check('676-4: an include with a proof that is not attested is still refused, and the message names the include', /include/.test(unattested) && !/worktree or submodule/.test(unattested) && typeof judge(harmless, null) === 'string', unattested);
+      for (const proof of ['git-remote', null]) {
+        const got = String(sweep.clientRemoteProblem(harmless, proof));
+        check(`676-4: an include line refuses a repo with proof ${proof}`, /include line/.test(got), got);
+      }
       const inner = path.join(tmp, 'i676-wt');
       fs.mkdirSync(inner, { recursive: true });
       fs.writeFileSync(path.join(inner, '.git'), `gitdir: ${path.join(harmless, '.git')}\n`);
-      check('676-4: a worktree whose config has an include is still refused', /worktree or submodule/.test(String(judge(inner))), String(judge(inner)));
+      const viaWorktree = String(sweep.clientRemoteProblem(inner, 'attested'));
+      check('676-4: an include line refuses a worktree too', /include line/.test(viaWorktree), viaWorktree);
       const linked = repo('');
       fs.linkSync(path.join(linked, '.git', 'config'), path.join(linked, 'second-name'));
-      const unread = String(judge(linked));
+      const unread = String(sweep.clientRemoteProblem(linked, 'attested'));
       check('676-4: a plain repo whose config cannot be read is refused and is not called a worktree or submodule', /cannot be read/.test(unread) && !/worktree|submodule/.test(unread), unread);
 
       // Through the front door: add with --proof attested, then red.
-      const viaCli = (name, text) => {
-        const dir = makeRepo(`i676-${name}`, { 'app/api/i/route.ts': USERS }, null);
-        fs.appendFileSync(path.join(dir, '.git', 'config'), INC);
-        fs.writeFileSync(path.join(dir, '.git', 'extra.config'), text);
-        const added = run(['add', name, '--repo', dir, '--proof', 'attested'], { RED_BLUE_HOME: IH });
-        const res = run(['red', name, '--no-model', '--no-deps', '--no-intel', '--json'], { RED_BLUE_HOME: IH });
-        return { added: added.code, code: res.code, err: res.err, opened: (json(res.out).opened || []).length };
-      };
-      const good = viaCli('incl', PLAIN);
-      check('676-4: red runs on an attested plain repo with an include line', good.added === 0 && good.code === 0 && good.opened > 0, JSON.stringify(good));
-      const hidden = viaCli('hidden', BB);
-      check('676-4: red refuses an attested plain repo whose include hides a client remote', hidden.added === 0 && hidden.code === 3 && /include/.test(hidden.err), JSON.stringify(hidden));
+      const IH = path.join(tmp, 'home-676');
+      writeConfig({}, IH);
+      const dir = makeRepo('i676-incl', { 'app/api/i/route.ts': USERS }, null);
+      fs.appendFileSync(path.join(dir, '.git', 'config'), INC);
+      fs.writeFileSync(path.join(dir, '.git', 'extra.config'), PLAIN);
+      const added = run(['add', 'incl', '--repo', dir, '--proof', 'attested'], { RED_BLUE_HOME: IH });
+      r = run(['red', 'incl', '--no-model', '--no-deps', '--no-intel', '--json'], { RED_BLUE_HOME: IH });
+      check('676-4: red refuses an attested plain repo with an include line and names the line', added.code === 0 && r.code === 3 && /include line/.test(r.err) && !/worktree|submodule/.test(r.err), `add ${added.code} red ${r.code} ${r.err}`);
     }
 
     // score
