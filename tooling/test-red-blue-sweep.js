@@ -912,6 +912,147 @@ async function main() {
       check('676-4: red refuses an attested plain repo with an include line and names the line', added.code === 0 && r.code === 3 && /include line/.test(r.err) && !/worktree|submodule/.test(r.err), `add ${added.code} red ${r.code} ${r.err}`);
     }
 
+    // The owner check: every url in the repo's git config is a github.com url of
+    // a listed owner, whatever the proof, and a config it cannot parse is refused.
+    {
+      let n = 0;
+      const CORE = '[core]\n\tbare = false\n';
+      const repo = (text, files = {}) => {
+        n += 1;
+        const dir = path.join(tmp, `own-${n}`);
+        fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.git', 'config'), text);
+        for (const [p, body] of Object.entries(files)) write(path.join(dir, '.git'), p, body);
+        return dir;
+      };
+      const origin = (url) => `${CORE}[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+      const OWN = origin('https://github.com/fixture-owner/x.git');
+      const ELSE = 'https://example.invalid/acme/client.git';
+      const refused = [
+        // 1. text after a header's closing bracket
+        ['header: a second header on the line', `${OWN}[core][remote "up"]\n\turl = https://github.com/fixture-owner/y\n`, /parse/],
+        ['header: a second header that is an include', `${OWN}[core][include]\n\tpath = extra.config\n`, /parse/],
+        ['header: a key on the line', `${OWN}[core] path = x\n`, /parse/],
+        ['header: a url on the remote line', `${OWN}[remote "up"] url = ${ELSE}\n`, /parse/],
+        // 2. a url that is not a listed owner's
+        ['url: a second remote of another host', `${OWN}[remote "up"]\n\turl = ${ELSE}\n`],
+        ['url: a second remote of an unlisted owner', `${OWN}[remote "upstream"]\n\turl = https://github.com/someone-else/x.git\n`],
+        ['url: a pushurl of another host', `${OWN}[remote "origin"]\n\tpushurl = ${ELSE}\n`],
+        ['url: a branch remote', `${OWN}[branch "main"]\n\tremote = ${ELSE}\n`],
+        ['url: a branch pushRemote', `${OWN}[branch "main"]\n\tpushRemote = git@example.invalid:acme/client.git\n`],
+        ['url: a branch remote that is a path', `${OWN}[branch "main"]\n\tremote = ../client\n`],
+        ['url: remote.pushDefault', `${OWN}[remote]\n\tpushDefault = ${ELSE}\n`],
+        ['url: an svn-remote', `${OWN}[svn-remote "svn"]\n\turl = https://svn.example.invalid/client\n`],
+        ['url: a submodule', `${OWN}[submodule "c"]\n\turl = ${ELSE}\n`],
+        ['url: a relative submodule', `${OWN}[submodule "c"]\n\turl = ../client.git\n`],
+        ['url: a remote group', `${OWN}[remotes]\n\tall = origin ${ELSE}\n`],
+        ['url: a partial clone source', `${OWN}[extensions]\n\tpartialClone = ${ELSE}\n`],
+        ['url: any other key', `${OWN}[custom "x"]\n\tmirror = ${ELSE}\n`],
+        ['url: any other key, scp form', `${OWN}[custom "x"]\n\tmirror = git@example.invalid:acme/c.git\n`],
+        ['url: any other key, scp form with no user', `${OWN}[custom "x"]\n\tmirror = example.invalid:acme/c.git\n`],
+        ['url: a section name', `${OWN}[lfs "${ELSE}"]\n\taccess = basic\n`],
+        ['url: a remote named by its url', `${OWN}[remote "${ELSE}"]\n\tfetch = +refs/heads/*:refs/x/*\n`],
+        ['url: a remote named by a path', `${OWN}[remote "../client"]\n\tfetch = +refs/heads/*:refs/x/*\n`],
+        ['url: a remote helper', `${OWN}[remote "up"]\n\tvcs = hg\n`],
+        ['url: an lfs url', `${OWN}[lfs]\n\turl = https://lfs.example.invalid/acme\n`],
+        ['url: a url with no value', `${OWN}[remote "up"]\n\turl\n`],
+        ['url: an empty url', `${OWN}[remote "up"]\n\turl =\n`],
+        ['owner: only in a # comment', origin(`${ELSE} # github.com/fixture-owner/x`)],
+        ['owner: only in a ; comment', origin(`${ELSE} ;https://github.com/fixture-owner/x`)],
+        ['owner: only in another host\'s path', origin('https://example.invalid/github.com/fixture-owner/client.git')],
+        ['owner: only in another host\'s scp path', origin('git@example.invalid:github.com/fixture-owner/client.git')],
+        ['owner: only in the user part', origin('https://github.com:fixture-owner@example.invalid/fixture-owner/x.git')],
+        ['owner: a host that ends in github.com', origin('https://notgithub.com/fixture-owner/x.git')],
+        ['owner: a host that starts with github.com', origin('https://github.com.example.invalid/fixture-owner/x.git')],
+        ['owner: a host with a port', origin('https://github.com:8443/fixture-owner/x.git')],
+        ['owner: a name that starts with the owner', origin('https://github.com/fixture-owner2/x.git')],
+        ['owner: a path that climbs out', origin('https://github.com/fixture-owner/../someone-else/x.git')],
+        ['owner: no repo part', origin('https://github.com/fixture-owner')],
+        ['owner: an encoded path', origin('https://github.com/fixture-owner/%2e%2e')],
+        ['owner: an ssh host alias', origin('git@gh-work:fixture-owner/x.git')],
+        ['owner: a quoted piece of another host', origin('https://exam"ple".invalid/fixture-owner/x.git')],
+        // Anything the parser cannot read with certainty
+        ['parse: a continued line', `${CORE}[alias]\n\tst = a\\\n[remote "up"]\n\turl = https://github.com/fixture-owner/x\n`, /parse/],
+        ['parse: a lone CR', `${CORE}[alias]\n\tst = status\r[remote "up"]\r\turl = ${ELSE}\n`, /parse/],
+        ['parse: a dotted section', `${CORE}[remote.up]\n\turl = ${ELSE}\n`, /parse/],
+        ['parse: a control character before a header', `${CORE}\u000b[remote "up"]\n\turl = ${ELSE}\n`, /parse/],
+        ['parse: an unclosed quote', `${CORE}[alias]\n\tst = "status\n`, /parse/],
+        ['parse: an unknown escape', `${CORE}[alias]\n\tst = a\\qb\n`, /parse/],
+        ['parse: a key before any section', `x = 1\n${CORE}`, /parse/],
+        ['parse: a byte that is not UTF-8', Buffer.concat([Buffer.from(`${CORE}[user]\n\tname = caf`), Buffer.from([0xe9, 0x0a])]), /parse/],
+        // 3 and 4, and the other files git reads
+        ['a commondir file in a plain .git', OWN, /commondir/, { commondir: '../../elsewhere\n' }],
+        ['a commondir file that names its own folder', OWN, /commondir/, { commondir: '.\n' }],
+        ['a url rewrite', `${OWN}[url "https://example.invalid/"]\n\tinsteadOf = gh:\n`, /rewrite/],
+        ['a push url rewrite', `${OWN}[url "https://example.invalid/"]\n\tpushInsteadOf = https://github.com/\n`, /rewrite/],
+        ['an include', `${OWN}[include]\n\tpath = extra.config\n`, /include line/],
+        ['another url in config.worktree', OWN, /owner/, { 'config.worktree': `[remote "up"]\n\turl = ${ELSE}\n` }],
+        ['an old-style remotes file', OWN, /old-style/, { 'remotes/up': `URL: ${ELSE}\n` }],
+        ['an old-style branches file', OWN, /old-style/, { 'branches/up': `${ELSE}\n` }],
+      ];
+      for (const [name, text, why = /owner/, files = {}] of refused) {
+        const dir = repo(text, files);
+        const got = ['attested', 'git-remote', null].map((k) => sweep.clientRemoteProblem(dir, k));
+        check(`owner check refuses, for every proof: ${name}`, got.every((g) => typeof g === 'string' && why.test(g)), JSON.stringify(got));
+      }
+      const allowed = [
+        ['https', OWN],
+        ['https with no .git', origin('https://github.com/fixture-owner/x')],
+        ['https with a user', origin('https://fixture-owner@github.com/fixture-owner/x.git')],
+        ['scp form', origin('git@github.com:fixture-owner/x.git')],
+        ['scp form with no .git', origin('git@github.com:fixture-owner/x')],
+        ['ssh url', origin('ssh://git@github.com/fixture-owner/x.git')],
+        ['ssh url with no .git', origin('ssh://git@github.com/fixture-owner/x')],
+        ['upper-case host', origin('https://GitHub.COM/fixture-owner/x.git')],
+        ['upper-case host, scp form', origin('git@GITHUB.com:fixture-owner/x.git')],
+        ['another letter case of the owner', origin('https://github.com/Fixture-OWNER/x.git')],
+        ['a quoted url with a comment after it', origin('"https://github.com/fixture-owner/x.git" # mine')],
+        ['CRLF line ends', OWN.replace(/\n/g, '\r\n')],
+        ['a BOM', `\uFEFF${OWN}`],
+        ['a comment after a header', `${OWN}[alias] # mine\n\tst = status\n`],
+        ['a normal clone with branches, a user and tools', `${OWN}[branch "fix/a-b"]\n\tremote = origin\n\tmerge = refs/heads/fix/a-b\n\tvscode-merge-base = origin/main\n[branch "local"]\n\tremote = .\n[remote]\n\tpushDefault = origin\n[user]\n\temail = fixture@example.invalid\n[core]\n\thooksPath = C:/hooks\n\teditor = "\\"C:\\\\Program Files\\\\e.exe\\" -w"\n[extensions]\n\tworktreeConfig = true\n[credential "https://github.com"]\n\thelper = store\n[submodule "s"]\n\tactive = true\n\turl = https://github.com/fixture-owner/s.git\n[lfs "https://github.com/fixture-owner/x.git/info/lfs"]\n\taccess = basic\n`, { 'config.worktree': '[user]\n\tname = fixture\n' }],
+        ['two remotes of a listed owner', `${OWN}[remote "two"]\n\turl = git@github.com:fixture-owner/y.git\n\tpushurl = https://github.com/fixture-owner/y\n`],
+      ];
+      for (const [name, text, files = {}] of allowed) {
+        const dir = repo(text, files);
+        const got = ['attested', 'git-remote', null].map((k) => sweep.clientRemoteProblem(dir, k));
+        check(`owner check allows a listed owner's repo: ${name}`, got.every((g) => g === null), JSON.stringify(got));
+      }
+      check('owner check allows an attested repo with no remote', sweep.clientRemoteProblem(repo(CORE), 'attested') === null);
+
+      // A real clone layout: git writes the config, the linked worktree and its pointer files.
+      const real = makeRepo('own-real', { 'a.js': '1\n' }, 'git@github.com:fixture-owner/real.git');
+      const linked = path.join(tmp, 'own-real-wt');
+      git(real, 'worktree', 'add', '-q', '-b', 'side', linked);
+      check('owner check allows a listed owner\'s linked worktree', sweep.clientRemoteProblem(linked, 'git-remote') === null, String(sweep.clientRemoteProblem(linked, 'git-remote')));
+      const wtConfig = path.join(real, '.git', 'worktrees', 'own-real-wt', 'config.worktree');
+      fs.writeFileSync(wtConfig, `[remote "up"]\n\turl = ${ELSE}\n`);
+      const viaWt = String(sweep.clientRemoteProblem(linked, 'git-remote'));
+      check('owner check reads a linked worktree\'s own config too', /owner/.test(viaWt), viaWt);
+      fs.unlinkSync(wtConfig);
+      const pointer = path.join(linked, '.git');
+      // Git hides this file on Windows, and a hidden file cannot be opened for overwrite.
+      fs.unlinkSync(pointer);
+      fs.writeFileSync(pointer, 'gitdir: \n');
+      check('owner check refuses a .git file that names no folder', /cannot be read/.test(String(sweep.clientRemoteProblem(linked, 'attested'))));
+      fs.writeFileSync(pointer, `gitdir: ${path.join(real, '.git', 'worktrees', 'own-real-wt')}\n`);
+      fs.writeFileSync(path.join(real, '.git', 'worktrees', 'own-real-wt', 'commondir'), ' ../..\n');
+      check('owner check refuses a commondir it cannot read as one plain path', /cannot be read/.test(String(sweep.clientRemoteProblem(linked, 'attested'))));
+
+      // Through the front door.
+      const fork = makeRepo('own-fork', { 'a.js': '1\n' }, 'https://github.com/fixture-owner/fork.git');
+      r = run(['add', 'own-fork', '--repo', fork]);
+      check('owner check: add accepts a listed owner\'s repo', r.code === 0, r.err);
+      git(fork, 'remote', 'add', 'upstream', 'https://github.com/someone-else/fork.git');
+      r = run(['red', 'own-fork', '--no-model', '--no-deps', '--no-intel', '--json']);
+      check('owner check: red refuses the repo once it has another owner\'s remote', r.code === 3 && /owner/.test(r.err), `${r.code} ${r.err}`);
+      r = run(['add', 'own-fork2', '--repo', fork]);
+      check('owner check: add refuses it too', r.code === 3 && /owner/.test(r.err), `${r.code} ${r.err}`);
+      const targetsFile = path.join(HOME, 'targets.json');
+      const t = json(read(targetsFile));
+      fs.writeFileSync(targetsFile, JSON.stringify({ ...t, targets: t.targets.filter((x) => x.name !== 'own-fork') }));
+    }
+
     // score
     r = run(['score', '--json']);
     const s = json(r.out);
