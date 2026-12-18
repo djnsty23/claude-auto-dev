@@ -767,6 +767,151 @@ async function main() {
       check('P2: addTarget refuses an unresolvable worktree and says why, in terms of its gitdir', r.code === 3 && /gitdir/.test(r.err), `code ${r.code} ${r.err.slice(-200)}`);
     }
 
+    // Issue 676 item 1: a refusal that makes no model call (run budget, weekly
+    // ceiling, missing key) spends no attempt. Three of them used to park a
+    // finding that no model had judged.
+    const reopen = (extra = {}) => fs.writeFileSync(findingFile(sid), JSON.stringify({ ...storedAt(sid), status: 'open', attempts: 0, attemptCauses: [], undecidedReason: undefined, undecidedAt: undefined, ...extra }));
+    {
+      const free = (args, drop) => {
+        reopen();
+        reset();
+        for (let i = 0; i < 3; i += 1) r = run(['blue', sid, '--json', ...args], {}, drop);
+        const f = storedAt(sid);
+        return { ok: f.attempts === 0 && f.status === 'open' && calls().length === 0, detail: `code ${r.code} attempts ${f.attempts} status ${f.status} calls ${calls().length} ${r.err.slice(-200)}` };
+      };
+      let got = free(['--budget-usd', '0']);
+      check('676-1: three run-budget stops make no call and spend no attempt', got.ok && r.code === 4, got.detail);
+      writeConfig({ weeklyCeilingUsd: 0 });
+      got = free([]);
+      writeConfig();
+      check('676-1: three weekly-ceiling stops make no call and spend no attempt', got.ok && r.code === 4 && /weekly ceiling/.test(r.err), got.detail);
+      got = free([], ['FAKE_KEY']);
+      check('676-1: three missing-key errors make no call and spend no attempt', got.ok && r.code === 2 && /no key/.test(r.err), got.detail);
+      // Item 8: a readable verdict gives its own attempt back and keeps the earlier ones.
+      reopen({ attempts: 2, attemptCauses: ['error', 'unreadable'] });
+      reset();
+      r = run(['blue', sid, '--json']);
+      const judged = storedAt(sid);
+      check('676-1: a readable verdict on a finding with 2 prior attempts keeps the count at 2', judged.status === 'confirmed' && judged.attempts === 2 && calls().length === 1, `code ${r.code} attempts ${judged.attempts} status ${judged.status} calls ${calls().length}`);
+    }
+
+    // Issue 676 item 2: the undecided reason names what spent the attempts.
+    {
+      const why = () => { const f = storedAt(sid); return f.status === 'undecided' ? String(f.undecidedReason) : `status ${f.status}`; };
+      reopen();
+      for (let i = 0; i < 4; i += 1) r = run(['blue', sid, '--provider', 'err', '--json']);
+      check('676-2: three provider errors are named as failed calls, not unreadable answers', /3 failed provider calls/.test(why()) && !/unreadable/.test(why()) && /3 failed provider calls/.test(json(r.out).reason), why());
+      reopen();
+      for (let i = 0; i < 3; i += 1) r = run(['blue', sid, '--provider', 'unreadable', '--json']);
+      check('676-2: three unreadable answers are still named as unreadable answers', /3 unreadable answers/.test(why()), why());
+      reopen();
+      for (let i = 0; i < 4; i += 1) r = run(['blue', sid, '--provider', 'overcap', '--json']);
+      check('676-2: three answers over their cap are named as such', /3 answers over the output or charge cap/.test(why()) && !/unreadable/.test(why()), why());
+      reopen();
+      writeConfig({ runDeadlineMs: 5000 });
+      r = run(['blue', sid, '--provider', 'slow', '--json']);
+      writeConfig();
+      const late = storedAt(sid);
+      check('676-2: a call the run deadline cut off is recorded as that', r.code === 4 && late.attempts === 1 && (late.attemptCauses || []).join() === 'deadline', `code ${r.code} attempts ${late.attempts} causes ${late.attemptCauses} ${r.err.slice(-200)}`);
+      reopen({ attempts: 3, attemptCauses: ['sent', 'no-answer'] });
+      reset();
+      r = run(['blue', sid, '--json']);
+      check('676-2: a mixed history is counted cause by cause, and an attempt with no recorded cause is said to have none', /1 killed run/.test(why()) && /1 probe with no answer/.test(why()) && /1 attempt with no recorded cause/.test(why()) && !/unreadable/.test(why()) && calls().length === 0, why());
+
+      const DH = path.join(tmp, 'home-dead');
+      const deadFile = path.join(DH, 'findings', 'd1d1d1d1d1d1.json');
+      fs.writeFileSync(deadFile, JSON.stringify({ ...json(read(deadFile)), status: 'open', attempts: 0, attemptCauses: [] }));
+      for (let i = 0; i < 3; i += 1) r = run(['blue', 'd1d1d1d1d1d1', '--json'], { RED_BLUE_HOME: DH });
+      const dead = json(read(deadFile));
+      check('676-2: three probes with no answer are named as probes, not blue answers', dead.status === 'undecided' && /3 probes with no answer/.test(dead.undecidedReason) && !/unreadable/.test(dead.undecidedReason), `status ${dead.status} reason ${dead.undecidedReason}`);
+    }
+
+    // Issue 676 item 4: an include line in an attested plain repo is read, and
+    // the repo is refused only when the include could hide a client remote.
+    {
+      const IH = path.join(tmp, 'home-676');
+      writeConfig({}, IH);
+      fs.writeFileSync(path.join(IH, 'targets.json'), JSON.stringify({ owners: ['fixture-owner'], targets: [] }));
+      let n = 0;
+      const repo = (tail, files = {}) => {
+        n += 1;
+        const dir = path.join(tmp, `i676-${n}`);
+        fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.git', 'config'), `[core]\n\tbare = false\n${tail}`);
+        for (const [p, text] of Object.entries(files)) write(path.join(dir, '.git'), p, text);
+        return dir;
+      };
+      const INC = '[include]\n\tpath = extra.config\n';
+      const PLAIN = '[core]\n\tautocrlf = false\n[alias "x"]\n\tst = status\n';
+      const BB = '[remote "up"]\n\turl = https://bitbucket.org/acme/client.git\n';
+      const OWN = '[remote "origin"]\n\turl = https://github.com/fixture-owner/x.git\n';
+      const judge = (dir, proof = 'attested') => {
+        process.env.RED_BLUE_HOME = IH;
+        try { return sweep.clientRemoteProblem(dir, proof); } finally { process.env.RED_BLUE_HOME = HOME; }
+      };
+      for (const [name, dir] of [
+        ['an include of a file with no remote', repo(INC, { 'extra.config': PLAIN })],
+        ['a quoted include path next to an owned origin', repo(`${OWN}[include]\n\tpath = "../shared/git.config"\n`, { '../shared/git.config': PLAIN })],
+        ['an includeIf of a file with no remote', repo('[includeIf "gitdir:/nowhere/"]\n\tpath = extra.config\n', { 'extra.config': PLAIN })],
+      ]) {
+        const got = judge(dir);
+        check(`676-4: an attested plain repo with ${name} is allowed`, got === null, String(got));
+      }
+
+      // The plants: each of these could hide a client remote, so each is still refused.
+      const inc = (text) => repo(INC, { 'extra.config': text });
+      for (const [name, dir] of [
+        ['a bitbucket remote in the included file', inc(BB)],
+        ['a bitbucket remote in an includeIf file', repo('[includeIf "onbranch:x"]\n\tpath = extra.config\n', { 'extra.config': BB })],
+        ['a path on the header line', repo('[include] path = extra.config\n', { 'extra.config': BB })],
+        ['a path on an includeIf header line', repo('[includeIf "onbranch:x"] path = extra.config\n', { 'extra.config': BB })],
+        ['any remote in the included file', inc(OWN)],
+        ['a remote header with a trailing comment', inc('[remote "up"] # x\n\turl = https://example.invalid/c.git\n')],
+        ['a dotted remote header', inc('[remote.up]\n\turl = https://example.invalid/c.git\n')],
+        ['a url rewrite in the included file', inc('[url "https://example.invalid/"]\n\tinsteadOf = gh:\n')],
+        ['a nested include', inc('[include]\n\tpath = deep.config\n')],
+        ['a continued line in the included file', inc('[core]\n\tx = a\\\n[remote "up"]\n')],
+        ['a missing included file', repo(INC)],
+        ['an included folder', repo(INC, { 'extra.config/x': '' })],
+        ['a path with a comment after it', repo('[include]\n\tpath = extra.config # note\n', { 'extra.config': PLAIN })],
+        ['a path with an escape', repo('[include]\n\tpath = "extra\\\\config"\n', { 'extra/config': PLAIN })],
+        ['a path that starts at the home folder', repo('[include]\n\tpath = ~/extra.config\n', { '~/extra.config': PLAIN })],
+        ['a second path that brings a remote', repo('[include]\n\tpath = extra.config\n\tpath = two.config\n', { 'extra.config': PLAIN, 'two.config': BB })],
+        ['a bitbucket push url beside the include', repo(`${OWN}\tpushurl = https://bit"bucket".org/acme/c.git\n${INC}`, { 'extra.config': PLAIN })],
+        ['a url rewrite beside the include', repo(`[url "https://example.invalid/"]\n\tinsteadOf = gh:\n${INC}`, { 'extra.config': PLAIN })],
+        ['a worktree config beside the include', repo(`[extensions]\n\tworktreeConfig = true\n${INC}`, { 'extra.config': PLAIN, 'config.worktree': BB })],
+        ['an origin of an owner not on the list', repo(`[remote "origin"]\n\turl = https://github.com/someone-else/x.git\n${INC}`, { 'extra.config': PLAIN })],
+      ]) {
+        const got = judge(dir);
+        check(`676-4: an include is still refused with ${name}`, typeof got === 'string' && !/worktree or submodule/.test(got), String(got));
+      }
+      const harmless = repo(INC, { 'extra.config': PLAIN });
+      const unattested = String(judge(harmless, 'git-remote'));
+      check('676-4: an include with a proof that is not attested is still refused, and the message names the include', /include/.test(unattested) && !/worktree or submodule/.test(unattested) && typeof judge(harmless, null) === 'string', unattested);
+      const inner = path.join(tmp, 'i676-wt');
+      fs.mkdirSync(inner, { recursive: true });
+      fs.writeFileSync(path.join(inner, '.git'), `gitdir: ${path.join(harmless, '.git')}\n`);
+      check('676-4: a worktree whose config has an include is still refused', /worktree or submodule/.test(String(judge(inner))), String(judge(inner)));
+      const linked = repo('');
+      fs.linkSync(path.join(linked, '.git', 'config'), path.join(linked, 'second-name'));
+      const unread = String(judge(linked));
+      check('676-4: a plain repo whose config cannot be read is refused and is not called a worktree or submodule', /cannot be read/.test(unread) && !/worktree|submodule/.test(unread), unread);
+
+      // Through the front door: add with --proof attested, then red.
+      const viaCli = (name, text) => {
+        const dir = makeRepo(`i676-${name}`, { 'app/api/i/route.ts': USERS }, null);
+        fs.appendFileSync(path.join(dir, '.git', 'config'), INC);
+        fs.writeFileSync(path.join(dir, '.git', 'extra.config'), text);
+        const added = run(['add', name, '--repo', dir, '--proof', 'attested'], { RED_BLUE_HOME: IH });
+        const res = run(['red', name, '--no-model', '--no-deps', '--no-intel', '--json'], { RED_BLUE_HOME: IH });
+        return { added: added.code, code: res.code, err: res.err, opened: (json(res.out).opened || []).length };
+      };
+      const good = viaCli('incl', PLAIN);
+      check('676-4: red runs on an attested plain repo with an include line', good.added === 0 && good.code === 0 && good.opened > 0, JSON.stringify(good));
+      const hidden = viaCli('hidden', BB);
+      check('676-4: red refuses an attested plain repo whose include hides a client remote', hidden.added === 0 && hidden.code === 3 && /include/.test(hidden.err), JSON.stringify(hidden));
+    }
+
     // score
     r = run(['score', '--json']);
     const s = json(r.out);
