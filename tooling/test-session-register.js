@@ -45,7 +45,8 @@ const startPayload = (fleet, extra) => Object.assign({
     transcript_path: path.join(fleet, 'proj', UUID + '.jsonl'),
 }, extra || {});
 
-// The suite itself may run under a config dir, a headless flag or a worker code;
+// The suite itself may run under a config dir, a headless flag, a worker code or a desktop
+// session (whose host id made one check green here and red on every CI runner);
 // every case starts from none of them and sets only what it asserts.
 function run(args, input, fleet, envExtra) {
     const env = Object.assign({}, process.env, { AUTODEV_FLEET_DIR: fleet, AUTODEV_LEDGER_DIR: path.join(fleet, 'ledger') });
@@ -53,6 +54,7 @@ function run(args, input, fleet, envExtra) {
     delete env.AUTODEV_HEADLESS;
     delete env.AUTODEV_WORKER_CODE;
     delete env.AUTODEV_PHASE;
+    delete env.CLAUDE_CODE_HOST_SESSION_ID;
     Object.assign(env, envExtra || {});
     const r = sb.runBudgeted(process.execPath, [HOOK, ...args], {
         input: input === undefined ? '' : input, encoding: 'utf8', env, timeout: BUDGET_MS, windowsHide: true,
@@ -80,16 +82,23 @@ try {
     }
 
     // ---- 2. SessionStart writes a full record ------------------------------
+    const HOST = 'local_' + UUID2;
     const FIELDS = ['sessionId', 'configDir', 'cwd', 'pid', 'headless', 'workerCode', 'phase', 'transcriptPath', 'startedAt', 'refreshedAt', 'endedAt', 'endReason', 'hostId', 'repo', 'repoName', 'branch'];
     {
         const fleet = freshFleet();
         const before = Date.now();
-        const r = runEvent(fleet, startPayload(fleet));
+        const r = runEvent(fleet, startPayload(fleet), { CLAUDE_CODE_HOST_SESSION_ID: HOST });
         check('SessionStart with a UUID id: exit 0 and stdout is zero bytes', !!r && r.code === 0 && r.out === '', detail(r));
         check('  and stderr is zero bytes', !!r && r.err === '', detail(r));
         const rec = recordOf(fleet, UUID);
         check('  <fleet>/sessions/<uuid>.json exists', !!rec);
         check('  and carries every documented field', !!rec && FIELDS.every((f) => f in rec) && Object.keys(rec).length === FIELDS.length, rec && Object.keys(rec).join(','));
+        check('  hostId is the desktop session id', !!rec && rec.hostId === HOST, rec && rec.hostId);
+        const bare = freshFleet();
+        runEvent(bare, startPayload(bare));
+        const plain = recordOf(bare, UUID);
+        check('  with no desktop session the record is the same less hostId',
+            !!plain && !('hostId' in plain) && FIELDS.filter((f) => f !== 'hostId').every((f) => f in plain) && Object.keys(plain).length === FIELDS.length - 1, plain && Object.keys(plain).join(','));
         check('  sessionId, cwd and transcriptPath come from the payload',
             !!rec && rec.sessionId === UUID && rec.cwd === path.join(fleet, 'proj') && rec.transcriptPath === path.join(fleet, 'proj', UUID + '.jsonl'));
         const started = rec ? Date.parse(rec.startedAt) : NaN;
