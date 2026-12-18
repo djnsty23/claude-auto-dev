@@ -1048,6 +1048,9 @@ async function main() {
       check('owner check: red refuses the repo once it has another owner\'s remote', r.code === 3 && /owner/.test(r.err), `${r.code} ${r.err}`);
       r = run(['add', 'own-fork2', '--repo', fork]);
       check('owner check: add refuses it too', r.code === 3 && /owner/.test(r.err), `${r.code} ${r.err}`);
+      git(fork, 'remote', 'remove', 'origin');
+      r = run(['add', 'own-fork3', '--repo', fork, '--proof', 'attested']);
+      check('owner check: add refuses an attested repo whose only remote is another owner\'s', r.code === 3 && /owner/.test(r.err), `${r.code} ${r.err}`);
       const targetsFile = path.join(HOME, 'targets.json');
       const t = json(read(targetsFile));
       fs.writeFileSync(targetsFile, JSON.stringify({ ...t, targets: t.targets.filter((x) => x.name !== 'own-fork') }));
