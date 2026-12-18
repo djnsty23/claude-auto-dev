@@ -20,8 +20,12 @@
 // Step 5 follows require edges only, never every name a module mentions, so a hub
 // module does not pull the whole tree in.
 //
+// A suite that grades every file of a kind names none of them, so WALKERS declares
+// what it walks. `[measured 2026-12-18]` fleet-ledger.js merged on gate:fast with an
+// open shared-write finding and no load test, and main was red for a day.
+//
 // What it cannot see: a path built from a variable or a bare directory name
-// ('skills') and walked at run time. Such a suite is selected only through a file
+// ('skills') and walked at run time, unless WALKERS declares it. Such a suite is selected only through a file
 // it names. Selection is a floor on what must run, never a claim that the rest is
 // unaffected: the full gate still runs every suite before a release.
 //
@@ -36,6 +40,12 @@ const { isSuiteFile } = require('./coverage-receipt.js');
 
 const LITERAL = /(['"`])([^'"`\r\n]{2,240}?)\1/g;
 const REQUIRE = /require\(([^)]*)\)/g;
+const PLUGIN_CODE = /^plugins\/[^/]+\/(?:hooks|scripts)\/.+\.js$/;
+/** Suites that walk the tree at run time, with the paths they grade. */
+const WALKERS = Object.freeze({
+    'tooling/test-find-shared-rmw.js': (f) => PLUGIN_CODE.test(f),
+    'tooling/test-ledger-writers.js': (f) => PLUGIN_CODE.test(f) || f === 'tooling/frontier/run.js',
+});
 const TEXT_MAX = 2 * 1024 * 1024;
 
 function git(root, args) {
@@ -145,7 +155,8 @@ function selectSuites(root, tracked, touched) {
     const touchedSet = new Set(touched);
     for (const s of suites) {
         const reach = reachOf(root, s, idx);
-        const why = [...touchedSet].filter((t) => reach.has(t));
+        const walks = Object.hasOwn(WALKERS, s) ? WALKERS[s] : () => false;
+        const why = [...touchedSet].filter((t) => reach.has(t) || walks(t));
         if (why.length) hit.push({ suite: s, because: why });
     }
     return { suites: suites.length, selected: hit };
@@ -196,4 +207,4 @@ function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = { plan, selectSuites, reachOf, indexTree, touchedFiles, trackedFiles, resolveLiteral };
+module.exports = { WALKERS, plan, selectSuites, reachOf, indexTree, touchedFiles, trackedFiles, resolveLiteral };
