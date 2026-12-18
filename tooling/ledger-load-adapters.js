@@ -8,12 +8,14 @@ const CORE = 'plugins/autodev-core/';
 const keyed = require('../plugins/autodev-core/scripts/keyed-ledger.js');
 const files = new Set([
     'hooks/peer-send-ledger.js', 'hooks/stop-brain-report.js', 'hooks/stop-intent-record.js',
-    'hooks/stop-workflow-wall-note.js', 'scripts/headless-worker.js', 'scripts/keyed-ledger.js',
+    'hooks/stop-workflow-wall-note.js', 'scripts/fleet-ledger.js', 'scripts/headless-worker.js', 'scripts/keyed-ledger.js',
     'scripts/ledger-rotate.js', 'scripts/production-signals.js', 'scripts/radar-learning.js', 'scripts/unattended-worker.js',
     'scripts/usage-digest.js', 'scripts/watch-panels.js',
 ].map((f) => CORE + f).concat('tooling/frontier/run.js'));
 const json = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const fleetLedger = require('../plugins/autodev-core/scripts/fleet-ledger.js');
+const sessionOf = (id) => `${String(id).padStart(8, '0')}-aaaa-4bbb-8ccc-dddddddddddd`;
 const ids = (count) => Array.from({ length: count }, (_, i) => String(i));
 
 function git(cwd, argv) {
@@ -67,6 +69,12 @@ function prepare(writer, cwd, count) {
             fixture.repos.push(repo);
             fixture.keys.push(intent.keyFor('repo' + id, 'probe'));
         }
+    }
+    if (name === 'fleet-ledger.js') {
+        // Its own fleet dir, so presence never reads the operator's sessions.
+        fixture.dir = path.join(cwd, 'ledger');
+        fs.mkdirSync(fixture.dir);
+        json(path.join(fixture.dir, 'config.json'), { fleetDirs: [path.join(cwd, 'fleet')] });
     }
     if (name === 'radar-learning.js') json(path.join(cwd, 'learning-ledger.json'), {
         lifecycle: Object.fromEntries(ids(count).map((id) => [id, { status: 'candidate', history: [] }])),
@@ -127,6 +135,11 @@ async function write(f, id) {
     } else if (name === 'stop-workflow-wall-note.js') {
         cli(f, [], { AUTODEV_WORKFLOW_WALL_STATE: f.file, AUTODEV_WORKFLOW_WALL: '' },
             JSON.stringify({ session_id: 's' + id, transcript_path: f.transcripts[Number(id)] }));
+    } else if (name === 'fleet-ledger.js') {
+        // One event, then a digest, whose fold publishes the shared snapshot beside the others'.
+        const env = { AUTODEV_LEDGER_DIR: f.dir };
+        cli(f, ['status', '--as', sessionOf(id), '--state', 'working', '--recap', id], env);
+        cli(f, ['digest', '--reader', 'r' + id], env);
     } else if (name === 'radar-learning.js') {
         cli(f, ['--state-dir', f.cwd, '--transition', id, '--to', 'shadow', '--evidence', 'fixture']);
     } else if (name === 'production-signals.js') {
@@ -167,6 +180,16 @@ function read(f) {
     if (name === 'unattended-worker.js') return readJson(f.file).records.filter((r) => r.state === 'retired').map((r) => r.taskId);
     if (name === 'headless-worker.js') return readJson(f.file).records.filter((r) => r.state === 'settled').map((r) => r.code.slice(5));
     if (name === 'peer-send-ledger.js') return fs.readFileSync(f.file, 'utf8').trim().split('\n').map((line) => JSON.parse(line).messageId).filter(Boolean);
+    if (name === 'fleet-ledger.js') {
+        // The published snapshot plus the log after it must give what the log alone gives.
+        if (!fs.existsSync(path.join(f.dir, 'snapshot.json'))) return [];
+        const alone = path.join(f.cwd, 'log-alone');
+        fs.mkdirSync(alone);
+        fs.copyFileSync(path.join(f.dir, 'events.jsonl'), path.join(alone, 'events.jsonl'));
+        const st = fleetLedger.fold(f.dir);
+        if (JSON.stringify(st) !== JSON.stringify(fleetLedger.fold(alone))) return [];
+        return ids(f.count).filter((id) => (st.sessions[sessionOf(id)] || {}).recap === id);
+    }
     if (name === 'radar-learning.js') return Object.entries(readJson(path.join(f.cwd, 'learning-ledger.json')).lifecycle).filter(([, e]) => e.status === 'shadow').map(([id]) => id);
     if (name === 'production-signals.js') return readJson(f.file).runs.map((r) => String(new Date(r.at).getUTCSeconds()));
     if (name === 'watch-panels.js') return readJson(path.join(f.cwd, 'watch-panels-seen.json')).map((key) => key.split('|')[0]);
