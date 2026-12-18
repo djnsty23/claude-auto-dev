@@ -79,6 +79,8 @@ const ACCEPTED = [
         why: 'One file per transcript, keyed by a hash of its path. Each writer renames in a whole state for a prefix ending on a line boundary, so a lost update leaves an older valid prefix and the next Stop rescans from there.' },
     { file: 'plugins/autodev-core/scripts/fleet-intent.js', kind: 'rewrite', path: "recordPath('r', 'claude/x', tmp)",
         why: 'The --selftest writes a temp dir it created.' },
+    { file: 'plugins/autodev-core/scripts/fleet-ledger.js', kind: 'rewrite', path: "path.join(d, 'snapshot.json')",
+        why: 'A cache of the append-only log. publishSnapshot re-reads it under the snapshot lock and writes only a fold that reaches further, so it never goes back. test-fleet-ledger.js holds one session mid-fold while another publishes, and compares the result with a fold of the log alone.' },
     { file: 'plugins/autodev-core/scripts/gate-identity.js', kind: 'replace', path: 'cacheFile',
         why: 'A cache of this boot identity, published whole by rename. Every writer in one boot writes the same value, so a lost update costs one re-probe. ledger-lock.js reaches this module but never passes a cacheFile.' },
     { file: 'plugins/autodev-core/scripts/gate-identity.js', kind: 'replace', path: 'lineagePath()',
