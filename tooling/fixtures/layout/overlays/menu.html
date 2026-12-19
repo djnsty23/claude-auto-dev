@@ -19,6 +19,12 @@
   /* The incident: a list in normal flow inside a sticky bar that also clips.
      The list is static, unclipped, and its scrollHeight equals its clientHeight. */
   .sticky-defect .bar, .sticky-fixed .bar { position: sticky; top: 0; z-index: 10; overflow: hidden; }
+  /* The same bar under a page banner, as a real header sits above it. The bar
+     first moves with the page, then sticks, then lets go only where the page
+     ends. Scrolling the whole page past is not reaching the last item. */
+  .banner { display: none; }
+  .sticky-release .banner, .offset-fits .banner { display: block; height: 100px; background: #ddd; }
+  .sticky-release .bar, .offset-fits .bar { position: sticky; top: 0; z-index: 10; overflow: hidden; }
   .sticky-fixed .list { max-height: calc(100dvh - 49px); overflow-y: auto; }
 
   /* The textbook one: a fixed panel taller than the screen with no overflow. */
@@ -46,6 +52,7 @@
 </style>
 </head>
 <body>
+<div class="banner">Site header</div>
 <header class="bar">
   <button type="button" class="toggle" aria-expanded="false"><span>Overview</span><span aria-hidden="true">+</span></button>
   <nav class="list" aria-label="Sections" hidden></nav>
@@ -60,15 +67,18 @@
   var list = bar.querySelector('.list');
   var main = document.querySelector('main');
   // Bar 49px. 24 items are 1152px, past every viewport swept. 15 are 720px: they
-  // end at 769, inside 844 and outside 736 and 664.
-  var count = name === 'tall-only' ? 15 : 24;
+  // end at 769, inside 844 and outside 736 and 664. Under the banner they end at
+  // 869, so at 844 the page must scroll a little, which a finger does.
+  var count = name === 'tall-only' || name === 'offset-fits' ? 15 : 24;
   for (var i = 1; i <= count; i++) {
     var b = document.createElement('button');
     b.type = 'button';
     b.textContent = i === count ? 'Last section' : i === 1 ? 'First section' : 'Section ' + i;
     list.appendChild(b);
   }
-  for (var p = 0; p < 16; p++) main.appendChild(Object.assign(document.createElement('p'), { textContent: 'Paragraph ' + (p + 1) + ' of the page behind the menu.' }));
+  // A shorter page for sticky-release, so one long scroll is enough for the bar to let go.
+  var paras = name === 'sticky-release' ? 3 : 16;
+  for (var p = 0; p < paras; p++) main.appendChild(Object.assign(document.createElement('p'), { textContent: 'Paragraph ' + (p + 1) + ' of the page behind the menu.' }));
   function set(open) {
     list.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));

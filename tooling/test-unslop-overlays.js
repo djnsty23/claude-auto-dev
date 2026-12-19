@@ -44,7 +44,8 @@ function check(name, cond, detail) {
 
 const HEIGHT = { 390: 844, '390x664': 664, '414x736': 736, 1280: 844 };
 const VIEWS = Object.keys(HEIGHT).sort();
-// Where the list ends when open: its top, plus 24 items (15 for tall-only).
+// Where the list ends when open: its top, plus 24 items (15 for
+// tall-only and offset-fits). A bar under the banner is measured once it sticks.
 const past = (end) => (h) => Math.max(0, end - h);
 const FIRES = {
     'sticky-defect': past(48 + 24 * 48),
@@ -56,6 +57,8 @@ const FIRES = {
     sheet: (h) => 24 * 48 - h,
     'tall-only': past(49 + 15 * 48),
     covered: () => 0,
+    'sticky-release': past(48 + 24 * 48),
+    'offset-fits': past(48 + 15 * 48),
 };
 const PASSES = ['sticky-fixed', 'fixed-fixed', 'dropdown', 'flow'];
 const OTHER = ['dead', 'marked', 'none', 'unsafe'];
@@ -65,6 +68,7 @@ const WHY = {
     'sticky-defect': /position sticky and does not scroll/, 'fixed-defect': /position fixed and does not scroll/,
     clipped: /hides its overflow \(overflow-y: hidden\)/, locked: /page is scroll-locked/, closes: /closes when the page scrolls/,
     'top-cut': /position fixed and does not scroll/, sheet: /the first item "First section".*position fixed and does not scroll/, 'tall-only': /position fixed and does not scroll/, covered: /div\.strip covers it/,
+    'sticky-release': /position sticky and does not scroll/, 'offset-fits': /position sticky and does not scroll/,
 };
 
 /** One capture's verdict against the table. `r` is analyse() output. */
@@ -169,7 +173,7 @@ function fakePage(spec) {
             if (o.op === 'base') return { showing: 5 };
             if (o.op === 'state') {
                 if (open === null) return { panel: null, fresh: 0, says: !!s.says };
-                return { panel: { sel: 'nav', ok: [], box: { h: s.jitter ? n++ : 9 }, items: 2 }, roles: ['last'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
+                return { panel: { sel: 'nav', ok: [], box: { h: s.jitter ? n++ : 9 }, items: s.items === undefined ? 2 : s.items }, roles: ['last'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
             }
             return { role: o.role, label: 'Last', cutPx: 0, hit: true, box: { y: 1, h: 48 }, locked: false, pageMovedPx: 0 };
         },
@@ -205,6 +209,35 @@ async function driverTests() {
         r.overlays.map((v) => v.status).join() === 'SKIPPED,MEASURED,SKIPPED,UNMEASURED' && p.log.filter((x) => /^click/.test(x))[0] === 'click 2', r.overlays.map((v) => [v.trigger.label, v.status, v.reason]));
     ({ r, p } = await go({ triggers: [trig(0)], opensOnHover: true }, { hover: true }));
     check('driver: a menu that hovering opened is not pressed shut', r.overlays[0].status === 'MEASURED' && !p.log.includes('click 0'), p.log);
+}
+
+/** reachItem() against a panel that a script puts back after each page scroll. */
+async function pinnedTests() {
+    let pages = 0;
+    const page = {
+        waitForTimeout: async () => {},
+        evaluate: async (src) => {
+            const o = JSON.parse(/\)\((\{[^{}]*\})\)$/.exec(src)[1]);
+            if (o.page) { pages++; return { role: 'last', cutPx: 0, hit: true, box: { y: 300 }, pageMovedPx: 400, stuckPx: 0 }; }
+            return { role: 'last', cutPx: 500 - 5 * pages, hit: false, box: { y: 1100 - 5 * pages }, locked: false, pageMovedPx: 0, stuckPx: 0 };
+        },
+    };
+    const m = await OVERLAYS.reachItem(page, 0, 'last', Object.assign({ tolPx: 2 }, OVERLAYS.LIMITS, fast));
+    check('driver: a panel that a script puts back is pinned, and the page is not scrolled further', pages === 1 && m.stuckPx === 395 && m.cutPx === 495, [pages, m]);
+}
+
+async function namedTests() {
+    const go = async (why, items) => {
+        const p = fakePage({ triggers: [trig(0, { why }), trig(1)], items });
+        const rec = await OVERLAYS.measureOverlays(p, Object.assign({ tolPx: 2 }, fast));
+        return rec.overlays[0];
+    };
+    const picker = await go('named menu', 0);
+    check('driver: a button only named "menu" that shows nothing to press opened no panel', picker.status === 'NO-PANEL' && !picker.panel && /nothing to press/.test(picker.reason), picker);
+    const menu = await go('named menu', 2);
+    check('driver: a button only named "menu" that shows items is judged', menu.status === 'MEASURED', menu);
+    const said = await go('aria-expanded', 0);
+    check('driver: a button that says it expands is judged even when its text holds no items', said.status === 'MEASURED', said);
 }
 
 async function captureTests() {
@@ -346,6 +379,8 @@ async function browserTests() {
     try {
         await driverTests();
         await captureTests();
+        await pinnedTests();
+        await namedTests();
         viewportTests();
         await liveFlagTests();
         await browserTests();
