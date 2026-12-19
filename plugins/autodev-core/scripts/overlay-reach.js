@@ -34,7 +34,14 @@
  * NOT COVERED, so a clean result does not speak for it: Safari resolves 100vh
  * to the height WITHOUT its bars, and no headless engine shows those bars, so
  * a panel sized in vh can pass here and still be cut on an iPhone. Also submenus
- * inside an opened panel, shadow roots, and iframes.
+ * inside an opened panel, shadow roots, iframes, a menu opened by a checkbox and
+ * its label, and an item cut off sideways. A page with mandatory scroll snap can
+ * undo the short steps and fail wrongly.
+ *
+ * NOTHING IS WRITTEN. Every request that could write is aborted for the whole
+ * browser context, popups included, until the page has been discarded. A context
+ * that cannot be guarded is not pressed at all. A web socket that was already
+ * open is not covered, and a GET that changes data cannot be told from a read.
  *
  * A trigger that could not be pressed is UNMEASURED with its reason, and one
  * that opened nothing is counted as such. Neither is a pass.
@@ -43,7 +50,7 @@
  * clicks the page.
  */
 const crypto = require('crypto');
-const { guardWrites, pageOf } = require('./slider-drift.js');
+const { pageOf } = require('./slider-drift.js');
 
 const LIMITS = {
     // Triggers pressed per page, and per group of identical-looking ones.
@@ -66,7 +73,7 @@ const LIMITS = {
 /* eslint-disable no-var */
 /**
  * Runs in the page. Never called in Node: it is serialised by overlaySource().
- * @param {{op: 'find'|'base'|'state'|'reach', id?: number, role?: string, page?: boolean, pinnedPx?: number, stepPx?: number}} o
+ * @param {{op: 'mute'|'find'|'base'|'state'|'reach', id?: number, role?: string, page?: boolean, pinnedPx?: number, stepPx?: number}} o
  */
 function overlayHarvest(o) {
     var TRIG = 'data-unslop-trigger';
@@ -75,8 +82,10 @@ function overlayHarvest(o) {
     // English and Romanian.
     var MENU = /(^|[^a-z])(menu|meniu\S*|navigation|navigare)([^a-z]|$)/i;
     var OPEN = /(^|[^a-z])(open|deschide)([^a-z]|$)/i;
-    // Never pressed, whatever else they carry: a consent choice or a removal.
-    var NEVER = /(^|[^a-z])(accept\S*|agree|allow|reject|decline|delete|remove|sign ?out|log ?out|[sș]terge|deconect\S*|refuz\S*)([^a-z]|$)/i;
+    // Never pressed, whatever else they carry: a consent choice, a removal, a
+    // payment, or anything else a person would not want done for them.
+    var NEVER = /(^|[^a-z])(accept\S*|agree|allow|reject|decline|delete|remove|erase|discard|archive|cancel|publish|send|submit|approve|confirm|pay|buy|purchase|checkout|subscribe|unsubscribe|refund|revoke|disable|deactivate|disconnect|reset|clear|stop|generate|sign\W*out|log\W*out|[sș]terge|deconect\S*|refuz\S*|anuleaz\S*|trimite|public[aă]|arhiv\S*|aprob\S*|confirm\S*|pl[aă]te\S*|cump[aă]r\S*|reseteaz\S*|dezactiv\S*|genereaz\S*)([^a-z]|$)/i;
+    var CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"]';
     var BURGER = /hamburger|burger|navbar-toggle|(menu|nav)-?(btn|button|toggle|toggler|trigger|icon)|lucide-menu/i;
     var FOCUS = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="button"]';
     var doc = document.documentElement;
@@ -87,6 +96,11 @@ function overlayHarvest(o) {
     function nameOf(el) {
         var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
         return (el.getAttribute('aria-label') || t || el.getAttribute('title') || '').slice(0, 60);
+    }
+    // Every word a control goes by, uncut: "Open" can be the label of a Delete button.
+    function wordsOf(el) {
+        var by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(function (id) { var n = id && document.getElementById(id); return n ? n.textContent : ''; });
+        return [el.getAttribute('aria-label'), el.textContent, el.getAttribute('title')].concat(by).filter(Boolean).join(' | ');
     }
     function selOf(el) {
         var parts = [];
@@ -155,9 +169,11 @@ function overlayHarvest(o) {
     }
 
     // ------------------------------------------------------------ find
-    // A control the sweep may press: it must not submit a form or leave the page.
+    // A control the sweep may press: it must not submit a form, leave the page or
+    // do lasting harm, nor hold another control that the click would land on.
     function safe(el) {
         if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        if (NEVER.test(wordsOf(el)) || el.querySelector(CONTROL)) return false;
         var tag = el.tagName;
         if (tag === 'A') return /^(#|$)/.test(el.getAttribute('href') || '');
         if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return false;
@@ -166,7 +182,7 @@ function overlayHarvest(o) {
             if (t === 'submit' || t === 'reset') return false;
             return t === 'button' || !(el.form || el.closest('form'));
         }
-        return !el.querySelector('a[href]:not([href^="#"]), button[type="submit"], input[type="submit"]');
+        return true;
     }
     function burgerIcon(el) {
         if (BURGER.test(cls(el)) || BURGER.test(el.id || '')) return true;
@@ -188,7 +204,6 @@ function overlayHarvest(o) {
     function kind(el) {
         var role = el.getAttribute('role') || '';
         if (/^(tab|switch|checkbox|radio|slider|option|menuitem.*)$/.test(role)) return null;
-        if (NEVER.test(nameOf(el))) return null;
         var exp = el.getAttribute('aria-expanded');
         var pop = el.getAttribute('aria-haspopup');
         if (pop && pop !== 'false') return { why: 'aria-haspopup', rank: 3, open: exp === 'true' };
@@ -284,7 +299,7 @@ function overlayHarvest(o) {
         var roots = Array.from(fresh).filter(function (el) { return !fresh.has(el.parentElement); });
         // A trigger that says it is open with no panel in sight is a miss by this
         // check, not a button that does nothing.
-        var says = !!trig && (trig.getAttribute('aria-expanded') === 'true' || trig.getAttribute('data-state') === 'open');
+        var says = !!trig && (trig.getAttribute('aria-expanded') === 'true' || trig.getAttribute('data-state') === 'open' || (trig.tagName === 'SUMMARY' && !!trig.parentElement && trig.parentElement.open === true));
         if (!roots.length) return { panel: null, fresh: 0, says: says };
         // Siblings that appeared together are one panel: their parent.
         var groups = [];
@@ -303,10 +318,11 @@ function overlayHarvest(o) {
             var top = g.parent === document.body ? withItems.sort(function (a, b) { return itemsOf(b).length - itemsOf(a).length; })[0] : null;
             var panel = top || (withItems.length === 1 ? withItems[0] : g.parent);
             var score = itemsOf(panel).length;
-            if (ctl && (panel === ctl || panel.contains(ctl) || ctl.contains(panel))) score += 10000;
+            var named = !!ctl && (panel === ctl || panel.contains(ctl) || ctl.contains(panel));
+            if (named) score += 10000;
             if (panel.matches('dialog, [role="dialog"], [role="menu"], [role="listbox"], [popover]') || panel.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) score += 1000;
             if (trig && trig.parentElement && trig.parentElement.parentElement && trig.parentElement.parentElement.contains(panel)) score += 100;
-            if (!best || score > best.score) best = { panel: panel, score: score };
+            if (!best || score > best.score) best = { panel: panel, score: score, named: named };
         });
         if (!best) return { panel: null, fresh: fresh.size, says: says };
         var p = best.panel;
@@ -337,6 +353,8 @@ function overlayHarvest(o) {
                 sel: selOf(p), lm: lm ? lm.tagName.toLowerCase() : null, position: cs.position, overflowY: cs.overflowY,
                 pinnedBy: held ? held.cs.position : null, scrollHeight: p.scrollHeight, clientHeight: p.clientHeight,
                 box: { x: r2(r.left), y: r2(r.top), w: r2(r.width), h: r2(r.height) }, items: items.length,
+                // Whether anything but timing ties it to the press.
+                tied: says || best.named || best.score >= 1000 || /^(fixed|absolute)$/.test(cs.position),
                 ok: okEl ? (okEl.getAttribute('data-unslop-ok') || '').split(/\s+/).filter(Boolean) : [],
             },
             roles: roles, fresh: fresh.size, animating: busy, locked: pageLocked(),
@@ -359,23 +377,36 @@ function overlayHarvest(o) {
         };
         var c = chain(t);
         var scroller = null;
+        // An app shell scrolls a box around the panel, not the window. That box is
+        // the page here: a pinned panel must not be waited out in it either.
+        var outer = [];
         c.forEach(function (x) {
             if (x.cs.overflowY !== 'auto' && x.cs.overflowY !== 'scroll') return;
             if (x.el.scrollHeight - x.el.clientHeight <= 1) return;
+            if (!panel.contains(x.el)) { outer.push(x.el); return; }
             scroller = scroller || selOf(x.el);
             x.el.scrollTo({ top: x.el.scrollTop + want(x.el.getBoundingClientRect().top + x.el.clientTop, x.el.clientHeight), behavior: 'instant' });
         });
         var locked = pageLocked();
-        var y0 = window.scrollY;
-        var stuck = 0;
-        for (var left = movePage && !locked ? want(0, vh) : 0; Math.abs(left) > 1 && stuck <= o.pinnedPx;) {
-            var step = Math.max(-o.stepPx, Math.min(o.stepPx, left));
-            var y1 = window.scrollY, t1 = t.getBoundingClientRect().top;
-            window.scrollTo({ top: y1 + step, behavior: 'instant' });
-            var paged = Math.abs(window.scrollY - y1);
-            if (paged < 1) break;
-            stuck += Math.max(0, paged - Math.abs(t.getBoundingClientRect().top - t1));
-            left -= step;
+        var stuck = 0, movedPx = 0;
+        var creep = function (pos, go, left) {
+            var from = pos();
+            while (Math.abs(left) > 1 && stuck <= o.pinnedPx) {
+                var step = Math.max(-o.stepPx, Math.min(o.stepPx, left));
+                var p1 = pos(), t1 = t.getBoundingClientRect().top;
+                go(p1 + step);
+                var paged = Math.abs(pos() - p1);
+                if (paged < 1) break;
+                stuck += Math.max(0, paged - Math.abs(t.getBoundingClientRect().top - t1));
+                left -= step;
+            }
+            movedPx += pos() - from;
+        };
+        if (movePage) {
+            outer.forEach(function (box) {
+                creep(function () { return box.scrollTop; }, function (y) { box.scrollTo({ top: y, behavior: 'instant' }); }, want(box.getBoundingClientRect().top + box.clientTop, box.clientHeight));
+            });
+            if (!locked) creep(function () { return window.scrollY; }, function (y) { window.scrollTo({ top: y, behavior: 'instant' }); }, want(0, vh));
         }
         var r = t.getBoundingClientRect();
         var top = 0, bottom = vh, clippedBy = null;
@@ -383,7 +414,7 @@ function overlayHarvest(o) {
             if (x.cs.overflowY === 'visible') return;
             var q = x.el.getBoundingClientRect();
             var qt = q.top + x.el.clientTop, qb = qt + x.el.clientHeight;
-            if (qb < bottom && r.bottom > qb + 1) clippedBy = selOf(x.el);
+            if (qb < bottom && r.bottom > qb + 1 && outer.indexOf(x.el) < 0) clippedBy = selOf(x.el);
             top = Math.max(top, qt); bottom = Math.min(bottom, qb);
         });
         var tall = r.height > bottom - top;
@@ -401,10 +432,22 @@ function overlayHarvest(o) {
         return {
             role: role, label: nameOf(t), sel: selOf(t), box: { y: r2(r.top), h: r2(r.height) },
             cutPx: r2(cut), hit: hit, coveredBy: hit ? null : coveredBy, clippedBy: clippedBy, scroller: scroller,
-            locked: locked, pageMovedPx: r2(window.scrollY - y0), stuckPx: r2(stuck),
+            locked: locked, outer: outer.length, pageMovedPx: r2(movedPx), stuckPx: r2(stuck),
         };
     }
 
+    // What a page sends as it is left escapes request routing, so it is never made.
+    function mute() {
+        try { navigator.sendBeacon = function () { return true; }; } catch (e) { return { muted: false }; }
+        var send = window.fetch;
+        if (send) window.fetch = function (a, b) {
+            if (a instanceof Request && a.keepalive) a = new Request(a, { keepalive: false });
+            return send.call(window, a, b && b.keepalive ? Object.assign({}, b, { keepalive: false }) : b);
+        };
+        return { muted: true };
+    }
+
+    if (o.op === 'mute') return mute();
     if (o.op === 'find') return find();
     if (o.op === 'base') return base();
     if (o.op === 'state') return state(o.id);
@@ -450,7 +493,7 @@ const reached = (m, tol) => !!m && !m.gone && m.cutPx <= tol && m.hit;
 /** Bring one item into view: inside the panel first, then by moving the page. */
 async function reachItem(page, id, role, o) {
     let m = await run(page, { op: 'reach', id, role, page: false });
-    if (!m || m.gone || reached(m, o.tolPx) || m.locked) return m;
+    if (!m || m.gone || reached(m, o.tolPx) || (m.locked && !m.outer)) return m;
     // A sticky panel moves until it sticks. Keep scrolling while the item moves,
     // and stop when the page has gone by without it.
     for (let i = 0; i < 4; i++) {
@@ -466,6 +509,39 @@ async function reachItem(page, id, role, o) {
         if (reached(m, o.tolPx) || stuckPx > o.pinnedPx || Math.abs(m.box.y - before) < 1) break;
     }
     return m;
+}
+
+const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * Abort every request of the page's whole context that could write, so a popup
+ * the press opened is held too. It throws when it cannot: the caller then
+ * presses nothing. stop() discards the page before it lets go, or a retry timer
+ * would write a moment later.
+ */
+async function blockWrites(page) {
+    const ctx = typeof page.context === 'function' ? page.context() : null;
+    if (!ctx || typeof ctx.route !== 'function') throw new Error('this browser context has no request routing');
+    let blocked = 0;
+    const handler = (route) => {
+        if (READS.has(route.request().method())) return route.fallback();
+        blocked++;
+        return route.abort('blockedbyclient');
+    };
+    await ctx.route('**/*', handler);
+    const before = new Set(ctx.pages());
+    const closePopups = async () => {
+        for (const p of ctx.pages()) if (p !== page && !before.has(p)) { try { await p.close(); } catch { /* it closed itself */ } }
+    };
+    return {
+        closePopups,
+        stop: async () => {
+            await closePopups();
+            // A page that cannot be discarded keeps its guard.
+            try { await page.goto('about:blank'); await ctx.unroute('**/*', handler); } catch { /* guarded until the context closes */ }
+            return blocked;
+        },
+    };
 }
 
 /** Put the page back as it was. False when only a reload will do. */
@@ -488,7 +564,7 @@ async function closePanel(page, id, o) {
  * Open every overlay trigger on a loaded page and measure the panel each one
  * shows. Options: LIMITS, plus tolPx, hover (press only if hovering opened
  * nothing: a desktop menu) and reload() to restore a page that will not close
- * its panel.
+ * its panel. The page is left on about:blank.
  * @returns {{status, reason, sha, found, overlays: object[]}}
  */
 async function measureOverlays(page, options) {
@@ -497,13 +573,15 @@ async function measureOverlays(page, options) {
     let found;
     try { found = await run(page, { op: 'find' }); } catch (e) { return none('overlay harvest failed: ' + firstLine(e)); }
     if (!found || !Array.isArray(found.triggers)) return none('the overlay harvest returned nothing');
+    let guard;
+    try { guard = await blockWrites(page); } catch (e) { return none('writes could not be blocked, so nothing was pressed: ' + firstLine(e)); }
     const out = { status: 'MEASURED', reason: null, sha: overlaySha(), found: found.triggers.length, hidden: found.hidden, unsafe: found.unsafe, overlays: [] };
     const home = pageOf(page.url());
-    const guard = await guardWrites(page);
     const shapes = {};
     let pressed = 0;
     let dead = null;
     try {
+        await run(page, { op: 'mute' });
         // Most menu-like first, so the cap drops accordions and not the menu.
         for (const t of found.triggers.slice().sort((a, b) => b.rank - a.rank || a.id - b.id)) {
             const rec = { trigger: { sel: t.sel, label: t.label, why: t.why, lm: t.lm }, status: null, reason: null, panel: null, items: [] };
@@ -520,15 +598,17 @@ async function measureOverlays(page, options) {
             } catch (e) {
                 set('UNMEASURED', 'overlay walk failed: ' + firstLine(e));
             }
+            await guard.closePopups();
             const left = pageOf(page.url()) !== home;
             if (left) { set('UNMEASURED', 'the trigger left the page'); rec.panel = null; rec.items = []; }
             let clean = false;
-            const idle = rec.status === 'NO-PANEL' && !rec.appeared;
+            const idle = rec.status === 'NO-PANEL';
             if (!left && !idle) { try { clean = await closePanel(page, t.id, o); } catch { clean = false; } }
             if (clean || (!left && idle)) continue;
             try {
                 if (!o.reload) throw new Error('no reload available');
                 await o.reload();
+                await run(page, { op: 'mute' });
                 const again = await run(page, { op: 'find' });
                 // The same triggers in the same order, or the tags name other elements.
                 if (!again || !again.triggers || again.triggers.length !== found.triggers.length) throw new Error('its triggers changed');
@@ -549,6 +629,8 @@ async function openAndMeasure(page, t, rec, o) {
     if (o.hover) {
         // A hover menu: pressing it would close what hovering opened.
         try { await at.hover({ timeout: o.clickTimeoutMs }); got = await openedState(page, t.id, Object.assign({}, o, { appearMs: 250 })); } catch { got = { none: true }; }
+        // A tooltip is not the menu.
+        if (got.state && !got.state.panel.items) got = { none: true };
     }
     if (got.none) {
         try { await at.click({ timeout: o.clickTimeoutMs }); } catch (e) { rec.status = 'UNMEASURED'; rec.reason = 'pressing it failed: ' + firstLine(e); return; }
@@ -558,9 +640,9 @@ async function openAndMeasure(page, t, rec, o) {
     if (got.none) { rec.status = 'NO-PANEL'; rec.reason = 'nothing appeared'; return; }
     if (got.why) { rec.status = 'UNMEASURED'; rec.reason = got.why; return; }
     const st = got.state;
-    // Known by its name alone, and nothing in what appeared can be pressed: a
-    // "Restaurant menu" template button that swapped a preview, not a menu.
-    if (/^named/.test(t.why) && !st.panel.items) { rec.status = 'NO-PANEL'; rec.reason = 'what appeared holds nothing to press'; rec.appeared = true; return; }
+    // Nothing to press in it, and only timing ties it to the trigger: a preview
+    // that a "Restaurant menu" template button swapped, or a ticker next to it.
+    if (!st.panel.items && !st.panel.tied) { rec.status = 'UNMEASURED'; rec.reason = `${st.panel.sel} appeared, and nothing shows that it is this trigger's panel`; return; }
     rec.panel = st.panel;
     rec.locked = st.locked;
     rec.viewport = st.viewport;
@@ -581,7 +663,7 @@ function whyOf(m, panel, tol) {
         if (m.scroller) return `scrolling ${m.scroller} to its end still leaves it cut off`;
         if (m.clippedBy) return `${m.clippedBy} clips it and does not scroll`;
         if (/hidden|clip/.test(panel.overflowY) && panel.scrollHeight > panel.clientHeight) return `the panel hides its overflow (overflow-y: ${panel.overflowY}) and does not scroll`;
-        if (m.locked) return 'the page is scroll-locked and the panel does not scroll';
+        if (m.locked && !m.outer) return 'the page is scroll-locked and the panel does not scroll';
         return `the panel is held by position ${panel.pinnedBy || panel.position} and does not scroll`;
     }
     return m.coveredBy ? `${m.coveredBy} covers it` : 'a tap on it lands on nothing';

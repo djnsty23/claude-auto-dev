@@ -2,8 +2,8 @@
 'use strict';
 // Suite for the opened-menu rule: overlay-reach.js (the in-page harvest, the
 // driver and the judge), its OVERLAY-UNREACHABLE verdict inside
-// layout-checks.js analyse(), the short phone viewports, and the sweep's
-// --live-read-only flag.
+// layout-checks.js analyse(), the short phone viewports, and what the sweep
+// refuses to open or press.
 //
 // WHAT IT RUNS AGAINST. tooling/fixtures/layout/overlays/records.json, one
 // record per fixture case and viewport, captured from a REAL browser by
@@ -59,15 +59,19 @@ const FIRES = {
     covered: () => 0,
     'sticky-release': past(48 + 24 * 48),
     'offset-fits': past(48 + 15 * 48),
+    'app-shell': past(48 + 24 * 48),
+    tooltip: past(49 + 24 * 48),
+    rows: past(49 + 24 * 48),
 };
-const PASSES = ['sticky-fixed', 'fixed-fixed', 'dropdown', 'flow'];
-const OTHER = ['dead', 'marked', 'none', 'unsafe'];
+const PASSES = ['sticky-fixed', 'fixed-fixed', 'dropdown', 'flow', 'shell-flow', 'writes'];
+const OTHER = ['dead', 'marked', 'none', 'unsafe', 'ticker'];
 const CASES = [...Object.keys(FIRES), ...PASSES, ...OTHER];
 // How each defect must be explained: the reason has to be the planted one.
 const WHY = {
     'sticky-defect': /position sticky and does not scroll/, 'fixed-defect': /position fixed and does not scroll/,
     clipped: /hides its overflow \(overflow-y: hidden\)/, locked: /page is scroll-locked/, closes: /closes when the page scrolls/,
     'top-cut': /position fixed and does not scroll/, sheet: /the first item "First section".*position fixed and does not scroll/, 'tall-only': /position fixed and does not scroll/, covered: /div\.strip covers it/,
+    'app-shell': /position sticky and does not scroll/, tooltip: /position fixed and does not scroll/, rows: /position fixed and does not scroll/,
     'sticky-release': /position sticky and does not scroll/, 'offset-fits': /position sticky and does not scroll/,
 };
 
@@ -80,6 +84,7 @@ function grade(tag, name, view, r) {
     if (name === 'none') { check(`${tag}: no trigger, no finding`, c.found === 0 && !hits.length, c); return; }
     if (name === 'unsafe') { check(`${tag}: no unsafe control is a trigger`, c.found === 0 && c.opened === 0, c); return; }
     if (name === 'dead') { check(`${tag}: a trigger that opens nothing is counted, not passed`, c.found === 1 && c.noPanel === 1 && c.panels === 0 && !hits.length, c); return; }
+    if (name === 'ticker') { check(`${tag}: text that changes by itself is not the panel of a dead button`, c.found === 1 && c.unmeasured === 1 && c.panels === 0 && !hits.length, c); return; }
     check(`${tag}: one trigger found, one panel opened and judged`, c.found === 1 && c.opened === 1 && c.panels === 1, c);
     if (name === 'marked') { check(`${tag}: a marked panel is counted as marked`, c.markedOk === 1 && !hits.length, c); return; }
     const fires = FIRES[name] && (name === 'covered' || FIRES[name](h) > 0);
@@ -87,7 +92,7 @@ function grade(tag, name, view, r) {
     check(`${tag}: fires once`, hits.length === 1 && c.unreachable === 1, c);
     const d = hits[0] && hits[0].detail;
     check(`${tag}: ${FIRES[name](h)}px hidden`, !!d && Math.abs(d.hiddenPx - FIRES[name](h)) <= 1, d && d.hiddenPx);
-    check(`${tag}: names the item, the trigger and the panel`, !!d && d.item === (name === 'sheet' ? 'First section' : 'Last section') && /^Overview/.test(d.triggerLabel) && /\.toggle$/.test(d.trigger) && /nav\.list$/.test(d.panel), d);
+    check(`${tag}: names the item, the trigger and the panel`, !!d && d.item === (name === 'sheet' ? 'First section' : 'Last section') && (name === 'rows' ? /^Menu/ : /^Overview/).test(d.triggerLabel) && /\.toggle$/.test(d.trigger) && /nav\.list$/.test(d.panel), d);
     check(`${tag}: gives the planted reason`, !!hits[0] && WHY[name].test(hits[0].note), hits[0] && hits[0].note);
 }
 
@@ -103,6 +108,8 @@ for (const name of CASES) {
     for (const view of VIEWS) {
         const rec = RECORDS[`${name}@${view}`];
         if (!rec) continue;
+        if (name === 'unsafe') check(`unsafe@${view}: all eight controls were seen and refused`, rec.unsafe === 8, rec.unsafe);
+        if (name === 'writes') check(`writes@${view}: what the press tried to send was blocked`, rec.blockedWrites >= 2, rec.blockedWrites);
         check(`${name}@${view}: captured by the current harvester (else re-capture with --overlays)`, rec.sha === OVERLAYS.overlaySha(), rec.sha);
         grade(`${name}@${view}`, name, view, CHECKS.analyse(snapOf(rec, parseInt(view, 10))));
         judged++;
@@ -133,7 +140,7 @@ check('records: a tall viewport alone would have missed a menu', (() => {
     const u = OVERLAYS.judgeOverlays(rec, T, 390).counts;
     check('judge: an unmeasured panel is not judged', u.panels === 0 && u.unmeasured === 1 && u.unreachable === 0, u);
     check('wiring: weight, overflow family and knob exist', SWEEP.RULE_WEIGHT[CODE] === 5 && SWEEP.scoreOf({ status: 'MEASURED', findings: [{ code: CODE }], counts: {} }).ooc === 1 && T.overlayTolPx === 2);
-    check('harvester: never scrolls an item the way a finger cannot', !/\.scrollIntoView\(/.test(OVERLAYS.overlaySource({ op: 'find' })));
+    check('harvester: never scrolls an item the way a finger cannot', !/scrollIntoView/.test(OVERLAYS.overlaySource({ op: 'find' }).replace(/\/\/.*$/gm, '')));
 }
 
 // ------------------------------------------------------------ the driver
@@ -148,8 +155,10 @@ function fakePage(spec) {
     let open = null;
     let url = s.url;
     let n = 0;
+    const ctx = { pages: () => [], route: async () => { if (s.noRoute) throw new Error('no routing\nstack'); log.push('guard on'); }, unroute: async () => log.push('guard off') };
     return {
         log,
+        context: () => (s.noContext ? null : ctx),
         url: () => url,
         waitForTimeout: () => new Promise((r) => setTimeout(r, 1)),
         keyboard: { press: async () => { if (s.closes) open = null; } },
@@ -171,13 +180,15 @@ function fakePage(spec) {
             const o = JSON.parse(/\)\((\{[^{}]*\})\)$/.exec(src)[1]);
             if (o.op === 'find') return { triggers: s.triggers, hidden: 0, unsafe: 0 };
             if (o.op === 'base') return { showing: 5 };
+            if (o.op === 'mute') { log.push('mute'); return { muted: true }; }
             if (o.op === 'state') {
+                if (s.tip && open === null && log.includes('hover')) return { panel: { sel: 'div.tip', ok: [], box: { h: 9 }, items: 0, tied: true }, roles: ['start'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
                 if (open === null) return { panel: null, fresh: 0, says: !!s.says };
-                return { panel: { sel: 'nav', ok: [], box: { h: s.jitter ? n++ : 9 }, items: s.items === undefined ? 2 : s.items }, roles: ['last'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
+                return { panel: { sel: 'nav', ok: [], box: { h: s.jitter ? n++ : 9 }, items: s.items === undefined ? 2 : s.items, tied: !!s.tied }, roles: ['last'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
             }
             return { role: o.role, label: 'Last', cutPx: 0, hit: true, box: { y: 1, h: 48 }, locked: false, pageMovedPx: 0 };
         },
-        goto: async () => { log.push('goto'); open = null; url = s.url; return { status: () => 200 }; },
+        goto: async (u) => { log.push(u === 'about:blank' ? 'discard' : 'goto'); open = null; url = s.lands || s.url; return { status: () => 200 }; },
         restore: async () => { log.push('reload'); open = null; url = s.url; },
     };
 }
@@ -209,6 +220,15 @@ async function driverTests() {
         r.overlays.map((v) => v.status).join() === 'SKIPPED,MEASURED,SKIPPED,UNMEASURED' && p.log.filter((x) => /^click/.test(x))[0] === 'click 2', r.overlays.map((v) => [v.trigger.label, v.status, v.reason]));
     ({ r, p } = await go({ triggers: [trig(0)], opensOnHover: true }, { hover: true }));
     check('driver: a menu that hovering opened is not pressed shut', r.overlays[0].status === 'MEASURED' && !p.log.includes('click 0'), p.log);
+    ({ r, p } = await go({ triggers: [trig(0)], tip: true }, { hover: true }));
+    check('driver: a tooltip is not the menu, so the trigger is still pressed', r.overlays[0].panel.sel === 'nav' && p.log.includes('click 0'), [r.overlays, p.log]);
+    ({ r, p } = await go({ triggers: [trig(0)] }));
+    check('driver: writes are blocked before the first press, and until the page is discarded',
+        p.log.indexOf('guard on') < p.log.indexOf('click 0') && p.log.indexOf('mute') < p.log.indexOf('click 0') && p.log.slice(-2).join() === 'discard,guard off', p.log);
+    for (const spec of [{ noRoute: true }, { noContext: true }]) {
+        ({ r, p } = await go(Object.assign({ triggers: [trig(0)] }, spec)));
+        check('driver: a page whose writes cannot be blocked is not pressed', r.status === 'UNMEASURED' && /nothing was pressed/.test(r.reason) && !p.log.some((x) => /click|hover/.test(x)), [r, p.log]);
+    }
 }
 
 /** reachItem() against a panel that a script puts back after each page scroll. */
@@ -226,18 +246,15 @@ async function pinnedTests() {
     check('driver: a panel that a script puts back is pinned, and the page is not scrolled further', pages === 1 && m.stuckPx === 395 && m.cutPx === 495, [pages, m]);
 }
 
-async function namedTests() {
-    const go = async (why, items) => {
-        const p = fakePage({ triggers: [trig(0, { why }), trig(1)], items });
-        const rec = await OVERLAYS.measureOverlays(p, Object.assign({ tolPx: 2 }, fast));
-        return rec.overlays[0];
+async function tiedTests() {
+    const go = async (spec) => {
+        const p = fakePage(Object.assign({ triggers: [trig(0, { why: 'named menu' }), trig(1)] }, spec));
+        return (await OVERLAYS.measureOverlays(p, Object.assign({ tolPx: 2 }, fast))).overlays[0];
     };
-    const picker = await go('named menu', 0);
-    check('driver: a button only named "menu" that shows nothing to press opened no panel', picker.status === 'NO-PANEL' && !picker.panel && /nothing to press/.test(picker.reason), picker);
-    const menu = await go('named menu', 2);
-    check('driver: a button only named "menu" that shows items is judged', menu.status === 'MEASURED', menu);
-    const said = await go('aria-expanded', 0);
-    check('driver: a button that says it expands is judged even when its text holds no items', said.status === 'MEASURED', said);
+    const picker = await go({ items: 0 });
+    check('driver: something with nothing to press, tied to the trigger by timing only, is UNMEASURED', picker.status === 'UNMEASURED' && !picker.panel && /nothing shows that it is this trigger's panel/.test(picker.reason), picker);
+    check('driver: the same thing is judged when the page ties it to the trigger', (await go({ items: 0, tied: true })).status === 'MEASURED');
+    check('driver: a panel that shows items is judged', (await go({ items: 2 })).status === 'MEASURED');
 }
 
 async function captureTests() {
@@ -246,6 +263,8 @@ async function captureTests() {
     const o = cap.snapshot.overlays;
     check('capture: a menu that will not close is reset by loading the page again, and the next is still judged',
         p.log.filter((x) => x === 'goto').length === 3 && o.overlays.length === 2 && o.overlays.every((v) => v.status === 'MEASURED'), [p.log, o]);
+    const gone = await SWEEP.capture(fakePage({ triggers: [trig(0)], snapshot: snapOf(undefined, 390), lands: 'http://other.example/' }), 'http://localhost:1/', 390, { overlayLimits: fast });
+    check('capture: a route that redirects to another site is not pressed there', [gone.snapshot.overlays, gone.snapshot.sliders].every((x) => x.status === 'UNMEASURED' && /another site/.test(x.reason)), gone.snapshot.overlays);
     const off = await SWEEP.capture(fakePage({ triggers: [trig(0)], snapshot: snapOf(undefined, 390) }), 'http://localhost:1/', 390, { overlays: false });
     check('capture: --no-overlays opens nothing and records nothing', !off.snapshot.overlays, off.snapshot.overlays);
 }
@@ -271,72 +290,35 @@ function viewportTests() {
     const fixed = SWEEP.compareScorecards(before, SWEEP.scorecardOf([cap(null, [], 1), cap('390x664', [], 1)], meta), { codes: [CODE] });
     check('compare: a fixed menu counts', fixed.verdict === 'COUNTS', fixed);
     const gone = SWEEP.compareScorecards(before, SWEEP.scorecardOf([cap(null, [], 1), cap('390x664', [], 0)], meta), { codes: [CODE] });
+    const old = JSON.parse(JSON.stringify(SWEEP.scorecardOf([cap(null, [], 1), cap('390x664', [], 1)], meta)));
+    old.routes[0].widths['390x664'].rules['TAP-TARGET'] = 1;
+    for (const w of Object.values(old.routes[0].widths)) delete w.menuPanels;
+    const first = SWEEP.compareScorecards(old, before, { codes: ['TAP-TARGET'] });
+    check('compare: a baseline from before menus were opened is not a regression, and is named unmeasured', first.verdict === 'COUNTS' && first.unmeasured.some((u) => / OVERLAY-UNREACHABLE$/.test(u.key)), first);
     check('compare: a menu that no longer opens is not a fix', gone.verdict === 'REGRESSED-ELSEWHERE', gone.rises);
 }
 
-// ------------------------------------------------------------ live, read only
+// ------------------------------------------------------------ the sweep never leaves the site
 
 const FAKE = `
-const fs = require('fs');
-const log = (s) => fs.appendFileSync(process.env.FAKE_LOG, s + '\\n');
-module.exports = { chromium: { launch: async () => ({
-    close: async () => {},
-    newContext: async (o) => { log('context sw=' + o.serviceWorkers + ' ' + o.viewport.width + 'x' + o.viewport.height); let h = null; return {
-        route: async (g, fn) => { log('route ' + g); h = fn; },
-        routeWebSocket: async () => log('sockets'),
-        addInitScript: async () => log('storage'), addCookies: async () => log('cookies'), close: async () => {},
-        newPage: async () => ({
-            goto: async (u) => {
-                log('goto ' + u);
-                for (const [m, url] of [['GET', u], ['POST', u], ['GET', 'https://www.googletagmanager.com/gtm.js']])
-                    if (h) h({ request: () => ({ method: () => m, url: () => url }), continue: () => log('sent ' + m + ' ' + url), abort: () => log('blocked ' + m + ' ' + url) });
-                return { status: () => 200 };
-            },
-            url: () => 'https://shop.example.com/', evaluate: async (src) => (String(src).startsWith('(function (o)') ? JSON.parse(fs.readFileSync(process.env.FAKE_SNAP, 'utf8')) : undefined), waitForTimeout: async () => {}, waitForLoadState: async () => {}, waitForFunction: async () => {},
-            screenshot: async () => Buffer.alloc(0), mouse: { move: async () => {} },
-        }),
-    }; },
-}) } };`;
+const log = (s) => require('fs').appendFileSync(process.env.FAKE_LOG, s + '\\n');
+module.exports = { chromium: { launch: async () => ({ close: async () => {}, newContext: async () => ({ close: async () => {}, newPage: async () => ({
+    goto: async (u) => { log('goto ' + u); throw new Error('a fake page'); },
+}) }) }) } };`;
 
-async function liveFlagTests() {
+function leavingTests() {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'unslop-overlays-'));
-    const fake = path.join(tmp, 'fake-playwright.js');
-    const list = path.join(tmp, 'routes.txt');
-    const logFile = path.join(tmp, 'log.txt');
-    fs.writeFileSync(fake, FAKE);
-    fs.writeFileSync(list, '/\n');
-    const run = (...args) => {
-        fs.writeFileSync(logFile, '');
-        const r = spawnSync(process.execPath, [SWEEP_FILE, 'sweep', '--out', path.join(tmp, 'out'), '--routes-file', list, '--playwright', fake, '--no-axe', '--quiet', ...args], { encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { FAKE_LOG: logFile, FAKE_SNAP: path.join(SNAPS, 'components-clean-390.json') }) });
-        return { code: r.status, text: r.stdout + r.stderr, log: fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean) };
-    };
-    const LIVE = 'https://shop.example.com';
-    let r = run('--base', LIVE);
-    check('live: without the flag a live site is still refused', r.code === 2 && /local development host/.test(r.text) && !r.log.length, r);
-    for (const extra of [['--email-env', 'A', '--password-env', 'B'], ['--password-env', 'B'], ['--login-path', '/in'], ['--signed-in-all'], ['--cookies', 'a=b'], ['--init-storage', list]]) {
-        r = run('--base', LIVE, '--live-read-only', ...extra);
-        check(`live: refused with ${extra[0]}, before a browser opens`, r.code === 2 && /signed out only/.test(r.text) && !r.log.length, r);
-    }
-    for (const base of ['http://shop.example.com', 'https://localhost:3000', 'https://user:pw@shop.example.com', 'https://10.0.0.1', 'file:///x']) {
-        r = run('--base', base, '--live-read-only');
-        check(`live: refuses ${base.replace('user:pw', 'credentials')}`, r.code === 2 && !r.log.length, r);
-    }
-    r = run('--base', LIVE, '--live-read-only', '--sitemap', 'https://other.example.net/sitemap.xml');
-    check('live: refuses a sitemap on another host', r.code === 2 && /same host/.test(r.text), r);
-    r = run('--base', LIVE, '--live-read-only', '--widths', '390x664');
-    check('live: a signed-out live sweep runs', r.code === 0 && r.log.some((l) => l.startsWith('goto ')), r);
-    const first = r.log.findIndex((l) => l.startsWith('goto '));
-    check('live: the guard is on before the first page loads, with service workers blocked',
-        r.log[0] === 'context sw=block 390x664' && r.log.indexOf('route **/*') > 0 && r.log.indexOf('route **/*') < first && r.log.indexOf('sockets') < first, r.log);
-    check('live: reads are sent, writes and analytics are not', r.log.includes('sent GET https://shop.example.com/') && r.log.includes('blocked POST https://shop.example.com/') && r.log.includes('blocked GET https://www.googletagmanager.com/gtm.js') && !r.log.some((l) => /^sent POST|^sent .*googletag/.test(l)), r.log);
-    const data = JSON.parse(fs.readFileSync(path.join(tmp, 'out', 'findings.json'), 'utf8'));
-    check('live: the run records itself as live and what it blocked', !!data.meta.live && data.meta.live.blockedRequests >= 2, data.meta.live);
-    check('live: the report says so', /live, read only: signed out/.test(SWEEP.printReport(data)));
-    r = run('--base', 'http://localhost:3999', '--widths', '390');
-    check('local: an ordinary sweep installs no live guard', r.code === 0 && !r.log.includes('route **/*'), r);
-    let threw = false;
-    try { await SWEEP.guardLive({ route: async () => { throw new Error('no routing'); } }); } catch { threw = true; }
-    check('live: a context that cannot be guarded stops the sweep', threw);
+    const at = (n) => path.join(tmp, n);
+    fs.writeFileSync(at('fake.js'), FAKE);
+    fs.writeFileSync(at('routes.txt'), '/ok\n//192.168.0.1/cgi\n');
+    fs.writeFileSync(at('log'), '');
+    const run = (base) => spawnSync(process.execPath, [SWEEP_FILE, 'sweep', '--base', base, '--out', at('out'), '--routes-file', at('routes.txt'), '--playwright', at('fake.js'), '--no-axe', '--quiet', '--widths', '390'], { encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { FAKE_LOG: at('log') }) });
+    const r = run('http://localhost:3999');
+    const log = fs.readFileSync(at('log'), 'utf8').split('\n').filter(Boolean);
+    check('sweep: a listed route that is really another host is never opened', log.join() === 'goto http://localhost:3999/ok', [log, r.stderr]);
+    const caps = JSON.parse(fs.readFileSync(at('out/findings.json'), 'utf8')).captures;
+    check('sweep: it is reported, not dropped', caps.length === 2 && /leaves the site for 192\.168\.0\.1/.test(caps[1].result.reason), caps);
+    check('sweep: a live site is refused', run('https://shop.example.com').status === 2);
     fs.rmSync(tmp, { recursive: true, force: true });
 }
 
@@ -368,6 +350,7 @@ async function browserTests() {
                 await ctx.close();
             }
         }
+        check('browser: the popup did open, so its write was really held', requests.some((q) => /case=popup/.test(q)), requests.length);
         check('browser: no control left the page or wrote', !requests.some((q) => !/^GET /.test(q) || /gone/.test(q)), requests.filter((q) => /gone|POST/.test(q)));
     } finally {
         if (browser) await browser.close();
@@ -380,9 +363,9 @@ async function browserTests() {
         await driverTests();
         await captureTests();
         await pinnedTests();
-        await namedTests();
+        await tiedTests();
         viewportTests();
-        await liveFlagTests();
+        leavingTests();
         await browserTests();
     } catch (e) {
         failures.push('suite threw: ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join(' | ') : e));
@@ -392,6 +375,6 @@ async function browserTests() {
         for (const f of failures) console.log('  x ' + f);
         process.exitCode = 1;
     } else {
-        console.log(`PASS  ${passed} assertions over ${judged} real-browser menu records (${Object.keys(FIRES).length} planted defects, ${PASSES.length} correct menus, ${OTHER.length} controls at ${VIEWS.length} viewports), a scripted driver, and the live flag run as a command.`);
+        console.log(`PASS  ${passed} assertions over ${judged} real-browser menu records (${Object.keys(FIRES).length} planted defects, ${PASSES.length} correct menus, ${OTHER.length} controls at ${VIEWS.length} viewports), a scripted driver, and the sweep run as a command.`);
     }
 })();

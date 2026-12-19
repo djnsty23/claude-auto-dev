@@ -77,8 +77,7 @@ Use the product's own worktree, never its live main tree.
    copy `.env.local` in, link its dependencies (`node "${CLAUDE_PLUGIN_ROOT}/scripts/shared-install.js" link .claude/worktrees/unslop-<date>`, which hardlinks
    the main checkout's node_modules or prints the `npm ci` to run), start the dev server (or a prod build) on a free port.
    **The sweep refuses any base that is not localhost, 127.0.0.1, [::1], *.localhost or *.test**,
-   because it may sign in with a test login. The one exception is `--live-read-only`: a live https site,
-   signed out, with every login, cookie and storage option refused and every write blocked.
+   because it may sign in with a test login.
 2. **See what it will sweep**, and which test-login variable names exist:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/unslop-sweep.js" routes --root . --sitemap auto --base http://localhost:PORT
