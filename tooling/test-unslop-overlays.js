@@ -160,6 +160,8 @@ function fakePage(spec) {
             },
         }) }),
         evaluate: async (src) => {
+            if (s.snapshot && String(src).startsWith('(function (o)')) return s.snapshot;
+            if (s.snapshot && String(src).startsWith('(function sliderHarvest')) return { sliders: [] };
             if (s.empty) return undefined;
             if (s.throws) throw new Error('context destroyed\nstack');
             const o = JSON.parse(/\)\((\{[^{}]*\})\)$/.exec(src)[1]);
@@ -171,6 +173,7 @@ function fakePage(spec) {
             }
             return { role: o.role, label: 'Last', cutPx: 0, hit: true, box: { y: 1, h: 48 }, locked: false, pageMovedPx: 0 };
         },
+        goto: async () => { log.push('goto'); open = null; url = s.url; return { status: () => 200 }; },
         restore: async () => { log.push('reload'); open = null; url = s.url; },
     };
 }
@@ -202,6 +205,16 @@ async function driverTests() {
         r.overlays.map((v) => v.status).join() === 'SKIPPED,MEASURED,SKIPPED,UNMEASURED' && p.log.filter((x) => /^click/.test(x))[0] === 'click 2', r.overlays.map((v) => [v.trigger.label, v.status, v.reason]));
     ({ r, p } = await go({ triggers: [trig(0)], opensOnHover: true }, { hover: true }));
     check('driver: a menu that hovering opened is not pressed shut', r.overlays[0].status === 'MEASURED' && !p.log.includes('click 0'), p.log);
+}
+
+async function captureTests() {
+    const p = fakePage({ triggers: [trig(0), trig(1)], closes: false, snapshot: snapOf(undefined, 390) });
+    const cap = await SWEEP.capture(p, 'http://localhost:1/', 390, { overlayLimits: fast });
+    const o = cap.snapshot.overlays;
+    check('capture: a menu that will not close is reset by loading the page again, and the next is still judged',
+        p.log.filter((x) => x === 'goto').length === 3 && o.overlays.length === 2 && o.overlays.every((v) => v.status === 'MEASURED'), [p.log, o]);
+    const off = await SWEEP.capture(fakePage({ triggers: [trig(0)], snapshot: snapOf(undefined, 390) }), 'http://localhost:1/', 390, { overlays: false });
+    check('capture: --no-overlays opens nothing and records nothing', !off.snapshot.overlays, off.snapshot.overlays);
 }
 
 // ------------------------------------------------------------ viewports, scorecard, compare
@@ -332,6 +345,7 @@ async function browserTests() {
 (async () => {
     try {
         await driverTests();
+        await captureTests();
         viewportTests();
         await liveFlagTests();
         await browserTests();
