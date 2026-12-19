@@ -25,6 +25,12 @@
  * would bring the unreachable item on screen and pass the defect. Only
  * auto/scroll boxes and an unlocked page are moved.
  *
+ * A PINNED PANEL MUST NOT BE WAITED OUT. A sticky bar lets go where its container
+ * ends, so scrolling the whole page past does bring its last item up. Nobody
+ * finds it there. The page moves in short steps and stops once it has scrolled
+ * pinnedPx with the item standing still. Measured on a real admin menu: its
+ * last item first appeared after 2553px of page.
+ *
  * NOT COVERED, so a clean result does not speak for it: Safari resolves 100vh
  * to the height WITHOUT its bars, and no headless engine shows those bars, so
  * a panel sized in vh can pass here and still be cut on an iPhone. Also submenus
@@ -51,12 +57,16 @@ const LIMITS = {
     // After the page scrolls: time for a menu that follows or closes on scroll.
     scrollGapMs: 120,
     clickTimeoutMs: 2500,
+    // Page scroll spent while the item stands still before it counts as pinned,
+    // and the step it is measured in. [inferred 2026-12-20]: two taps' height.
+    pinnedPx: 100,
+    stepPx: 40,
 };
 
 /* eslint-disable no-var */
 /**
  * Runs in the page. Never called in Node: it is serialised by overlaySource().
- * @param {{op: 'find'|'base'|'state'|'reach', id?: number, role?: string, page?: boolean}} o
+ * @param {{op: 'find'|'base'|'state'|'reach', id?: number, role?: string, page?: boolean, pinnedPx?: number, stepPx?: number}} o
  */
 function overlayHarvest(o) {
     var TRIG = 'data-unslop-trigger';
@@ -357,7 +367,16 @@ function overlayHarvest(o) {
         });
         var locked = pageLocked();
         var y0 = window.scrollY;
-        if (movePage && !locked) window.scrollTo({ top: y0 + want(0, vh), behavior: 'instant' });
+        var stuck = 0;
+        for (var left = movePage && !locked ? want(0, vh) : 0; Math.abs(left) > 1 && stuck <= o.pinnedPx;) {
+            var step = Math.max(-o.stepPx, Math.min(o.stepPx, left));
+            var y1 = window.scrollY, t1 = t.getBoundingClientRect().top;
+            window.scrollTo({ top: y1 + step, behavior: 'instant' });
+            var paged = Math.abs(window.scrollY - y1);
+            if (paged < 1) break;
+            stuck += Math.max(0, paged - Math.abs(t.getBoundingClientRect().top - t1));
+            left -= step;
+        }
         var r = t.getBoundingClientRect();
         var top = 0, bottom = vh, clippedBy = null;
         c.forEach(function (x) {
@@ -382,7 +401,7 @@ function overlayHarvest(o) {
         return {
             role: role, label: nameOf(t), sel: selOf(t), box: { y: r2(r.top), h: r2(r.height) },
             cutPx: r2(cut), hit: hit, coveredBy: hit ? null : coveredBy, clippedBy: clippedBy, scroller: scroller,
-            locked: locked, pageMovedPx: r2(window.scrollY - y0),
+            locked: locked, pageMovedPx: r2(window.scrollY - y0), stuckPx: r2(stuck),
         };
     }
 
@@ -432,16 +451,19 @@ const reached = (m, tol) => !!m && !m.gone && m.cutPx <= tol && m.hit;
 async function reachItem(page, id, role, o) {
     let m = await run(page, { op: 'reach', id, role, page: false });
     if (!m || m.gone || reached(m, o.tolPx) || m.locked) return m;
-    // A sticky panel moves until it sticks. Keep scrolling while the item moves.
+    // A sticky panel moves until it sticks. Keep scrolling while the item moves,
+    // and stop when the page has gone by without it.
     for (let i = 0; i < 4; i++) {
         const before = m.box.y;
-        const moved = await run(page, { op: 'reach', id, role, page: true });
+        const moved = await run(page, { op: 'reach', id, role, page: true, pinnedPx: o.pinnedPx, stepPx: o.stepPx });
         if (!moved || moved.gone) return Object.assign({}, m, { closedOnScroll: true });
         await page.waitForTimeout(o.scrollGapMs);
         const next = await run(page, { op: 'reach', id, role, page: false });
         if (!next || next.gone) return Object.assign({}, m, { closedOnScroll: true });
-        m = Object.assign(next, { pageMovedPx: (m.pageMovedPx || 0) + moved.pageMovedPx });
-        if (reached(m, o.tolPx) || Math.abs(m.box.y - before) < 1) break;
+        // The second half catches a panel that a script puts back after each scroll.
+        const stuckPx = (m.stuckPx || 0) + Math.max(moved.stuckPx || 0, Math.abs(moved.pageMovedPx) - Math.abs(next.box.y - before));
+        m = Object.assign(next, { pageMovedPx: (m.pageMovedPx || 0) + moved.pageMovedPx, stuckPx });
+        if (reached(m, o.tolPx) || stuckPx > o.pinnedPx || Math.abs(m.box.y - before) < 1) break;
     }
     return m;
 }
@@ -501,8 +523,9 @@ async function measureOverlays(page, options) {
             const left = pageOf(page.url()) !== home;
             if (left) { set('UNMEASURED', 'the trigger left the page'); rec.panel = null; rec.items = []; }
             let clean = false;
-            if (!left && rec.status !== 'NO-PANEL') { try { clean = await closePanel(page, t.id, o); } catch { clean = false; } }
-            if (clean || (!left && rec.status === 'NO-PANEL')) continue;
+            const idle = rec.status === 'NO-PANEL' && !rec.appeared;
+            if (!left && !idle) { try { clean = await closePanel(page, t.id, o); } catch { clean = false; } }
+            if (clean || (!left && idle)) continue;
             try {
                 if (!o.reload) throw new Error('no reload available');
                 await o.reload();
@@ -535,6 +558,9 @@ async function openAndMeasure(page, t, rec, o) {
     if (got.none) { rec.status = 'NO-PANEL'; rec.reason = 'nothing appeared'; return; }
     if (got.why) { rec.status = 'UNMEASURED'; rec.reason = got.why; return; }
     const st = got.state;
+    // Known by its name alone, and nothing in what appeared can be pressed: a
+    // "Restaurant menu" template button that swapped a preview, not a menu.
+    if (/^named/.test(t.why) && !st.panel.items) { rec.status = 'NO-PANEL'; rec.reason = 'what appeared holds nothing to press'; rec.appeared = true; return; }
     rec.panel = st.panel;
     rec.locked = st.locked;
     rec.viewport = st.viewport;
