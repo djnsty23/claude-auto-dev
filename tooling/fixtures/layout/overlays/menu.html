@@ -52,7 +52,7 @@
   .covered .list { position: fixed; top: 49px; left: 0; right: 0; bottom: 0; z-index: 20; overflow-y: auto; }
   /* Hovering shows a hint first. The hint is not the menu. */
   .tip { display: none; position: absolute; top: 56px; left: 16px; background: #222; color: #fff; padding: 4px 8px; }
-  .tooltip .toggle:hover + .tip { display: block; }
+  .tooltip .toggle:hover + .tip, .tooltip-dead .toggle:hover + .tip { display: block; }
   .strip { display: none; }
   .covered .strip { display: block; position: fixed; left: 0; right: 0; bottom: 0; height: 64px; z-index: 30; background: #222; color: #fff; }
 </style>
@@ -92,7 +92,7 @@
     if (name !== 'rows') toggle.setAttribute('aria-expanded', String(open));
     document.body.classList.toggle('open', open);
   }
-  toggle.addEventListener('click', function () { if (name !== 'dead' && name !== 'ticker') set(list.hidden); });
+  toggle.addEventListener('click', function () { if (name !== 'dead' && name !== 'tooltip-dead' && !/^ticker/.test(name)) set(list.hidden); });
   if (name === 'app-shell' || name === 'shell-flow') {
     var app = document.createElement('div');
     app.id = 'app';
@@ -100,12 +100,13 @@
     [document.querySelector('.banner'), bar, main].forEach(function (el) { app.appendChild(el); });
   }
   if (name === 'rows') { toggle.removeAttribute('aria-expanded'); toggle.firstChild.textContent = 'Menu'; }
-  if (name === 'ticker') {
+  if (/^ticker/.test(name)) {
     // A button that does nothing, beside text that changes by itself.
     var tick = 0;
     setInterval(function () {
       var old = bar.querySelector('.news');
       var next = Object.assign(document.createElement('p'), { className: 'news', textContent: 'News ' + (++tick % 10) });
+      if (name === 'ticker-link') next.innerHTML = '<a href="#news">' + next.textContent + '</a>';
       if (old) old.replaceWith(next); else bar.appendChild(next);
     }, 300);
   }
