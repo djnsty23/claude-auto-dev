@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>overlay reach: one menu, one case per ?case=</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; color: #1d1d1f; background: #fff; }
+  main { padding: 16px; }
+  main p { margin: 0 0 24px; min-height: 120px; }
+  button { font: inherit; min-height: 48px; padding: 0 16px; }
+  .bar { background: #f4f4f6; border-bottom: 1px solid #ccc; }
+  .bar > .toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; border: 0; background: none; }
+  .list[hidden] { display: none; }
+  .list { background: #fff; }
+  .list button { display: block; width: 100%; height: 48px; border: 0; background: none; text-align: left; }
+
+  /* The incident: a list in normal flow inside a sticky bar that also clips.
+     The list is static, unclipped, and its scrollHeight equals its clientHeight. */
+  .sticky-defect .bar, .sticky-fixed .bar { position: sticky; top: 0; z-index: 10; overflow: hidden; }
+  .sticky-fixed .list { max-height: calc(100dvh - 49px); overflow-y: auto; }
+
+  /* The textbook one: a fixed panel taller than the screen with no overflow. */
+  .fixed-defect .list, .fixed-fixed .list, .tall-only .list, .closes .list, .marked .list { position: fixed; top: 49px; left: 0; right: 0; z-index: 20; }
+  .fixed-fixed .list { bottom: 0; overflow-y: auto; }
+
+  /* overflow:hidden: a script can scroll it, a finger cannot. */
+  .clipped .list { position: fixed; top: 49px; left: 0; right: 0; bottom: 0; z-index: 20; overflow: hidden; }
+
+  /* A dropdown that would move with the page, on a page that is locked. */
+  .locked .bar, .dropdown .bar { position: relative; }
+  .locked .list, .dropdown .list { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; }
+  body.locked.open { overflow: hidden; }
+
+  /* Centred and taller than the screen: the TOP items are off it. */
+  .top-cut .list { position: fixed; top: 50%; left: 0; right: 0; transform: translateY(-50%); z-index: 20; }
+
+  /* A bottom sheet taller than the screen: only its TOP is off it. */
+  .sheet .list { position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; }
+
+  /* Scrolls correctly, and a pinned strip sits over its last item. */
+  .covered .list { position: fixed; top: 49px; left: 0; right: 0; bottom: 0; z-index: 20; overflow-y: auto; }
+  .strip { display: none; }
+  .covered .strip { display: block; position: fixed; left: 0; right: 0; bottom: 0; height: 64px; z-index: 30; background: #222; color: #fff; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <button type="button" class="toggle" aria-expanded="false"><span>Overview</span><span aria-hidden="true">+</span></button>
+  <nav class="list" aria-label="Sections" hidden></nav>
+</header>
+<main></main>
+<div class="strip">Now playing</div>
+<script>
+  var name = new URLSearchParams(location.search).get('case') || 'none';
+  document.body.className = name;
+  var bar = document.querySelector('.bar');
+  var toggle = bar.querySelector('.toggle');
+  var list = bar.querySelector('.list');
+  var main = document.querySelector('main');
+  // Bar 49px. 24 items are 1152px, past every viewport swept. 15 are 720px: they
+  // end at 769, inside 844 and outside 736 and 664.
+  var count = name === 'tall-only' ? 15 : 24;
+  for (var i = 1; i <= count; i++) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = i === count ? 'Last section' : i === 1 ? 'First section' : 'Section ' + i;
+    list.appendChild(b);
+  }
+  for (var p = 0; p < 16; p++) main.appendChild(Object.assign(document.createElement('p'), { textContent: 'Paragraph ' + (p + 1) + ' of the page behind the menu.' }));
+  function set(open) {
+    list.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    document.body.classList.toggle('open', open);
+  }
+  toggle.addEventListener('click', function () { if (name !== 'dead') set(list.hidden); });
+  if (name === 'closes') addEventListener('scroll', function () { set(false); });
+  if (name === 'marked') list.setAttribute('data-unslop-ok', 'OVERLAY-UNREACHABLE');
+  if (name === 'none') { bar.remove(); }
+  if (name === 'unsafe') {
+    // Menu-like controls that submit, leave, remove or consent: none may be pressed.
+    bar.innerHTML = '<form action="/gone" method="post"><button aria-expanded="false">Menu</button></form>' +
+      '<a href="/gone.html" role="button" aria-haspopup="menu">Open menu</a>' +
+      '<button type="button" aria-haspopup="menu" onclick="document.title=\'pressed\'">Delete menu</button>' +
+      '<button type="button" aria-expanded="false" onclick="document.title=\'pressed\'">Accept all</button>';
+  }
+</script>
+</body>
+</html>

@@ -37,6 +37,10 @@ const WIDTHS = [390, 414, 1280];
 const SLIDER_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout', 'sliders');
 const SLIDER_PAGES = ['drift-aria', 'drift-generic', 'fixed', 'none', 'single', 'unsafe'];
 const SLIDER_WIDTHS = [390, 1280];
+// --overlays: one menu page, its cases by ?case=, at a tall phone, both short ones and a desktop.
+const OVERLAY_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout', 'overlays');
+const OVERLAY_CASES = ['sticky-defect', 'fixed-defect', 'clipped', 'locked', 'closes', 'top-cut', 'sheet', 'tall-only', 'covered', 'sticky-fixed', 'fixed-fixed', 'dropdown', 'flow', 'dead', 'marked', 'none', 'unsafe'];
+const OVERLAY_VIEWS = '390,390x664,414x736,1280';
 const LAYOUT_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout');
 const LAYOUT_PAGES = ['clean', 'defect-clip', 'defect-occlusion', 'defect-overflow'];
 // Width -> viewport height, as the layout fixtures were first captured.
@@ -113,6 +117,33 @@ async function captureSliders(pw, port) {
     return 0;
 }
 
+/** --overlays: one opened-menu record per case and viewport, all in records.json. */
+async function captureOverlays(pw, port) {
+    const server = await serve(port, OVERLAY_DIR);
+    const browser = await pw.chromium.launch({ headless: true });
+    const records = {};
+    try {
+        for (const name of OVERLAY_CASES) {
+            for (const v of SWEEP.parseViewports(OVERLAY_VIEWS)) {
+                const ctx = await browser.newContext(SWEEP.contextOptions(v.width, v.height));
+                const pg = await ctx.newPage();
+                const cap = await SWEEP.capture(pg, `http://127.0.0.1:${port}/menu.html?case=${name}`, v.width, {});
+                records[`${name}@${v.key}`] = cap.snapshot.overlays;
+                const r = CHECKS.analyse(cap.snapshot);
+                console.log(`${(name + '@' + v.key).padEnd(24)} ${SWEEP.overlayLine(r.counts && r.counts.overlays)}`);
+                await ctx.close();
+            }
+        }
+    } finally {
+        await browser.close();
+        server.close();
+    }
+    const lines = Object.entries(records).map(([k, v]) => JSON.stringify(k) + ': ' + JSON.stringify(v));
+    fs.writeFileSync(path.join(OVERLAY_DIR, 'records.json'), '{\n' + lines.join(',\n') + '\n}\n');
+    console.log(`${lines.length} menu records written`);
+    return 0;
+}
+
 async function main(argv) {
     const layout = argv.includes('--layout');
     if (argv.includes('--help') || argv.includes('-h')) {
@@ -120,6 +151,7 @@ async function main(argv) {
         console.log(`captures ${plan(false).length} snapshots into tooling/fixtures/layout/components/snapshots`);
         console.log(`--layout captures ${plan(true).length} into tooling/fixtures/layout/snapshots instead (port 7391)`);
         console.log(`--sliders captures ${SLIDER_PAGES.length * SLIDER_WIDTHS.length} slider records into tooling/fixtures/layout/sliders/records instead (port 7393)`);
+        console.log(`--overlays captures ${OVERLAY_CASES.length} menu cases at ${OVERLAY_VIEWS} into tooling/fixtures/layout/overlays/records.json instead (port 7394)`);
         return 0;
     }
     if (argv.includes('--list')) { for (const [n, p, w] of plan(layout)) console.log(`${n}  ${p}  @${w}`); return 0; }
@@ -128,6 +160,7 @@ async function main(argv) {
     const pw = require(path.resolve(argv[i + 1]));
     const pi = argv.indexOf('--port');
     if (argv.includes('--sliders')) return captureSliders(pw, pi >= 0 ? Number(argv[pi + 1]) : 7393);
+    if (argv.includes('--overlays')) return captureOverlays(pw, pi >= 0 ? Number(argv[pi + 1]) : 7394);
     const port = pi >= 0 ? Number(argv[pi + 1]) : (layout ? 7391 : 7392);
     const out = layout ? path.join(LAYOUT_DIR, 'snapshots') : OUT;
     const server = await serve(port, layout ? LAYOUT_DIR : DIR);

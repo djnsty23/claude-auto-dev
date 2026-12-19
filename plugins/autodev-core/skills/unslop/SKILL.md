@@ -16,7 +16,8 @@ for what a customer can see.
 
 **Why a skill of its own and not a mode of `design` or `audit`.** `design` makes
 one surface and checks that surface. `audit` reads code. This one drives every
-route of a running product at three widths, measures the rendered page, and
+route of a running product at 390, 414 and 1280 wide and at two short phone
+heights (390x664, 414x736), opens its menus, measures the rendered page, and
 proves a fix moved the numbers. A mode hidden inside another skill would not
 fire on "unslop", and the before/after proof is its own procedure.
 
@@ -54,6 +55,7 @@ finding, and overridable on `rendered-layout-gate.js` as `--<name> <n>`.
 | `RHYTHM` | 3+ repeated sibling blocks are spaced unevenly | spread > `rhythmTolPx` 8 |
 | `RAGGED-GROUP` | sibling buttons and links in one flex or grid container wrap onto 2+ lines with unequal line counts, misaligned columns, a boxed control beside an unframed one, or unequal heights | a column edge off by > `groupAlignTolPx` 2, height spread > `rowHeightTolPx` 2 |
 | `SLIDER-DRIFT` | a slider or carousel changes its frame size, or moves its previous, next or dot controls, between slides (every slide is activated through its own control) | spread > `sliderDriftTolPx` 1, the slider population printed per width, `--no-sliders` skips it |
+| `OVERLAY-UNREACHABLE` | a menu, drawer, sheet or dropdown is opened and its first or last item cannot be scrolled on screen and tapped | cut by > `overlayTolPx` 2, or covered. Triggers, opened and judged panels are printed per viewport, and no panel judged is not a pass. `--no-overlays` skips it |
 | `DOC-SCROLL`, `OVERFLOW-CULPRIT`, `CLIPPED-TEXT`, `TEXT-OCCLUDED` | the existing overflow and occlusion checks | see `rendered-layout-gate.js --how` |
 
 Correct shapes that look like defects are exempt and **counted**: a segmented
@@ -75,7 +77,8 @@ Use the product's own worktree, never its live main tree.
    copy `.env.local` in, link its dependencies (`node "${CLAUDE_PLUGIN_ROOT}/scripts/shared-install.js" link .claude/worktrees/unslop-<date>`, which hardlinks
    the main checkout's node_modules or prints the `npm ci` to run), start the dev server (or a prod build) on a free port.
    **The sweep refuses any base that is not localhost, 127.0.0.1, [::1], *.localhost or *.test**,
-   because it may sign in with a test login.
+   because it may sign in with a test login. The one exception is `--live-read-only`: a live https site,
+   signed out, with every login, cookie and storage option refused and every write blocked.
 2. **See what it will sweep**, and which test-login variable names exist:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/unslop-sweep.js" routes --root . --sitemap auto --base http://localhost:PORT

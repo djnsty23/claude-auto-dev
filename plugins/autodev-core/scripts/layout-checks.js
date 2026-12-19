@@ -79,6 +79,7 @@
  */
 
 const SLIDERS = require('./slider-drift.js');
+const OVERLAYS = require('./overlay-reach.js');
 
 const DEFAULTS = {
     // Sub-pixel layout noise. Fractional rects are normal; 1px is not a defect.
@@ -146,6 +147,9 @@ const DEFAULTS = {
     // A slider's frame height or width, or a control's position, spreading
     // wider than this between slides is a frame that jumps on every change.
     sliderDriftTolPx: 1,
+    // ---- opened menus, judged from snapshot.overlays (overlay-reach.js)
+    // How much of a menu item may stay cut off after every possible scroll.
+    overlayTolPx: 2,
 };
 
 // An ancestor that lets the reader scroll to the content ABSORBS the overflow
@@ -182,6 +186,7 @@ const CODES = {
     RHYTHM: 'RHYTHM',
     RAGGED_GROUP: 'RAGGED-GROUP',
     SLIDER_DRIFT: 'SLIDER-DRIFT',
+    OVERLAY_UNREACHABLE: 'OVERLAY-UNREACHABLE',
 };
 
 // The component codes, and the subset that applies only on a touch width. A
@@ -577,6 +582,9 @@ function analyse(snapshot, options) {
     // snapshot taken before slider-drift.js existed), so it reads n/a.
     const sl = snapshot.sliders ? SLIDERS.judgeSliders(snapshot.sliders, T, vp.requestedWidth) : null;
     if (sl) findings.push(...sl.findings);
+    // --- the opened-menu rule. null when the capture opened nothing, as above.
+    const ov = snapshot.overlays ? OVERLAYS.judgeOverlays(snapshot.overlays, T, vp.requestedWidth) : null;
+    if (ov) findings.push(...ov.findings);
 
     const sawText = texts.length > 0;
     const counts = {
@@ -589,6 +597,7 @@ function analyse(snapshot, options) {
         exempt,
         components: comp ? comp.counts : null,
         sliders: sl ? sl.counts : null,
+        overlays: ov ? ov.counts : null,
     };
 
     return {

@@ -45,8 +45,12 @@ const crypto = require('crypto');
 const CHECKS = require('./layout-checks.js');
 const PROBE = require('./layout-probe.js');
 const SLIDERS = require('./slider-drift.js');
+const OVERLAYS = require('./overlay-reach.js');
 
 const DEFAULT_WIDTHS = [390, 414, 1280];
+const DEFAULT_HEIGHT = 844;
+// Phone heights with Safari's bars showing. A menu that fits 844 can run off these.
+const SHORT_VIEWPORTS = ['390x664', '414x736'];
 const SHOT_MAX_HEIGHT = 6000;
 
 // Weight per rule for ranking. Higher reads worse: a page that scrolls
@@ -55,10 +59,30 @@ const RULE_WEIGHT = {
     'DOC-SCROLL': 5, 'OVERFLOW-CULPRIT': 4, 'TEXT-OCCLUDED': 4, 'CLIPPED-TEXT': 3,
     'GLUED-CONTROLS': 3, 'DOUBLE-BORDER': 3, 'NO-GUTTER': 3, 'SHORT-BAR': 2,
     'ROW-HEIGHT': 2, 'ROW-CENTER': 2, 'ROW-BORDER': 2, 'ROW-RADIUS': 2, 'ROW-PADDING': 2,
-    'TAP-TARGET': 2, 'TRUNCATED-TEXT': 2, 'RHYTHM': 1, 'SLIDER-DRIFT': 3, 'RAGGED-GROUP': 2,
+    'TAP-TARGET': 2, 'TRUNCATED-TEXT': 2, 'RHYTHM': 1, 'SLIDER-DRIFT': 3, 'OVERLAY-UNREACHABLE': 5, 'RAGGED-GROUP': 2,
 };
 // The overflow, occlusion and clipping family, counted together on the scorecard.
-const OOC = new Set(['DOC-SCROLL', 'OVERFLOW-CULPRIT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED']);
+const OOC = new Set(['DOC-SCROLL', 'OVERFLOW-CULPRIT', 'CLIPPED-TEXT', 'TEXT-OCCLUDED', 'OVERLAY-UNREACHABLE']);
+
+/**
+ * A viewport is {key, width, height}. The key is the bare width at the usual
+ * height (390) and WxH at any other ('390x664'), so a short phone never
+ * collides with the tall one of the same width on a scorecard or a file name.
+ */
+function parseViewports(spec) {
+    const list = spec ? String(spec).split(',').map((s) => s.trim()).filter(Boolean) : [...DEFAULT_WIDTHS, ...SHORT_VIEWPORTS];
+    return list.map((v) => {
+        const m = /^(\d+)(?:x(\d+))?$/.exec(String(v));
+        if (!m || !Number(m[1]) || (m[2] && !Number(m[2]))) throw new Bail(2, `--widths wants 390 or 390x664, got: ${v}`);
+        const width = Number(m[1]);
+        const height = m[2] ? Number(m[2]) : DEFAULT_HEIGHT;
+        return { key: height === DEFAULT_HEIGHT ? width : `${width}x${height}`, width, height };
+    });
+}
+
+/** The viewport key of a capture, hit or row: its short viewport, else its width. */
+const viewOf = (c) => (c.viewport == null ? c.width : c.viewport);
+const byView = (a, b) => parseInt(a, 10) - parseInt(b, 10) || String(a).length - String(b).length;
 
 class Bail extends Error {
     constructor(code, message) { super(message); this.exitCode = code; }
@@ -263,6 +287,8 @@ function scoreOf(result, extra) {
         rules,
         ruleHits: result.findings.length,
         componentsMeasured: !!(result.counts && result.counts.components),
+        // Panels the opened-menu rule judged. null when it did not run.
+        menuPanels: result.counts && result.counts.overlays ? result.counts.overlays.panels : null,
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
         ooc,
@@ -282,13 +308,13 @@ function rankFindings(captures) {
         for (const f of c.result.findings) {
             const key = f.code + ' ' + f.sel;
             if (!groups.has(key)) groups.set(key, { code: f.code, sel: f.sel, lm: f.lm || null, hits: [], first: f });
-            groups.get(key).hits.push({ route: c.route, state: c.state, width: c.width, detail: f.detail, note: f.note, threshold: f.threshold });
+            groups.get(key).hits.push({ route: c.route, state: c.state, width: c.width, detail: f.detail, note: f.note, threshold: f.threshold, ...(c.viewport ? { viewport: c.viewport } : {}) });
         }
     }
     const rows = [...groups.values()].map((g) => {
-        const where = new Set(g.hits.map((h) => h.route + '|' + h.state + '|' + h.width));
+        const where = new Set(g.hits.map((h) => h.route + '|' + h.state + '|' + viewOf(h)));
         const routes = [...new Set(g.hits.map((h) => h.route))];
-        const widths = [...new Set(g.hits.map((h) => h.width))].sort((a, b) => a - b);
+        const widths = [...new Set(g.hits.map(viewOf))].sort(byView);
         return {
             code: g.code, sel: g.sel, lm: g.lm,
             score: (RULE_WEIGHT[g.code] || 1) * where.size,
@@ -326,7 +352,7 @@ function groupStories(rows, meta) {
         const score = rs.reduce((n, r) => n + r.score, 0);
         const codes = [...new Set(rs.map((r) => r.code))];
         const routes = [...new Set(rs.flatMap((r) => r.routes))];
-        const widths = [...new Set(rs.flatMap((r) => r.widths))].sort((a, b) => a - b);
+        const widths = [...new Set(rs.flatMap((r) => r.widths))].sort(byView);
         const top = Math.max(...rs.map((r) => RULE_WEIGHT[r.code] || 1));
         const priority = top >= 4 ? 1 : top >= 3 ? 2 : 3;
         const evidence = rs.slice(0, 6).map((r) => `${r.code} ${r.sel} @${r.widths.join('/')}: ${r.example.note} (threshold: ${r.example.threshold})`);
@@ -399,7 +425,7 @@ function mergeIntoPrd(prd, stories, opts) {
 function flattenScorecard(card) {
     const rows = new Map();
     for (const r of (card && card.routes) || []) {
-        for (const [w, s] of Object.entries(r.widths || {})) rows.set(`${r.route}|${r.state}|${w}`, Object.assign({ route: r.route, state: r.state, width: Number(w) }, s));
+        for (const [w, s] of Object.entries(r.widths || {})) rows.set(`${r.route}|${r.state}|${w}`, Object.assign({ route: r.route, state: r.state, width: /x/.test(w) ? w : Number(w) }, s));
     }
     return rows;
 }
@@ -448,6 +474,8 @@ function compareScorecards(before, after, target) {
             const d = (a.rules[c] || 0) - (b.rules[c] || 0);
             if (d > 0) row.rose.push(`${c} +${d}`);
         }
+        // A menu that stopped opening reports no defect. That is not a fix.
+        if ((b.rules || {})['OVERLAY-UNREACHABLE'] && b.menuPanels != null && (a.menuPanels || 0) < b.menuPanels) row.rose.push(`menus judged ${b.menuPanels} -> ${a.menuPanels == null ? 'n/a' : a.menuPanels}`);
         if (b.axe != null && a.axe != null && a.axe > b.axe) row.rose.push(`axe +${a.axe - b.axe}`);
         if (row.rose.length) rises.push(`${b.route} ${b.state} @${b.width}: ${row.rose.join(', ')}`);
         rows.push(row);
@@ -599,7 +627,7 @@ function mergeVision(captures, visionItems) {
     const kept = [];
     const duplicates = [];
     for (const v of valid) {
-        const cap = captures.find((c) => c.route === v.route && c.width === v.width && c.state === v.state);
+        const cap = captures.find((c) => c.route === v.route && c.width === v.width && c.state === v.state && (v.viewport == null || viewOf(c) === v.viewport));
         const family = RUBRIC_RULES[v.rubric] || [];
         const match = cap && cap.result && cap.result.status === 'MEASURED' && cap.result.findings.find((f) =>
             family.includes(f.code) && ((v.sel && f.sel && (f.sel.includes(v.sel) || v.sel.includes(f.sel))) ||
@@ -631,10 +659,10 @@ function loadBrowserDriver(root, explicit) {
     throw new Bail(2, `unslop-sweep: no browser driver resolves from ${paths.join(' or ')}. Install one in the product with: npm i -D playwright-core && npx playwright-core install chromium. Or pass --playwright <dir of a playwright package>.`);
 }
 
-function contextOptions(width) {
+function contextOptions(width, height) {
     const touch = width < 768;
     return {
-        viewport: { width, height: 844 },
+        viewport: { width, height: height || DEFAULT_HEIGHT },
         deviceScaleFactor: touch ? 2 : 1,
         isMobile: touch,
         hasTouch: touch,
@@ -683,6 +711,17 @@ async function capture(page, url, width, opts) {
             snapshot.sliders = { status: 'UNMEASURED', reason: 'slider leg failed: ' + String((e && e.message) || e).split('\n')[0], sha: SLIDERS.sliderSha(), found: null, sliders: [] };
         }
     }
+    // Menus last of all: opening them changes the page more than a slide does.
+    if (snapshot && o.overlays !== false) {
+        try {
+            snapshot.overlays = await OVERLAYS.measureOverlays(page, Object.assign({
+                tolPx: CHECKS.DEFAULTS.overlayTolPx, hover: width >= 768,
+                reload: async () => { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: o.timeoutMs || 60000 }); await settle(page); },
+            }, o.overlayLimits));
+        } catch (e) {
+            snapshot.overlays = { status: 'UNMEASURED', reason: 'overlay leg failed: ' + String((e && e.message) || e).split('\n')[0], sha: OVERLAYS.overlaySha(), found: null, overlays: [] };
+        }
+    }
     return { snapshot, finalUrl, status: resp ? resp.status() : null, axe, axeById, shot };
 }
 
@@ -729,14 +768,65 @@ async function signIn(page, base, loginPath, email, password) {
     } catch { return false; }
 }
 
+// ================================================================ live, read only
+
+/** A live product site: https, a public name, no credentials in the address. */
+function isLiveBase(base) {
+    try {
+        const u = new URL(base);
+        return u.protocol === 'https:' && !u.username && !u.password && /\.[a-z]{2,}$/i.test(u.hostname) && !isLocalBase(base);
+    } catch { return false; }
+}
+
+function sameSite(a, b) {
+    try { return isLiveBase(a) && new URL(a).host === new URL(b).host; } catch { return false; }
+}
+
+/**
+ * --live-read-only looks at a live site as a stranger would. Anything that
+ * could carry a session is refused, because a test login must never reach
+ * production and a signed-in click there can change real data.
+ */
+const SESSION_ARGS = ['email-env', 'password-env', 'login-path', 'signed-in-all', 'cookies', 'init-storage'];
+function refuseUnsafeLive(args) {
+    const carried = SESSION_ARGS.filter((k) => args[k] !== undefined);
+    if (carried.length) throw new Bail(2, `refused: --live-read-only is signed out only, drop ${carried.map((k) => '--' + k).join(', ')}`);
+    if (!isLiveBase(args.base)) throw new Bail(2, 'refused: --live-read-only wants an https site with a public name and no credentials in its address');
+}
+
+// A sweep is not a visitor: its page views stay out of the site's numbers.
+const ANALYTICS = /google-analytics\.com|googletagmanager\.com|\/g\/collect|doubleclick\.net|facebook\.(com|net)|clarity\.ms|hotjar|plausible\.io|posthog|_vercel\/(insights|speed-insights)/i;
+
+/**
+ * Abort every request of a live context that could write, and every analytics
+ * request, from before its first page. It throws when it cannot be installed:
+ * a live sweep never runs unguarded.
+ */
+async function guardLive(ctx) {
+    let blocked = 0;
+    await ctx.route('**/*', (route) => {
+        const req = route.request();
+        if (/^(GET|HEAD|OPTIONS)$/.test(req.method()) && !ANALYTICS.test(req.url())) return route.continue();
+        blocked++;
+        return route.abort('blockedbyclient');
+    });
+    // A socket can write too. The handler never connects it to the server.
+    await ctx.routeWebSocket(/.*/, () => { blocked++; });
+    return { blocked: () => blocked };
+}
+
 // ================================================================ sweep
 
 async function sweep(args) {
     const base = args.base;
-    if (!base || !isLocalBase(base)) throw new Bail(2, `refused: --base must be a local development host (localhost, 127.0.0.1, [::1], *.localhost, *.test), got ${base || 'nothing'}`);
+    const live = !!args['live-read-only'];
+    const liveGuards = [];
+    if (live) refuseUnsafeLive(args);
+    else if (!base || !isLocalBase(base)) throw new Bail(2, `refused: --base must be a local development host (localhost, 127.0.0.1, [::1], *.localhost, *.test), got ${base || 'nothing'}`);
     const root = args.root ? path.resolve(args.root) : null;
     const out = path.resolve(args.out || '.unslop/' + new Date().toISOString().replace(/[:.]/g, '-'));
-    const widths = args.widths ? String(args.widths).split(',').map(Number).filter(Boolean) : DEFAULT_WIDTHS;
+    const views = parseViewports(args.widths);
+    const widths = views.map((v) => v.key);
     const plan = await planFromArgs(args, root);
     if (!plan.routes.length) throw new Bail(2, 'no routes to sweep: pass --root with an app router, --sitemap or --routes-file');
 
@@ -775,8 +865,11 @@ async function sweep(args) {
         if (login.requested) states.push({ name: 'signed-in' });
         const protectedRoutes = new Set();
         for (const st of states) {
-            for (const width of widths) {
-                const ctx = await browser.newContext(contextOptions(width));
+            for (const { key, width, height } of views) {
+                // Carried on a capture only at a short height, so a plain width reads as before.
+                const short = key === width ? {} : { viewport: key };
+                const ctx = await browser.newContext(Object.assign(contextOptions(width, height), live ? { serviceWorkers: 'block' } : {}));
+                if (live) liveGuards.push(await guardLive(ctx));
                 if (initStorage) {
                     await ctx.addInitScript((kv) => { try { for (const k of Object.keys(kv)) localStorage.setItem(k, kv[k]); } catch (e) { /* storage blocked */ } }, initStorage);
                 }
@@ -797,14 +890,14 @@ async function sweep(args) {
                     : plan.routes;
                 const seenFinal = new Map();
                 for (const r of routes) {
-                    const label = `${slugOf(r.path)}-${st.name}-${width}`;
-                    if (!ok) { captures.push({ route: r.path, state: st.name, width, label, result: { status: 'UNMEASURED', reason: st.reason, findings: [] } }); continue; }
+                    const label = `${slugOf(r.path)}-${st.name}-${key}`;
+                    if (!ok) { captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: st.reason, findings: [] } }); continue; }
                     const shotPath = path.join(out, 'shots', label + '.png');
                     let cap;
                     try {
-                        cap = await capture(page, new URL(r.path, base).href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'] });
+                        cap = await capture(page, new URL(r.path, base).href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'], overlays: !args['no-overlays'] });
                     } catch (e) {
-                        captures.push({ route: r.path, state: st.name, width, label, result: { status: 'UNMEASURED', reason: 'capture failed: ' + String(e.message || e).split('\n')[0], findings: [] } });
+                        captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: 'capture failed: ' + String(e.message || e).split('\n')[0], findings: [] } });
                         log(`  ${label}: capture failed`);
                         continue;
                     }
@@ -812,7 +905,7 @@ async function sweep(args) {
                     const redirectedTo = finalPath !== (pathOf(r.path) || '/') ? finalPath : null;
                     if (redirectedTo && st.name === 'signed-out' && redirectedTo.startsWith(loginPath)) protectedRoutes.add(r.path);
                     if (redirectedTo && seenFinal.has(finalPath)) {
-                        captures.push({ route: r.path, state: st.name, width, label, redirectedTo, sameAs: seenFinal.get(finalPath), result: { status: 'REDIRECT', reason: `redirected to ${redirectedTo}, already measured as ${seenFinal.get(finalPath)}`, findings: [] } });
+                        captures.push({ route: r.path, state: st.name, width, ...short, label, redirectedTo, sameAs: seenFinal.get(finalPath), result: { status: 'REDIRECT', reason: `redirected to ${redirectedTo}, already measured as ${seenFinal.get(finalPath)}`, findings: [] } });
                         continue;
                     }
                     seenFinal.set(finalPath, r.path);
@@ -825,8 +918,8 @@ async function sweep(args) {
                         try { pixelDiffPct = await pixelDiff(dp, fs.readFileSync(path.join(baseline, 'shots', label + '.png')), fs.readFileSync(shotPath)); } catch { pixelDiffPct = null; }
                         await dp.close();
                     }
-                    captures.push({ route: r.path, state: st.name, width, label, redirectedTo, httpStatus: cap.status, shot: path.relative(out, shotPath).replace(/\\/g, '/'), result, axe: cap.axe, axeById: cap.axeById, pixelDiffPct });
-                    log(`  ${label}: ${result.status} ${result.findings ? result.findings.length : 0} findings${cap.axe != null ? `, axe ${cap.axe}` : ''}, ${sliderLine(result.counts && result.counts.sliders)}`);
+                    captures.push({ route: r.path, state: st.name, width, ...short, label, redirectedTo, httpStatus: cap.status, shot: path.relative(out, shotPath).replace(/\\/g, '/'), result, axe: cap.axe, axeById: cap.axeById, pixelDiffPct });
+                    log(`  ${label}: ${result.status} ${result.findings ? result.findings.length : 0} findings${cap.axe != null ? `, axe ${cap.axe}` : ''}, ${sliderLine(result.counts && result.counts.sliders)}, ${overlayLine(result.counts && result.counts.overlays)}`);
                 }
                 await ctx.close();
             }
@@ -842,6 +935,7 @@ async function sweep(args) {
         login: { requested: login.requested, emailEnv: args['email-env'] || null, passwordEnv: args['password-env'] || null, emailPresent: login.emailPresent, passwordPresent: login.passwordPresent },
         axe: axeSource ? 'measured' : 'not available',
     };
+    if (live) meta.live = { blockedRequests: liveGuards.reduce((n, g) => n + g.blocked(), 0) };
     const card = scorecardOf(captures, meta);
     const slim = captures.map((c) => Object.assign({}, c, { result: slimResult(c.result) }));
     fs.writeFileSync(path.join(out, 'findings.json'), JSON.stringify({ meta, captures: slim }, null, 1));
@@ -856,6 +950,13 @@ function sliderLine(c) {
     return `sliders found ${c.found}, measured ${c.measured}, skipped ${c.skipped}, unmeasured ${c.unmeasured}, drift ${c.drift}`;
 }
 
+/** One capture's opened-menu population. */
+function overlayLine(c) {
+    if (!c) return 'menus not run';
+    if (c.status !== 'MEASURED') return `menus UNMEASURED (${c.reason})`;
+    return `menu triggers ${c.found}, opened ${c.opened}, panels judged ${c.panels}, opened nothing ${c.noPanel}, skipped ${c.skipped}, unmeasured ${c.unmeasured}, unreachable ${c.unreachable}`;
+}
+
 function slimResult(r) {
     if (!r) return r;
     return { status: r.status, reason: r.reason || null, findings: r.findings || [], counts: r.counts || null, componentPopulation: r.componentPopulation || null };
@@ -866,7 +967,7 @@ function scorecardOf(captures, meta) {
     for (const c of captures) {
         const k = c.route + '|' + c.state;
         if (!byRoute.has(k)) byRoute.set(k, { route: c.route, state: c.state, widths: {} });
-        byRoute.get(k).widths[c.width] = Object.assign(scoreOf(c.result, { axe: c.axe, axeById: c.axeById, pixelDiffPct: c.pixelDiffPct }), { shot: c.shot || null });
+        byRoute.get(k).widths[viewOf(c)] = Object.assign(scoreOf(c.result, { axe: c.axe, axeById: c.axeById, pixelDiffPct: c.pixelDiffPct }), { shot: c.shot || null });
     }
     return { schema: 'autodev.unslop-scorecard/1', sweepId: meta ? meta.sweepId : null, sha: meta ? meta.sha : null, routes: [...byRoute.values()] };
 }
@@ -887,7 +988,9 @@ async function planFromArgs(args, root) {
         const src = String(args.sitemap);
         if (/^https?:/.test(src) || src === 'auto') {
             const u = src === 'auto' ? new URL('/sitemap.xml', args.base).href : src;
-            if (!isLocalBase(u)) throw new Bail(2, 'refused: a sitemap URL must be local too');
+            if (args['live-read-only']) {
+                if (!sameSite(u, args.base)) throw new Bail(2, 'refused: a live sitemap must be on the same host as --base');
+            } else if (!isLocalBase(u)) throw new Bail(2, 'refused: a sitemap URL must be local too');
             try { const res = await fetch(u); if (res.ok) xml = await res.text(); } catch { xml = ''; }
         } else {
             xml = fs.readFileSync(path.resolve(src), 'utf8');
@@ -919,6 +1022,7 @@ function printReport(data, opts) {
     const routes = [...new Set(caps.map((c) => c.route))];
     lines.push(`unslop sweep ${m.sweepId || ''} - ${m.base || ''}`);
     lines.push(`routes: ${routes.length} swept of ${m.plan ? m.plan.total : '?'} planned${m.plan && m.plan.capped ? ' (capped)' : ''}; widths ${(m.widths || []).join(', ')}; captures ${caps.length}, measured ${measured.length}`);
+    if (m.live) lines.push(`live, read only: signed out, ${m.live.blockedRequests} request(s) blocked (writes, sockets and analytics)`);
     const byStatus = {};
     for (const c of caps) { const s = c.result ? c.result.status : '?'; byStatus[s] = (byStatus[s] || 0) + 1; }
     lines.push('capture status: ' + Object.entries(byStatus).map(([k, v]) => `${k} ${v}`).join(', '));
@@ -936,6 +1040,8 @@ function printReport(data, opts) {
             const cs = c.result.counts;
             if (!cs) return false;
             if (code === CHECKS.CODES.SLIDER_DRIFT) return !!(cs.sliders && cs.sliders.status === 'MEASURED');
+            // A capture where no panel opened judged nothing.
+            if (code === CHECKS.CODES.OVERLAY_UNREACHABLE) return !!(cs.overlays && cs.overlays.panels);
             if (key) return cs.components && cs.components[key] != null;
             return true;
         }).length;
@@ -946,17 +1052,28 @@ function printReport(data, opts) {
     lines.push('');
     lines.push('sliders per width (found / measured / skipped / unmeasured / drift):');
     for (const w of m.widths || []) {
-        const at = measured.filter((c) => c.width === w);
+        const at = measured.filter((c) => viewOf(c) === w);
         const sc = at.map((c) => c.result.counts && c.result.counts.sliders).filter((x) => x && x.status === 'MEASURED');
         const sum = (k) => sc.reduce((n, x) => n + (x[k] || 0), 0);
         lines.push(`  ${w}: ${sc.length ? `${sum('found')} / ${sum('measured')} / ${sum('skipped')} / ${sum('unmeasured')} / ${sum('drift')}` : 'not run'} over ${sc.length} of ${at.length} captures`);
     }
+    lines.push('');
+    lines.push('opened menus per viewport (triggers / opened / panels judged / opened nothing / skipped / unmeasured / unreachable):');
+    let panels = 0;
+    for (const w of m.widths || []) {
+        const at = measured.filter((c) => viewOf(c) === w);
+        const oc = at.map((c) => c.result.counts && c.result.counts.overlays).filter((x) => x && x.status === 'MEASURED');
+        const sum = (k) => oc.reduce((n, x) => n + (x[k] || 0), 0);
+        panels += sum('panels');
+        lines.push(`  ${w}: ${oc.length ? ['found', 'opened', 'panels', 'noPanel', 'skipped', 'unmeasured', 'unreachable'].map(sum).join(' / ') : 'not run'} over ${oc.length} of ${at.length} captures`);
+    }
+    if (!panels) lines.push('  NO PANEL WAS JUDGED: OVERLAY-UNREACHABLE says nothing about this site, which is not a pass');
     const rows = rankFindings(caps);
     lines.push('');
     lines.push(`top ${Math.min(o.top || 10, rows.length)} of ${rows.length} distinct findings (rule x selector), ranked by weight x captures:`);
     rows.slice(0, o.top || 10).forEach((r, i) => {
         lines.push(`${String(i + 1).padStart(2)}. [${r.score}] ${r.code}  ${r.sel}`);
-        lines.push(`    ${r.routes.length} route(s) at ${r.widths.join('/')}: e.g. ${r.example.route} @${r.example.width} ${r.example.state}`);
+        lines.push(`    ${r.routes.length} route(s) at ${r.widths.join('/')}: e.g. ${r.example.route} @${viewOf(r.example)} ${r.example.state}`);
         lines.push(`    ${r.example.note}`);
         lines.push(`    measured: ${JSON.stringify(compactDetail(r.example.detail))}`);
         lines.push(`    threshold: ${r.example.threshold}`);
@@ -1036,11 +1153,12 @@ function usage() {
     console.log(`unslop-sweep.js - sweep a product's routes for layout slop, rank it, make stories, prove fixes.
 
   routes        --root <app> [--sitemap <file|url|auto> --base <url>] [--routes-file <f>] [--locales en,ro]
-  sweep         --base <local url> [--root <app>] [--out <dir>] [--widths 390,414,1280]
+  sweep         --base <local url> [--root <app>] [--out <dir>] [--widths 390,414,1280,390x664,414x736]
                 [--sitemap ..] [--routes-file ..] [--max-routes 60] [--samples 1]
                 [--email-env NAME --password-env NAME] [--login-path /login] [--signed-in-all]
-                [--init-storage <json>] [--cookies name=value,..] [--baseline <earlier out>] [--playwright <dir>] [--axe <file>|--no-axe] [--no-sliders]
+                [--init-storage <json>] [--cookies name=value,..] [--baseline <earlier out>] [--playwright <dir>] [--axe <file>|--no-axe] [--no-sliders] [--no-overlays]
                 [--sha <commit>] [--strict] [--quiet]
+                [--live-read-only: a live https site, signed out, no login, cookies or storage, every write blocked]
   report        <out> [--top 10] [--json]
   stories       <out> [--prd prd.json] [--write] [--sprint N]
   compare       <before out> <after out> [--codes A,B] [--routes /a,/b] [--json]
@@ -1051,7 +1169,8 @@ function usage() {
   brief         --repo <dir> --base <url> [--return <address>]
   --selftest | --help
 
-Local only: sweep refuses any base that is not localhost, 127.0.0.1, [::1], *.localhost or *.test.
+Local only: sweep refuses any base that is not localhost, 127.0.0.1, [::1], *.localhost or *.test,
+except a signed-out look at a live site with --live-read-only.
 Exit: 0 done, 1 --strict with mechanical findings or compare not counting, 2 refused or could not run.`);
 }
 
@@ -1177,10 +1296,10 @@ async function main(argv) {
         const pick = [];
         const seen = new Set();
         const addCap = (c) => { const k = c.label; if (c.shot && !seen.has(k) && pick.length < max) { seen.add(k); pick.push(c); } };
-        for (const r of rows) for (const c of data.captures.filter((x) => x.route === r.example.route && x.width === r.example.width && x.state === r.example.state)) addCap(c);
+        for (const r of rows) for (const c of data.captures.filter((x) => x.route === r.example.route && viewOf(x) === viewOf(r.example) && x.state === r.example.state)) addCap(c);
         for (const c of data.captures) addCap(c);
         const rubric = fs.readFileSync(path.join(__dirname, '..', 'skills', 'unslop', 'references', 'vision-rubric.md'), 'utf8');
-        const pack = { rubric: RUBRIC, instructions: rubric, shots: pick.map((c) => ({ route: c.route, width: c.width, state: c.state, image: path.join(dir, c.shot), measured: (c.result.findings || []).map((f) => `${f.code} ${f.sel}`) })) };
+        const pack = { rubric: RUBRIC, instructions: rubric, shots: pick.map((c) => ({ route: c.route, width: c.width, ...(c.viewport ? { viewport: c.viewport } : {}), state: c.state, image: path.join(dir, c.shot), measured: (c.result.findings || []).map((f) => `${f.code} ${f.sel}`) })) };
         fs.writeFileSync(path.join(dir, 'vision-pack.json'), JSON.stringify(pack, null, 1));
         console.log(`${pack.shots.length} screenshots packed in ${path.join(dir, 'vision-pack.json')}`);
         return 0;
@@ -1212,10 +1331,10 @@ function printVision(m) {
 
 module.exports = {
     discoverAppRoutes, findAppDir, isDynamic, patternRegex, parseSitemap, readRouteList, planRoutes,
-    isLocalBase, findLoginSources, slugOf, scoreOf, rankFindings, componentOf, groupStories, mergeIntoPrd,
+    isLocalBase, isLiveBase, guardLive, parseViewports, viewOf, findLoginSources, slugOf, scoreOf, rankFindings, componentOf, groupStories, mergeIntoPrd,
     flattenScorecard, compareScorecards, scorecardOf, makePairs, scorePairs, rng, validateVision, mergeVision,
-    contextOptions, loadBrowserDriver, capture, pixelDiff, signIn, sweep, printReport, printCompare, briefText, parseArgs, sliderLine,
-    RULE_WEIGHT, RUBRIC, RUBRIC_RULES, DEFAULT_WIDTHS,
+    contextOptions, loadBrowserDriver, capture, pixelDiff, signIn, sweep, printReport, printCompare, briefText, parseArgs, sliderLine, overlayLine,
+    RULE_WEIGHT, RUBRIC, RUBRIC_RULES, DEFAULT_WIDTHS, SHORT_VIEWPORTS,
 };
 
 if (require.main === module) {
