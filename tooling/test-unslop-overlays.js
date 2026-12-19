@@ -64,7 +64,8 @@ const FIRES = {
     rows: past(49 + 24 * 48),
 };
 const PASSES = ['sticky-fixed', 'fixed-fixed', 'dropdown', 'flow', 'shell-flow', 'writes'];
-const OTHER = ['dead', 'marked', 'none', 'unsafe', 'ticker'];
+const OTHER = ['dead', 'marked', 'none', 'unsafe', 'ticker', 'ticker-link', 'tooltip-dead'];
+const STRAY = { ticker: 'text that changes by itself', 'ticker-link': 'a link that changes by itself', 'tooltip-dead': 'a tooltip' };
 const CASES = [...Object.keys(FIRES), ...PASSES, ...OTHER];
 // How each defect must be explained: the reason has to be the planted one.
 const WHY = {
@@ -84,7 +85,7 @@ function grade(tag, name, view, r) {
     if (name === 'none') { check(`${tag}: no trigger, no finding`, c.found === 0 && !hits.length, c); return; }
     if (name === 'unsafe') { check(`${tag}: no unsafe control is a trigger`, c.found === 0 && c.opened === 0, c); return; }
     if (name === 'dead') { check(`${tag}: a trigger that opens nothing is counted, not passed`, c.found === 1 && c.noPanel === 1 && c.panels === 0 && !hits.length, c); return; }
-    if (name === 'ticker') { check(`${tag}: text that changes by itself is not the panel of a dead button`, c.found === 1 && c.unmeasured === 1 && c.panels === 0 && !hits.length, c); return; }
+    if (STRAY[name]) { check(`${tag}: ${STRAY[name]} is not the panel of a dead button`, c.found === 1 && c.unmeasured === 1 && c.panels === 0 && !hits.length, c); return; }
     check(`${tag}: one trigger found, one panel opened and judged`, c.found === 1 && c.opened === 1 && c.panels === 1, c);
     if (name === 'marked') { check(`${tag}: a marked panel is counted as marked`, c.markedOk === 1 && !hits.length, c); return; }
     const fires = FIRES[name] && (name === 'covered' || FIRES[name](h) > 0);
@@ -108,6 +109,7 @@ for (const name of CASES) {
     for (const view of VIEWS) {
         const rec = RECORDS[`${name}@${view}`];
         if (!rec) continue;
+        if (name === 'unsafe') check(`unsafe@${view}: the refusals are counted where a reader sees them`, CHECKS.analyse(snapOf(rec, 390)).counts.overlays.refused === 8, rec.unsafe);
         if (name === 'unsafe') check(`unsafe@${view}: all eight controls were seen and refused`, rec.unsafe === 8, rec.unsafe);
         if (name === 'writes') check(`writes@${view}: what the press tried to send was blocked`, rec.blockedWrites >= 2, rec.blockedWrites);
         check(`${name}@${view}: captured by the current harvester (else re-capture with --overlays)`, rec.sha === OVERLAYS.overlaySha(), rec.sha);
@@ -155,7 +157,11 @@ function fakePage(spec) {
     let open = null;
     let url = s.url;
     let n = 0;
-    const ctx = { pages: () => [], route: async () => { if (s.noRoute) throw new Error('no routing\nstack'); log.push('guard on'); }, unroute: async () => log.push('guard off') };
+    let guard = null;
+    const popups = [];
+    const ctx = { pages: () => popups.slice(), route: async (glob, fn) => { if (s.noRoute) throw new Error('no routing\nstack'); guard = fn; log.push('guard on'); }, unroute: async () => { guard = null; log.push('guard off'); } };
+    // What a press sends goes through whatever guard is installed at that moment.
+    const send = (method) => guard && guard({ request: () => ({ method: () => method }), fallback: () => log.push('let through ' + method), abort: () => log.push('blocked ' + method) });
     return {
         log,
         context: () => (s.noContext ? null : ctx),
@@ -167,6 +173,8 @@ function fakePage(spec) {
             click: async () => {
                 const id = Number(/\d+/.exec(q)[0]);
                 log.push('click ' + id);
+                (s.sends || []).forEach(send);
+                if (s.popup) popups.push({ close: async () => { log.push('popup closed'); popups.length = 0; } });
                 if (s.clickFails) throw new Error('not clickable\nstack');
                 if (s.navigates) { url = 'http://localhost:1/away'; return; }
                 if (open === id) { if (s.closes) open = null; } else if (!s.dead) open = id;
@@ -182,9 +190,9 @@ function fakePage(spec) {
             if (o.op === 'base') return { showing: 5 };
             if (o.op === 'mute') { log.push('mute'); return { muted: true }; }
             if (o.op === 'state') {
-                if (s.tip && open === null && log.includes('hover')) return { panel: { sel: 'div.tip', ok: [], box: { h: 9 }, items: 0, tied: true }, roles: ['start'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
+                if (s.tip && open === null && log.includes('hover')) return { panel: { sel: 'div.tip', ok: [], box: { h: 9 }, items: 0, tie: 'place' }, roles: ['start'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
                 if (open === null) return { panel: null, fresh: 0, says: !!s.says };
-                return { panel: { sel: 'nav', ok: [], box: { h: s.jitter ? n++ : 9 }, items: s.items === undefined ? 2 : s.items, tied: !!s.tied }, roles: ['last'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
+                return { panel: { sel: 'nav', ok: [], box: { h: s.jitter ? n++ : 9 }, items: s.items === undefined ? 2 : s.items, tie: s.tie === undefined ? 'markup' : s.tie }, roles: ['last'], animating: false, locked: false, viewport: { w: 390, h: 664 } };
             }
             return { role: o.role, label: 'Last', cutPx: 0, hit: true, box: { y: 1, h: 48 }, locked: false, pageMovedPx: 0 };
         },
@@ -225,6 +233,13 @@ async function driverTests() {
     ({ r, p } = await go({ triggers: [trig(0)] }));
     check('driver: writes are blocked before the first press, and until the page is discarded',
         p.log.indexOf('guard on') < p.log.indexOf('click 0') && p.log.indexOf('mute') < p.log.indexOf('click 0') && p.log.slice(-2).join() === 'discard,guard off', p.log);
+    ({ r, p } = await go({ triggers: [trig(0)], sends: ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'], closes: true }));
+    const sent = p.log.slice(p.log.indexOf('click 0') + 1, p.log.indexOf('click 0') + 8);
+    check('driver: what a press sends is let through when it reads and blocked when it writes',
+        sent.join() === 'let through GET,let through HEAD,let through OPTIONS,blocked POST,blocked PUT,blocked PATCH,blocked DELETE', p.log);
+    check('driver: the blocked writes are counted', r.blockedWrites === p.log.filter((x) => /^blocked/.test(x)).length && r.blockedWrites >= 4, r.blockedWrites);
+    ({ r, p } = await go({ triggers: [trig(0)], popup: true }));
+    check('driver: a window the press opened is closed while the guard still holds', p.log.includes('popup closed') && p.log.indexOf('popup closed') < p.log.indexOf('guard off'), p.log);
     for (const spec of [{ noRoute: true }, { noContext: true }]) {
         ({ r, p } = await go(Object.assign({ triggers: [trig(0)] }, spec)));
         check('driver: a page whose writes cannot be blocked is not pressed', r.status === 'UNMEASURED' && /nothing was pressed/.test(r.reason) && !p.log.some((x) => /click|hover/.test(x)), [r, p.log]);
@@ -248,13 +263,18 @@ async function pinnedTests() {
 
 async function tiedTests() {
     const go = async (spec) => {
-        const p = fakePage(Object.assign({ triggers: [trig(0, { why: 'named menu' }), trig(1)] }, spec));
+        const p = fakePage(Object.assign({ triggers: [trig(0, { why: 'named menu' }), trig(1)], tie: null }, spec));
         return (await OVERLAYS.measureOverlays(p, Object.assign({ tolPx: 2 }, fast))).overlays[0];
     };
     const picker = await go({ items: 0 });
     check('driver: something with nothing to press, tied to the trigger by timing only, is UNMEASURED', picker.status === 'UNMEASURED' && !picker.panel && /nothing shows that it is this trigger's panel/.test(picker.reason), picker);
-    check('driver: the same thing is judged when the page ties it to the trigger', (await go({ items: 0, tied: true })).status === 'MEASURED');
-    check('driver: a panel that shows items is judged', (await go({ items: 2 })).status === 'MEASURED');
+    check('driver: the same thing is judged when the page ties it to the trigger', (await go({ items: 0, tie: 'markup', closes: false })).status === 'MEASURED');
+    check('driver: a floating panel with items is judged', (await go({ items: 2, tie: 'place', closes: false })).status === 'MEASURED');
+    for (const spec of [{ items: 2 }, { items: 0, tie: 'place' }]) {
+        check(`driver: weak evidence (${JSON.stringify(spec)}) is enough when the trigger takes the panel away again`, (await go(spec)).status === 'MEASURED');
+        const stays = await go(Object.assign({ closes: false }, spec));
+        check(`driver: weak evidence (${JSON.stringify(spec)}) is UNMEASURED when what appeared stays`, stays.status === 'UNMEASURED' && !stays.panel && !stays.items.length, stays);
+    }
 }
 
 async function captureTests() {
@@ -278,14 +298,14 @@ function viewportTests() {
     try { SWEEP.parseViewports('390,tall'); } catch (e) { threw = e; }
     check('viewports: an unreadable one is refused with exit 2', !!threw && threw.exitCode === 2, threw && threw.message);
     const f = { code: CODE, sel: 'nav', detail: {}, note: 'n', threshold: 't' };
-    const cap = (viewport, findings, panels) => ({ route: '/', state: 'signed-out', width: 390, ...(viewport ? { viewport } : {}), result: { status: 'MEASURED', findings, counts: { overlays: { status: 'MEASURED', found: 1, opened: panels, panels, noPanel: 1 - panels, skipped: 0, unmeasured: 0, unreachable: findings.length } } } });
+    const cap = (viewport, findings, panels) => ({ route: '/', state: 'signed-out', width: 390, ...(viewport ? { viewport } : {}), result: { status: 'MEASURED', findings, counts: { overlays: { status: 'MEASURED', found: 1, refused: 2, opened: panels, panels, noPanel: 1 - panels, skipped: 0, unmeasured: 0, unreachable: findings.length } } } });
     const caps = [cap(null, [], 1), cap('390x664', [f], 1)];
     const meta = { widths: [390, '390x664'] };
     const before = SWEEP.scorecardOf(caps, meta);
     check('scorecard: 390 and 390x664 are separate rows', Object.keys(before.routes[0].widths).join() === '390,390x664', Object.keys(before.routes[0].widths));
     check('ranking: the short viewport is named', SWEEP.rankFindings(caps)[0].widths.join() === '390x664', SWEEP.rankFindings(caps)[0].widths);
     const report = SWEEP.printReport({ meta, captures: caps });
-    check('report: prints the population per viewport', report.includes('  390: 1 / 1 / 1 / 0 / 0 / 0 / 0 over 1 of 1 captures') && report.includes('  390x664: 1 / 1 / 1 / 0 / 0 / 0 / 1 over 1 of 1 captures') && !/NO PANEL WAS JUDGED/.test(report), report);
+    check('report: prints the population per viewport', report.includes('  390: 1 / 2 / 1 / 1 / 0 / 0 / 0 / 0 over 1 of 1 captures') && report.includes('  390x664: 1 / 2 / 1 / 1 / 0 / 0 / 0 / 1 over 1 of 1 captures') && !/NO PANEL WAS JUDGED/.test(report), report);
     check('report: a sweep that judged no panel says so', /NO PANEL WAS JUDGED/.test(SWEEP.printReport({ meta, captures: [cap(null, [], 0)] })));
     const fixed = SWEEP.compareScorecards(before, SWEEP.scorecardOf([cap(null, [], 1), cap('390x664', [], 1)], meta), { codes: [CODE] });
     check('compare: a fixed menu counts', fixed.verdict === 'COUNTS', fixed);
@@ -293,8 +313,10 @@ function viewportTests() {
     const old = JSON.parse(JSON.stringify(SWEEP.scorecardOf([cap(null, [], 1), cap('390x664', [], 1)], meta)));
     old.routes[0].widths['390x664'].rules['TAP-TARGET'] = 1;
     for (const w of Object.values(old.routes[0].widths)) delete w.menuPanels;
-    const first = SWEEP.compareScorecards(old, before, { codes: ['TAP-TARGET'] });
-    check('compare: a baseline from before menus were opened is not a regression, and is named unmeasured', first.verdict === 'COUNTS' && first.unmeasured.some((u) => / OVERLAY-UNREACHABLE$/.test(u.key)), first);
+    for (const target of [{ codes: ['TAP-TARGET'] }, undefined, { routes: [old.routes[0].route] }]) {
+        const first = SWEEP.compareScorecards(old, before, target);
+        check(`compare: a baseline from before menus were opened is not a regression, and is named unmeasured (target ${JSON.stringify(target)})`, first.verdict === 'COUNTS' && first.unmeasured.some((u) => / OVERLAY-UNREACHABLE$/.test(u.key)), first);
+    }
     check('compare: a menu that no longer opens is not a fix', gone.verdict === 'REGRESSED-ELSEWHERE', gone.rises);
 }
 
@@ -310,14 +332,15 @@ function leavingTests() {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'unslop-overlays-'));
     const at = (n) => path.join(tmp, n);
     fs.writeFileSync(at('fake.js'), FAKE);
-    fs.writeFileSync(at('routes.txt'), '/ok\n//192.168.0.1/cgi\n');
+    fs.writeFileSync(at('routes.txt'), '/ok\n//192.168.0.1/cgi\n//foo:bar/x\n');
     fs.writeFileSync(at('log'), '');
     const run = (base) => spawnSync(process.execPath, [SWEEP_FILE, 'sweep', '--base', base, '--out', at('out'), '--routes-file', at('routes.txt'), '--playwright', at('fake.js'), '--no-axe', '--quiet', '--widths', '390'], { encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { FAKE_LOG: at('log') }) });
     const r = run('http://localhost:3999');
     const log = fs.readFileSync(at('log'), 'utf8').split('\n').filter(Boolean);
     check('sweep: a listed route that is really another host is never opened', log.join() === 'goto http://localhost:3999/ok', [log, r.stderr]);
     const caps = JSON.parse(fs.readFileSync(at('out/findings.json'), 'utf8')).captures;
-    check('sweep: it is reported, not dropped', caps.length === 2 && /leaves the site for 192\.168\.0\.1/.test(caps[1].result.reason), caps);
+    check('sweep: it is reported, not dropped', caps.length === 3 && /leaves the site for 192\.168\.0\.1/.test(caps[1].result.reason), caps);
+    check('sweep: a route that is no URL costs its own row, not the sweep', caps.length === 3 && caps[2].result.status === 'UNMEASURED' && /Invalid URL/.test(caps[2].result.reason), caps);
     check('sweep: a live site is refused', run('https://shop.example.com').status === 2);
     fs.rmSync(tmp, { recursive: true, force: true });
 }

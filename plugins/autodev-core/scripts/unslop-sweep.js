@@ -458,8 +458,15 @@ function compareScorecards(before, after, target) {
             continue;
         }
         const onTarget = !t.routes || t.routes.includes(b.route);
+        // A baseline from before menus were opened says nothing about them, so
+        // they are neither a rise nor part of either total.
+        const aRules = Object.assign({}, a.rules);
+        if (b.menuPanels == null && aRules['OVERLAY-UNREACHABLE'] != null) {
+            unmeasured.push({ key: `${k} OVERLAY-UNREACHABLE`, before: 'not measured', after: aRules['OVERLAY-UNREACHABLE'] });
+            delete aRules['OVERLAY-UNREACHABLE'];
+        }
         const tb = sumRules(b.rules, t.codes);
-        const ta = sumRules(a.rules, t.codes);
+        const ta = sumRules(aRules, t.codes);
         if (onTarget) { targetBefore += tb; targetAfter += ta; }
         const row = {
             route: b.route, state: b.state, width: b.width,
@@ -469,11 +476,9 @@ function compareScorecards(before, after, target) {
         };
         // Any rule that rose on any capture is a regression, even on a target
         // route: a fix that trades one defect for another has not fixed it.
-        const codes = new Set([...Object.keys(b.rules || {}), ...Object.keys(a.rules || {})]);
+        const codes = new Set([...Object.keys(b.rules || {}), ...Object.keys(aRules)]);
         for (const c of codes) {
-            // A baseline from before menus were opened says nothing about them.
-            if (c === 'OVERLAY-UNREACHABLE' && b.menuPanels == null) { unmeasured.push({ key: `${k} ${c}`, before: 'not measured', after: a.rules[c] || 0 }); continue; }
-            const d = (a.rules[c] || 0) - (b.rules[c] || 0);
+            const d = (aRules[c] || 0) - (b.rules[c] || 0);
             if (d > 0) row.rose.push(`${c} +${d}`);
         }
         // A menu that stopped opening reports no defect. That is not a fix.
@@ -849,13 +854,10 @@ async function sweep(args) {
                     if (!ok) { captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: st.reason, findings: [] } }); continue; }
                     const shotPath = path.join(out, 'shots', label + '.png');
                     let cap;
-                    const url = new URL(r.path, base);
-                    if (url.host !== new URL(base).host) {
-                        // "//other.host/x" in a sitemap is a path to parse and a host to visit.
-                        captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: `not opened: it leaves the site for ${url.host}`, findings: [] } });
-                        continue;
-                    }
                     try {
+                        const url = new URL(r.path, base);
+                        // "//other.host/x" in a sitemap is a path to parse and a host to visit.
+                        if (url.host !== new URL(base).host) throw new Error(`not opened, it leaves the site for ${url.host}`);
                         cap = await capture(page, url.href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'], overlays: !args['no-overlays'] });
                     } catch (e) {
                         captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: 'capture failed: ' + String(e.message || e).split('\n')[0], findings: [] } });
@@ -914,7 +916,7 @@ function sliderLine(c) {
 function overlayLine(c) {
     if (!c) return 'menus not run';
     if (c.status !== 'MEASURED') return `menus UNMEASURED (${c.reason})`;
-    return `menu triggers ${c.found}, opened ${c.opened}, panels judged ${c.panels}, opened nothing ${c.noPanel}, skipped ${c.skipped}, unmeasured ${c.unmeasured}, unreachable ${c.unreachable}`;
+    return `menu triggers ${c.found}, refused ${c.refused}, opened ${c.opened}, panels judged ${c.panels}, opened nothing ${c.noPanel}, skipped ${c.skipped}, unmeasured ${c.unmeasured}, unreachable ${c.unreachable}`;
 }
 
 function slimResult(r) {
@@ -1015,14 +1017,14 @@ function printReport(data, opts) {
         lines.push(`  ${w}: ${sc.length ? `${sum('found')} / ${sum('measured')} / ${sum('skipped')} / ${sum('unmeasured')} / ${sum('drift')}` : 'not run'} over ${sc.length} of ${at.length} captures`);
     }
     lines.push('');
-    lines.push('opened menus per viewport (triggers / opened / panels judged / opened nothing / skipped / unmeasured / unreachable):');
+    lines.push('opened menus per viewport (triggers / refused as unsafe to press / opened / panels judged / opened nothing / skipped / unmeasured / unreachable):');
     let panels = 0;
     for (const w of m.widths || []) {
         const at = measured.filter((c) => viewOf(c) === w);
         const oc = at.map((c) => c.result.counts && c.result.counts.overlays).filter((x) => x && x.status === 'MEASURED');
         const sum = (k) => oc.reduce((n, x) => n + (x[k] || 0), 0);
         panels += sum('panels');
-        lines.push(`  ${w}: ${oc.length ? ['found', 'opened', 'panels', 'noPanel', 'skipped', 'unmeasured', 'unreachable'].map(sum).join(' / ') : 'not run'} over ${oc.length} of ${at.length} captures`);
+        lines.push(`  ${w}: ${oc.length ? ['found', 'refused', 'opened', 'panels', 'noPanel', 'skipped', 'unmeasured', 'unreachable'].map(sum).join(' / ') : 'not run'} over ${oc.length} of ${at.length} captures`);
     }
     if (!panels) lines.push('  NO PANEL WAS JUDGED: OVERLAY-UNREACHABLE says nothing about this site, which is not a pass');
     const rows = rankFindings(caps);

@@ -38,10 +38,12 @@
  * its label, and an item cut off sideways. A page with mandatory scroll snap can
  * undo the short steps and fail wrongly.
  *
- * NOTHING IS WRITTEN. Every request that could write is aborted for the whole
- * browser context, popups included, until the page has been discarded. A context
- * that cannot be guarded is not pressed at all. A web socket that was already
- * open is not covered, and a GET that changes data cannot be told from a read.
+ * WRITES ARE HELD, NOT RULED OUT. Every routed request that could write is aborted
+ * for the whole browser context, popups included, until the page has been
+ * discarded. A context that cannot be guarded is not pressed at all. What gets
+ * past: a shared worker, a web socket, a beacon sent on leaving when the page
+ * kept its own copy of sendBeacon or the press led to another page, and a GET
+ * that changes data. So the sweep runs against a local host only.
  *
  * A trigger that could not be pressed is UNMEASURED with its reason, and one
  * that opened nothing is counted as such. Neither is a pass.
@@ -84,7 +86,7 @@ function overlayHarvest(o) {
     var OPEN = /(^|[^a-z])(open|deschide)([^a-z]|$)/i;
     // Never pressed, whatever else they carry: a consent choice, a removal, a
     // payment, or anything else a person would not want done for them.
-    var NEVER = /(^|[^a-z])(accept\S*|agree|allow|reject|decline|delete|remove|erase|discard|archive|cancel|publish|send|submit|approve|confirm|pay|buy|purchase|checkout|subscribe|unsubscribe|refund|revoke|disable|deactivate|disconnect|reset|clear|stop|generate|sign\W*out|log\W*out|[sș]terge|deconect\S*|refuz\S*|anuleaz\S*|trimite|public[aă]|arhiv\S*|aprob\S*|confirm\S*|pl[aă]te\S*|cump[aă]r\S*|reseteaz\S*|dezactiv\S*|genereaz\S*)([^a-z]|$)/i;
+    var NEVER = /(^|[^a-z])(accept\S*|agree|allow|reject|decline|delete|remove|erase|discard|archive|cancel|publish|send|submit|approve|confirm|pay|buy|purchase|checkout|subscribe|unsubscribe|refund|revoke|disable|deactivate|disconnect|reset|clear|stop|generate|deny|block|ban|suspend|unpublish|transfer|upgrade|deploy|save|apply|sign\W*out|log\W*out|[sș]terge|deconect\S*|refuz\S*|anuleaz\S*|trimite|public[aă]|arhiv\S*|aprob\S*|confirm\S*|pl[aă]te\S*|cump[aă]r\S*|reseteaz\S*|dezactiv\S*|genereaz\S*)([^a-z]|$)/i;
     var CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"]';
     var BURGER = /hamburger|burger|navbar-toggle|(menu|nav)-?(btn|button|toggle|toggler|trigger|icon)|lucide-menu/i;
     var FOCUS = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="button"]';
@@ -100,7 +102,8 @@ function overlayHarvest(o) {
     // Every word a control goes by, uncut: "Open" can be the label of a Delete button.
     function wordsOf(el) {
         var by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(function (id) { var n = id && document.getElementById(id); return n ? n.textContent : ''; });
-        return [el.getAttribute('aria-label'), el.textContent, el.getAttribute('title')].concat(by).filter(Boolean).join(' | ');
+        var alts = arr(el.querySelectorAll('img[alt], svg[aria-label]')).map(function (p) { return p.getAttribute('alt') || p.getAttribute('aria-label'); });
+        return [el.getAttribute('aria-label'), el.textContent, el.getAttribute('title')].concat(by, alts).filter(Boolean).join(' | ');
     }
     function selOf(el) {
         var parts = [];
@@ -353,8 +356,8 @@ function overlayHarvest(o) {
                 sel: selOf(p), lm: lm ? lm.tagName.toLowerCase() : null, position: cs.position, overflowY: cs.overflowY,
                 pinnedBy: held ? held.cs.position : null, scrollHeight: p.scrollHeight, clientHeight: p.clientHeight,
                 box: { x: r2(r.left), y: r2(r.top), w: r2(r.width), h: r2(r.height) }, items: items.length,
-                // Whether anything but timing ties it to the press.
-                tied: says || best.named || best.score >= 1000 || /^(fixed|absolute)$/.test(cs.position),
+                // What ties it to the press besides timing: the markup, its place, or nothing.
+                tie: says || best.named || best.score >= 1000 ? 'markup' : /^(fixed|absolute)$/.test(cs.position) ? 'place' : null,
                 ok: okEl ? (okEl.getAttribute('data-unslop-ok') || '').split(/\s+/).filter(Boolean) : [],
             },
             roles: roles, fresh: fresh.size, animating: busy, locked: pageLocked(),
@@ -604,6 +607,7 @@ async function measureOverlays(page, options) {
             let clean = false;
             const idle = rec.status === 'NO-PANEL';
             if (!left && !idle) { try { clean = await closePanel(page, t.id, o); } catch { clean = false; } }
+            if (!clean && rec.panel && mustClose(rec.panel)) { set('UNMEASURED', strayOf(rec.panel)); rec.panel = null; rec.items = []; }
             if (clean || (!left && idle)) continue;
             try {
                 if (!o.reload) throw new Error('no reload available');
@@ -621,6 +625,15 @@ async function measureOverlays(page, options) {
     }
     return out;
 }
+
+const strayOf = (panel) => `${panel.sel} appeared, and nothing shows that it is this trigger's panel`;
+
+/**
+ * A tooltip floats and a ticker can hold a link, so one sign is not enough. With
+ * no markup to tie it, a panel counts when it floats and has items, or when the
+ * same trigger or Escape takes it away again.
+ */
+const mustClose = (panel) => panel.tie !== 'markup' && !(panel.tie === 'place' && panel.items);
 
 async function openAndMeasure(page, t, rec, o) {
     const at = page.locator(`[data-unslop-trigger="${t.id}"]`).first();
@@ -642,7 +655,7 @@ async function openAndMeasure(page, t, rec, o) {
     const st = got.state;
     // Nothing to press in it, and only timing ties it to the trigger: a preview
     // that a "Restaurant menu" template button swapped, or a ticker next to it.
-    if (!st.panel.items && !st.panel.tied) { rec.status = 'UNMEASURED'; rec.reason = `${st.panel.sel} appeared, and nothing shows that it is this trigger's panel`; return; }
+    if (!st.panel.items && !st.panel.tie) { rec.status = 'UNMEASURED'; rec.reason = strayOf(st.panel); return; }
     rec.panel = st.panel;
     rec.locked = st.locked;
     rec.viewport = st.viewport;
@@ -680,9 +693,9 @@ function judgeOverlays(rec, T, width) {
     const tol = T.overlayTolPx;
     const findings = [];
     if (!rec || rec.status !== 'MEASURED') {
-        return { findings, counts: { status: 'UNMEASURED', reason: rec ? rec.reason : 'no overlay record', found: null, opened: null, panels: null, noPanel: null, skipped: null, unmeasured: null, unreachable: null, markedOk: 0 } };
+        return { findings, counts: { status: 'UNMEASURED', reason: rec ? rec.reason : 'no overlay record', found: null, refused: null, opened: null, panels: null, noPanel: null, skipped: null, unmeasured: null, unreachable: null, markedOk: 0 } };
     }
-    const counts = { status: 'MEASURED', reason: null, found: rec.found, opened: 0, panels: 0, noPanel: 0, skipped: 0, unmeasured: 0, unreachable: 0, markedOk: 0 };
+    const counts = { status: 'MEASURED', reason: null, found: rec.found, refused: rec.unsafe || 0, opened: 0, panels: 0, noPanel: 0, skipped: 0, unmeasured: 0, unreachable: 0, markedOk: 0 };
     for (const v of rec.overlays) {
         if (v.panel) counts.opened++;
         if (v.status === 'SKIPPED') { counts.skipped++; continue; }
