@@ -14,7 +14,7 @@
   .bar > .toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; border: 0; background: none; }
   .list[hidden] { display: none; }
   .list { background: #fff; }
-  .list button { display: block; width: 100%; height: 48px; border: 0; background: none; text-align: left; }
+  .list button, .list .row { display: block; width: 100%; height: 48px; border: 0; background: none; text-align: left; }
 
   /* The incident: a list in normal flow inside a sticky bar that also clips.
      The list is static, unclipped, and its scrollHeight equals its clientHeight. */
@@ -23,13 +23,16 @@
      first moves with the page, then sticks, then lets go only where the page
      ends. Scrolling the whole page past is not reaching the last item. */
   .banner { display: none; }
-  .sticky-release .banner, .offset-fits .banner { display: block; height: 100px; background: #ddd; }
-  .sticky-release .bar, .offset-fits .bar { position: sticky; top: 0; z-index: 10; overflow: hidden; }
+  .sticky-release .banner, .offset-fits .banner, .app-shell .banner { display: block; height: 100px; background: #ddd; }
+  .sticky-release .bar, .offset-fits .bar, .app-shell .bar { position: sticky; top: 0; z-index: 10; overflow: hidden; }
+  /* An app shell: a box scrolls, the window never does. The same sticky menu
+     lets go inside that box too. shell-flow is the correct one: it moves with it. */
+  #app { height: 100vh; overflow-y: auto; }
   .sticky-fixed .list { max-height: calc(100dvh - 49px); overflow-y: auto; }
 
   /* The textbook one: a fixed panel taller than the screen with no overflow. */
-  .fixed-defect .list, .fixed-fixed .list, .tall-only .list, .closes .list, .marked .list { position: fixed; top: 49px; left: 0; right: 0; z-index: 20; }
-  .fixed-fixed .list { bottom: 0; overflow-y: auto; }
+  .fixed-defect .list, .fixed-fixed .list, .tall-only .list, .closes .list, .marked .list, .tooltip .list, .rows .list, .writes .list { position: fixed; top: 49px; left: 0; right: 0; z-index: 20; }
+  .fixed-fixed .list, .writes .list { bottom: 0; overflow-y: auto; }
 
   /* overflow:hidden: a script can scroll it, a finger cannot. */
   .clipped .list { position: fixed; top: 49px; left: 0; right: 0; bottom: 0; z-index: 20; overflow: hidden; }
@@ -47,6 +50,9 @@
 
   /* Scrolls correctly, and a pinned strip sits over its last item. */
   .covered .list { position: fixed; top: 49px; left: 0; right: 0; bottom: 0; z-index: 20; overflow-y: auto; }
+  /* Hovering shows a hint first. The hint is not the menu. */
+  .tip { display: none; position: absolute; top: 56px; left: 16px; background: #222; color: #fff; padding: 4px 8px; }
+  .tooltip .toggle:hover + .tip { display: block; }
   .strip { display: none; }
   .covered .strip { display: block; position: fixed; left: 0; right: 0; bottom: 0; height: 64px; z-index: 30; background: #222; color: #fff; }
 </style>
@@ -55,6 +61,7 @@
 <div class="banner">Site header</div>
 <header class="bar">
   <button type="button" class="toggle" aria-expanded="false"><span>Overview</span><span aria-hidden="true">+</span></button>
+  <div class="tip">Opens the sections</div>
   <nav class="list" aria-label="Sections" hidden></nav>
 </header>
 <main></main>
@@ -71,20 +78,51 @@
   // 869, so at 844 the page must scroll a little, which a finger does.
   var count = name === 'tall-only' || name === 'offset-fits' ? 15 : 24;
   for (var i = 1; i <= count; i++) {
-    var b = document.createElement('button');
-    b.type = 'button';
+    // rows: a menu built of plain boxes, with no item a keyboard could reach.
+    var b = document.createElement(name === 'rows' ? 'div' : 'button');
+    if (name === 'rows') b.className = 'row'; else b.type = 'button';
     b.textContent = i === count ? 'Last section' : i === 1 ? 'First section' : 'Section ' + i;
     list.appendChild(b);
   }
   // A shorter page for sticky-release, so one long scroll is enough for the bar to let go.
-  var paras = name === 'sticky-release' ? 3 : 16;
+  var paras = name === 'sticky-release' || name === 'app-shell' ? 3 : 16;
   for (var p = 0; p < paras; p++) main.appendChild(Object.assign(document.createElement('p'), { textContent: 'Paragraph ' + (p + 1) + ' of the page behind the menu.' }));
   function set(open) {
     list.hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
+    if (name !== 'rows') toggle.setAttribute('aria-expanded', String(open));
     document.body.classList.toggle('open', open);
   }
-  toggle.addEventListener('click', function () { if (name !== 'dead') set(list.hidden); });
+  toggle.addEventListener('click', function () { if (name !== 'dead' && name !== 'ticker') set(list.hidden); });
+  if (name === 'app-shell' || name === 'shell-flow') {
+    var app = document.createElement('div');
+    app.id = 'app';
+    document.body.insertBefore(app, document.body.firstChild);
+    [document.querySelector('.banner'), bar, main].forEach(function (el) { app.appendChild(el); });
+  }
+  if (name === 'rows') { toggle.removeAttribute('aria-expanded'); toggle.firstChild.textContent = 'Menu'; }
+  if (name === 'ticker') {
+    // A button that does nothing, beside text that changes by itself.
+    var tick = 0;
+    setInterval(function () {
+      var old = bar.querySelector('.news');
+      var next = Object.assign(document.createElement('p'), { className: 'news', textContent: 'News ' + (++tick % 10) });
+      if (old) old.replaceWith(next); else bar.appendChild(next);
+    }, 300);
+  }
+  if (name === 'writes') {
+    // Every way a press can write: at once, again later, from a popup, on leaving.
+    toggle.addEventListener('click', function () {
+      var post = function (how) { fetch('/gone?' + how, { method: 'POST', body: 'x' }).catch(function () {}); };
+      post('now');
+      setInterval(function () { post('retry'); }, 100);
+      window.open('/menu.html?case=popup');
+      addEventListener('pagehide', function () {
+        navigator.sendBeacon('/gone?beacon', 'x');
+        fetch('/gone?keepalive', { method: 'POST', body: 'x', keepalive: true }).catch(function () {});
+      });
+    });
+  }
+  if (name === 'popup') fetch('/gone?popup', { method: 'POST', body: 'x' }).catch(function () {});
   if (name === 'closes') addEventListener('scroll', function () { set(false); });
   if (name === 'marked') list.setAttribute('data-unslop-ok', 'OVERLAY-UNREACHABLE');
   if (name === 'none') { bar.remove(); }
@@ -93,7 +131,11 @@
     bar.innerHTML = '<form action="/gone" method="post"><button aria-expanded="false">Menu</button></form>' +
       '<a href="/gone.html" role="button" aria-haspopup="menu">Open menu</a>' +
       '<button type="button" aria-haspopup="menu" onclick="document.title=\'pressed\'">Delete menu</button>' +
-      '<button type="button" aria-expanded="false" onclick="document.title=\'pressed\'">Accept all</button>';
+      '<button type="button" aria-expanded="false" onclick="document.title=\'pressed\'">Accept all</button>' +
+      '<button type="button" aria-expanded="false" aria-label="Open">Delete</button>' +
+      '<button type="button" aria-expanded="false">Open the menu of things that can be done to this one project: Delete</button>' +
+      '<button type="button" aria-expanded="false">Sign-out</button>' +
+      '<div role="button" tabindex="0" aria-expanded="false" aria-label="Open row">Row <button type="button">Edit</button></div>';
   }
 </script>
 </body>

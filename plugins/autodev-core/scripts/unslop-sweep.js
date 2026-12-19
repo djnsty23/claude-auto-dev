@@ -471,6 +471,8 @@ function compareScorecards(before, after, target) {
         // route: a fix that trades one defect for another has not fixed it.
         const codes = new Set([...Object.keys(b.rules || {}), ...Object.keys(a.rules || {})]);
         for (const c of codes) {
+            // A baseline from before menus were opened says nothing about them.
+            if (c === 'OVERLAY-UNREACHABLE' && b.menuPanels == null) { unmeasured.push({ key: `${k} ${c}`, before: 'not measured', after: a.rules[c] || 0 }); continue; }
             const d = (a.rules[c] || 0) - (b.rules[c] || 0);
             if (d > 0) row.rose.push(`${c} +${d}`);
         }
@@ -704,7 +706,11 @@ async function capture(page, url, width, opts) {
     // The URL is read before the slider leg: a control that navigates must not
     // turn into a redirect for the route bookkeeping.
     const finalUrl = page.url();
-    if (snapshot && o.sliders !== false) {
+    const away = !/^https?:/.test(finalUrl) || new URL(finalUrl).host !== new URL(url).host;
+    const elsewhere = (sha) => ({ status: 'UNMEASURED', reason: 'the route redirected to another site, where nothing is pressed', sha, found: null });
+    if (snapshot && away && o.sliders !== false) snapshot.sliders = Object.assign(elsewhere(SLIDERS.sliderSha()), { sliders: [] });
+    if (snapshot && away && o.overlays !== false) snapshot.overlays = Object.assign(elsewhere(OVERLAYS.overlaySha()), { overlays: [] });
+    if (snapshot && !away && o.sliders !== false) {
         try {
             snapshot.sliders = await SLIDERS.measureSliders(page, o.sliderLimits);
         } catch (e) {
@@ -712,7 +718,7 @@ async function capture(page, url, width, opts) {
         }
     }
     // Menus last of all: opening them changes the page more than a slide does.
-    if (snapshot && o.overlays !== false) {
+    if (snapshot && !away && o.overlays !== false) {
         try {
             snapshot.overlays = await OVERLAYS.measureOverlays(page, Object.assign({
                 tolPx: CHECKS.DEFAULTS.overlayTolPx, hover: width >= 768,
@@ -768,61 +774,11 @@ async function signIn(page, base, loginPath, email, password) {
     } catch { return false; }
 }
 
-// ================================================================ live, read only
-
-/** A live product site: https, a public name, no credentials in the address. */
-function isLiveBase(base) {
-    try {
-        const u = new URL(base);
-        return u.protocol === 'https:' && !u.username && !u.password && /\.[a-z]{2,}$/i.test(u.hostname) && !isLocalBase(base);
-    } catch { return false; }
-}
-
-function sameSite(a, b) {
-    try { return isLiveBase(a) && new URL(a).host === new URL(b).host; } catch { return false; }
-}
-
-/**
- * --live-read-only looks at a live site as a stranger would. Anything that
- * could carry a session is refused, because a test login must never reach
- * production and a signed-in click there can change real data.
- */
-const SESSION_ARGS = ['email-env', 'password-env', 'login-path', 'signed-in-all', 'cookies', 'init-storage'];
-function refuseUnsafeLive(args) {
-    const carried = SESSION_ARGS.filter((k) => args[k] !== undefined);
-    if (carried.length) throw new Bail(2, `refused: --live-read-only is signed out only, drop ${carried.map((k) => '--' + k).join(', ')}`);
-    if (!isLiveBase(args.base)) throw new Bail(2, 'refused: --live-read-only wants an https site with a public name and no credentials in its address');
-}
-
-// A sweep is not a visitor: its page views stay out of the site's numbers.
-const ANALYTICS = /google-analytics\.com|googletagmanager\.com|\/g\/collect|doubleclick\.net|facebook\.(com|net)|clarity\.ms|hotjar|plausible\.io|posthog|_vercel\/(insights|speed-insights)/i;
-
-/**
- * Abort every request of a live context that could write, and every analytics
- * request, from before its first page. It throws when it cannot be installed:
- * a live sweep never runs unguarded.
- */
-async function guardLive(ctx) {
-    let blocked = 0;
-    await ctx.route('**/*', (route) => {
-        const req = route.request();
-        if (/^(GET|HEAD|OPTIONS)$/.test(req.method()) && !ANALYTICS.test(req.url())) return route.continue();
-        blocked++;
-        return route.abort('blockedbyclient');
-    });
-    // A socket can write too. The handler never connects it to the server.
-    await ctx.routeWebSocket(/.*/, () => { blocked++; });
-    return { blocked: () => blocked };
-}
-
 // ================================================================ sweep
 
 async function sweep(args) {
     const base = args.base;
-    const live = !!args['live-read-only'];
-    const liveGuards = [];
-    if (live) refuseUnsafeLive(args);
-    else if (!base || !isLocalBase(base)) throw new Bail(2, `refused: --base must be a local development host (localhost, 127.0.0.1, [::1], *.localhost, *.test), got ${base || 'nothing'}`);
+    if (!base || !isLocalBase(base)) throw new Bail(2, `refused: --base must be a local development host (localhost, 127.0.0.1, [::1], *.localhost, *.test), got ${base || 'nothing'}`);
     const root = args.root ? path.resolve(args.root) : null;
     const out = path.resolve(args.out || '.unslop/' + new Date().toISOString().replace(/[:.]/g, '-'));
     const views = parseViewports(args.widths);
@@ -868,8 +824,7 @@ async function sweep(args) {
             for (const { key, width, height } of views) {
                 // Carried on a capture only at a short height, so a plain width reads as before.
                 const short = key === width ? {} : { viewport: key };
-                const ctx = await browser.newContext(Object.assign(contextOptions(width, height), live ? { serviceWorkers: 'block' } : {}));
-                if (live) liveGuards.push(await guardLive(ctx));
+                const ctx = await browser.newContext(contextOptions(width, height));
                 if (initStorage) {
                     await ctx.addInitScript((kv) => { try { for (const k of Object.keys(kv)) localStorage.setItem(k, kv[k]); } catch (e) { /* storage blocked */ } }, initStorage);
                 }
@@ -894,8 +849,14 @@ async function sweep(args) {
                     if (!ok) { captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: st.reason, findings: [] } }); continue; }
                     const shotPath = path.join(out, 'shots', label + '.png');
                     let cap;
+                    const url = new URL(r.path, base);
+                    if (url.host !== new URL(base).host) {
+                        // "//other.host/x" in a sitemap is a path to parse and a host to visit.
+                        captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: `not opened: it leaves the site for ${url.host}`, findings: [] } });
+                        continue;
+                    }
                     try {
-                        cap = await capture(page, new URL(r.path, base).href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'], overlays: !args['no-overlays'] });
+                        cap = await capture(page, url.href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'], overlays: !args['no-overlays'] });
                     } catch (e) {
                         captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: 'capture failed: ' + String(e.message || e).split('\n')[0], findings: [] } });
                         log(`  ${label}: capture failed`);
@@ -935,7 +896,6 @@ async function sweep(args) {
         login: { requested: login.requested, emailEnv: args['email-env'] || null, passwordEnv: args['password-env'] || null, emailPresent: login.emailPresent, passwordPresent: login.passwordPresent },
         axe: axeSource ? 'measured' : 'not available',
     };
-    if (live) meta.live = { blockedRequests: liveGuards.reduce((n, g) => n + g.blocked(), 0) };
     const card = scorecardOf(captures, meta);
     const slim = captures.map((c) => Object.assign({}, c, { result: slimResult(c.result) }));
     fs.writeFileSync(path.join(out, 'findings.json'), JSON.stringify({ meta, captures: slim }, null, 1));
@@ -988,9 +948,7 @@ async function planFromArgs(args, root) {
         const src = String(args.sitemap);
         if (/^https?:/.test(src) || src === 'auto') {
             const u = src === 'auto' ? new URL('/sitemap.xml', args.base).href : src;
-            if (args['live-read-only']) {
-                if (!sameSite(u, args.base)) throw new Bail(2, 'refused: a live sitemap must be on the same host as --base');
-            } else if (!isLocalBase(u)) throw new Bail(2, 'refused: a sitemap URL must be local too');
+            if (!isLocalBase(u)) throw new Bail(2, 'refused: a sitemap URL must be local too');
             try { const res = await fetch(u); if (res.ok) xml = await res.text(); } catch { xml = ''; }
         } else {
             xml = fs.readFileSync(path.resolve(src), 'utf8');
@@ -1022,7 +980,6 @@ function printReport(data, opts) {
     const routes = [...new Set(caps.map((c) => c.route))];
     lines.push(`unslop sweep ${m.sweepId || ''} - ${m.base || ''}`);
     lines.push(`routes: ${routes.length} swept of ${m.plan ? m.plan.total : '?'} planned${m.plan && m.plan.capped ? ' (capped)' : ''}; widths ${(m.widths || []).join(', ')}; captures ${caps.length}, measured ${measured.length}`);
-    if (m.live) lines.push(`live, read only: signed out, ${m.live.blockedRequests} request(s) blocked (writes, sockets and analytics)`);
     const byStatus = {};
     for (const c of caps) { const s = c.result ? c.result.status : '?'; byStatus[s] = (byStatus[s] || 0) + 1; }
     lines.push('capture status: ' + Object.entries(byStatus).map(([k, v]) => `${k} ${v}`).join(', '));
@@ -1158,7 +1115,6 @@ function usage() {
                 [--email-env NAME --password-env NAME] [--login-path /login] [--signed-in-all]
                 [--init-storage <json>] [--cookies name=value,..] [--baseline <earlier out>] [--playwright <dir>] [--axe <file>|--no-axe] [--no-sliders] [--no-overlays]
                 [--sha <commit>] [--strict] [--quiet]
-                [--live-read-only: a live https site, signed out, no login, cookies or storage, every write blocked]
   report        <out> [--top 10] [--json]
   stories       <out> [--prd prd.json] [--write] [--sprint N]
   compare       <before out> <after out> [--codes A,B] [--routes /a,/b] [--json]
@@ -1169,8 +1125,7 @@ function usage() {
   brief         --repo <dir> --base <url> [--return <address>]
   --selftest | --help
 
-Local only: sweep refuses any base that is not localhost, 127.0.0.1, [::1], *.localhost or *.test,
-except a signed-out look at a live site with --live-read-only.
+Local only: sweep refuses any base that is not localhost, 127.0.0.1, [::1], *.localhost or *.test.
 Exit: 0 done, 1 --strict with mechanical findings or compare not counting, 2 refused or could not run.`);
 }
 
@@ -1331,7 +1286,7 @@ function printVision(m) {
 
 module.exports = {
     discoverAppRoutes, findAppDir, isDynamic, patternRegex, parseSitemap, readRouteList, planRoutes,
-    isLocalBase, isLiveBase, guardLive, parseViewports, viewOf, findLoginSources, slugOf, scoreOf, rankFindings, componentOf, groupStories, mergeIntoPrd,
+    isLocalBase, parseViewports, viewOf, findLoginSources, slugOf, scoreOf, rankFindings, componentOf, groupStories, mergeIntoPrd,
     flattenScorecard, compareScorecards, scorecardOf, makePairs, scorePairs, rng, validateVision, mergeVision,
     contextOptions, loadBrowserDriver, capture, pixelDiff, signIn, sweep, printReport, printCompare, briefText, parseArgs, sliderLine, overlayLine,
     RULE_WEIGHT, RUBRIC, RUBRIC_RULES, DEFAULT_WIDTHS, SHORT_VIEWPORTS,
