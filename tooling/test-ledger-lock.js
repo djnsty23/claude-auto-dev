@@ -193,7 +193,7 @@ try {
     };
     const ticketOf = (lock, n) => {
         const st = fs.statSync(lock, { bigint: true });
-        return `${lock}.reclaim-${st.ino}-${st.mtimeMs}.${n}`;
+        return `${lock}.reclaim-${st.ino}-${(st.mtimeNs + 500000n) / 1000000n}.${n}`;
     };
     const reclaimFiles = () => fs.readdirSync(root).filter((n) => n.includes('.reclaim'));
     check('a live reclaimer ticket, even one hour old, keeps every other reclaimer off the main lock', () => {

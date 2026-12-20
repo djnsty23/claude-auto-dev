@@ -178,8 +178,12 @@ function ownerBody(token, meta = {}) {
 // files to one id. Every identity this module compares is read this way.
 const statId = (p) => fs.statSync(p, { bigint: true });
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
-/** The key of the exact lock file a bigint stat describes: its file id and mtime. */
-const lockKey = (big) => `${big.ino}-${big.mtimeMs}`;
+/**
+ * The key of the exact lock file a bigint stat describes: its file id and its mtime
+ * rounded to the millisecond, as earlier versions rounded it. A file id past 2^53
+ * keys differently from those versions, which printed the rounded Number.
+ */
+const lockKey = (big) => `${big.ino}-${(big.mtimeNs + 500000n) / 1000000n}`;
 /** A bigint stat as the number fields judgeOwner reads. */
 const forJudge = (big) => ({ mtimeMs: Number(big.mtimeMs) });
 
