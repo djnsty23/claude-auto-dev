@@ -25,6 +25,11 @@
 - **Added:** `fleet-ledger.js` and its hook. Every session writes to one event log,
   and the Brain reads one ranked digest. `BRAIN_CLOCK_LEDGER=off` stops the clock's
   mail.
+- The ledger's snapshot is written under a lock, so two digests at once cannot put an
+  older one over a newer one.
+- `fleet-decisions.js` compares lock file ids exactly, so a release cannot remove
+  another session's lock on Windows.
+- `gate:fast` runs the shared-write suites for any hook or plugin script.
 - The Stop hook releases a held turn after three blocked stops with no progress.
 - **Added:** `agy-fleet.js`, and Antigravity support in `check-brain-role.js`.
 
