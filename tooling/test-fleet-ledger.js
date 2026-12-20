@@ -79,6 +79,23 @@ function cli(args, env) {
     check('a malformed snapshot is rebuilt from zero', L.fold(d).maxSeq === 2);
     fs.writeFileSync(path.join(d, 'snapshot.json'), JSON.stringify({ gen: 0, bytes: 5, lines: 1, state: { sessions: {} } }));
     check('a snapshot not on a line boundary is rebuilt', Object.keys(L.fold(d).sessions).length === 2);
+    // A snapshot on a real line boundary whose state has the wrong shape is rebuilt, and the digest still runs.
+    const first = Buffer.byteLength(lines(d)[0]) + 1;
+    const bad = [
+        ['a string state', 'x'],
+        ['a state with no claims', { sessions: {} }],
+        ['an array of wakes that is an object', { sessions: {}, claims: {}, conflicts: {}, wakes: {}, acks: {}, maxSeq: 1 }],
+        ['a null session', { sessions: { [id(9)]: null }, claims: {}, conflicts: {}, wakes: [], acks: {}, maxSeq: 1 }],
+        ['a null claim holder', { sessions: {}, claims: { k: { o: null } }, conflicts: {}, wakes: [], acks: {}, maxSeq: 1 }],
+        ['a maxSeq that is text', { sessions: {}, claims: {}, conflicts: {}, wakes: [], acks: {}, maxSeq: 'x' }],
+    ];
+    for (const [what, state] of bad) {
+        fs.writeFileSync(path.join(d, 'snapshot.json'), JSON.stringify({ gen: 0, bytes: first, lines: 1, state }));
+        let st = null;
+        let err = null;
+        try { st = L.fold(d); L.digest({ d, all: true, peek: true }); } catch (e) { err = e; }
+        check(`a snapshot with ${what} is rebuilt from zero`, !err && st && Object.keys(st.sessions).length === 2 && st.maxSeq === 2, err ? err.stack.split('\n').slice(0, 2).join(' | ') : JSON.stringify(st && st.sessions));
+    }
 }
 {
     const { d } = fresh();
