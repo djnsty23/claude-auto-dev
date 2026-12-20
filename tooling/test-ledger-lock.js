@@ -192,8 +192,8 @@ try {
         return child.pid;
     };
     const ticketOf = (lock, n) => {
-        const st = fs.statSync(lock);
-        return `${lock}.reclaim-${st.ino}-${Math.round(st.mtimeMs)}.${n}`;
+        const st = fs.statSync(lock, { bigint: true });
+        return `${lock}.reclaim-${st.ino}-${st.mtimeMs}.${n}`;
     };
     const reclaimFiles = () => fs.readdirSync(root).filter((n) => n.includes('.reclaim'));
     check('a live reclaimer ticket, even one hour old, keeps every other reclaimer off the main lock', () => {
@@ -300,6 +300,73 @@ try {
         try { assert.throws(() => withLedgerLock(file, () => assert.fail('must not mutate')), /metadata plant/); }
         finally { fs.writeFileSync = originalWrite; }
         assert.ok(!fs.existsSync(file + '.write-lock'));
+    });
+    // A failed body write may find another acquisition's body at the lock path. Two ways:
+    // a Number file id that rounds two files to one (Windows ids pass 2^53), and the same
+    // file carrying a successor's token (a reused inode). Cleanup must leave both alone.
+    const successor = () => JSON.stringify({ pid: process.pid, start: new Date().toISOString(), token: 'successor-token' });
+    check('a failed body write never removes a successor whose file id rounds to its own', () => {
+        const lock = file + '.write-lock';
+        const originalWrite = fs.writeFileSync;
+        const originalStat = fs.statSync;
+        const originalFstat = fs.fstatSync;
+        const mineIno = 2n ** 60n;
+        const theirsIno = mineIno + 1n;
+        assert.equal(Number(mineIno), Number(theirsIno), 'the plant needs two ids a Number cannot tell apart');
+        let swapped = false;
+        const fake = (st, ino, opts) => { st.ino = opts && opts.bigint ? ino : Number(ino); st.dev = opts && opts.bigint ? 7n : 7; return st; };
+        fs.fstatSync = function (fd, opts) { return fake(originalFstat.call(this, fd, opts), mineIno, opts); };
+        fs.statSync = function (target, opts) {
+            const st = originalStat.call(this, target, opts);
+            if (target !== lock) return st;
+            return fake(st, swapped ? theirsIno : mineIno, opts);
+        };
+        fs.writeFileSync = function (target, ...args) {
+            if (typeof target !== 'number') return originalWrite.call(this, target, ...args);
+            // Our file is gone and a successor created its own in its place.
+            fs.unlinkSync(lock);
+            originalWrite.call(this, lock, successor());
+            swapped = true;
+            throw Object.assign(new Error('metadata plant'), { code: 'ENOSPC' });
+        };
+        try { assert.throws(() => acquireLock(lock, { waitMs: 50 }), /metadata plant/); }
+        finally { fs.writeFileSync = originalWrite; fs.statSync = originalStat; fs.fstatSync = originalFstat; }
+        try {
+            assert.ok(swapped);
+            assert.ok(fs.existsSync(lock), 'the successor lock was removed');
+            assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'successor-token');
+        } finally { fs.rmSync(lock, { force: true }); }
+    });
+    check('a failed body write never removes its own file once it names another acquisition', () => {
+        const lock = file + '.write-lock';
+        const originalWrite = fs.writeFileSync;
+        let planted = false;
+        fs.writeFileSync = function (target, ...args) {
+            if (typeof target !== 'number') return originalWrite.call(this, target, ...args);
+            originalWrite.call(this, lock, successor());
+            planted = true;
+            throw Object.assign(new Error('metadata plant'), { code: 'ENOSPC' });
+        };
+        try { assert.throws(() => acquireLock(lock, { waitMs: 50 }), /metadata plant/); }
+        finally { fs.writeFileSync = originalWrite; }
+        try {
+            assert.ok(planted);
+            assert.ok(fs.existsSync(lock), 'the lock naming the successor was removed');
+            assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'successor-token');
+        } finally { fs.rmSync(lock, { force: true }); }
+    });
+    check('release refuses a file whose id differs from its own past 2^53', () => {
+        const lock = file + '.write-lock';
+        const a = acquireLock(lock, { waitMs: 100 });
+        assert.ok(a.acquired);
+        assert.equal(typeof a.identity.ino, 'bigint', 'identity must keep the exact file id');
+        const near = { dev: a.identity.dev, ino: a.identity.ino + 1n };
+        try {
+            const r = releaseLock(lock, { token: a.token, identity: near });
+            assert.equal(r.released, false);
+            assert.match(r.why, /replaced/);
+            assert.ok(fs.existsSync(lock));
+        } finally { a.release(); fs.rmSync(lock, { force: true }); }
     });
     check('permanent rename denial preserves old bytes and cleans its temp', () => {
         const before = fs.readFileSync(file, 'utf8');
