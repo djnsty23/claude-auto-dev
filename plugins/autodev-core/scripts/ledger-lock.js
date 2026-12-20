@@ -174,7 +174,14 @@ function ownerBody(token, meta = {}) {
     return JSON.stringify({ ...meta, pid: process.pid, start: OWN_START, token });
 }
 
-const lockKey = (st) => `${st.ino}-${Math.round(st.mtimeMs)}`;
+// BigInt: a Windows file id runs past 2^53, where a Number rounds two neighbouring
+// files to one id. Every identity this module compares is read this way.
+const statId = (p) => fs.statSync(p, { bigint: true });
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+/** The key of the exact lock file a bigint stat describes: its file id and mtime. */
+const lockKey = (big) => `${big.ino}-${big.mtimeMs}`;
+/** A bigint stat as the number fields judgeOwner reads. */
+const forJudge = (big) => ({ mtimeMs: Number(big.mtimeMs) });
 
 function ticketPattern(lock) {
     const base = path.basename(lock).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -196,7 +203,7 @@ function listTickets(lock) {
 // Tickets of a key other than the current lock file's name a file that is gone.
 function sweepTickets(lock) {
     let keep = null;
-    try { keep = lockKey(fs.statSync(lock)); } catch (e) { if (e.code !== 'ENOENT') return; }
+    try { keep = lockKey(statId(lock)); } catch (e) { if (e.code !== 'ENOENT') return; }
     for (const t of listTickets(lock)) {
         if (t.key === keep) continue;
         try { fs.unlinkSync(path.join(path.dirname(lock), t.name)); } catch { /* already swept */ }
@@ -226,7 +233,7 @@ function createWithBody(target, data) {
 // True when the caller should retry exclusive creation at once.
 function reclaimAbandonedLock(lock, state, token) {
     let judged;
-    try { judged = fs.statSync(lock); } catch (e) { return e.code === 'ENOENT'; }
+    try { judged = statId(lock); } catch (e) { return e.code === 'ENOENT'; }
     const key = lockKey(judged);
     const prefix = `${lock}.reclaim-${key}.`;
     let top = -1;
@@ -244,12 +251,12 @@ function reclaimAbandonedLock(lock, state, token) {
     if (!createWithBody(mine, ownerBody(token))) return false;
     try {
         // All judgment and deletion of this lock file happen under the ticket.
-        const current = fs.statSync(lock);
+        const current = statId(lock);
         if (lockKey(current) !== key) return true;
         const owner = parseOwner(fs.readFileSync(lock, 'utf8'));
-        const v = judgeOwner(owner, current);
+        const v = judgeOwner(owner, forJudge(current));
         if (v.alive) { state.why = v.why; state.holder = owner; return false; }
-        if (lockKey(fs.statSync(lock)) !== key) return true;
+        if (lockKey(statId(lock)) !== key) return true;
         fs.unlinkSync(lock);
         state.reclaimed = { owner, why: v.why };
         return true;
@@ -269,10 +276,10 @@ function reclaimAbandonedLock(lock, state, token) {
  */
 function releaseLock(lock, { token, identity = null } = {}) {
     let st;
-    try { st = fs.statSync(lock); }
+    try { st = statId(lock); }
     catch (e) { return { released: false, why: e.code === 'ENOENT' ? 'the lock is already gone' : `the lock cannot be read (${e.code})` }; }
     const replaced = { released: false, why: 'the lock file was replaced by another acquisition' };
-    if (identity && (st.dev !== identity.dev || st.ino !== identity.ino)) return replaced;
+    if (identity && !sameFile(st, identity)) return replaced;
     let owner;
     try { owner = parseOwner(fs.readFileSync(lock, 'utf8')); }
     catch (e) { return { released: false, why: `the lock cannot be read (${e.code})` }; }
@@ -320,21 +327,24 @@ function acquireLock(lock, { waitMs = 10000, meta = {} } = {}) {
             if (!retryNow) sleep(Math.min(5, remaining));
             continue;
         }
-        const st = fs.fstatSync(fd);
+        const st = fs.fstatSync(fd, { bigint: true });
         const identity = { dev: st.dev, ino: st.ino };
         let mine;
         try {
             fs.writeFileSync(fd, ownerBody(token, meta));
             // Ours unless a reclaimer judged the file ownerless before the body landed.
             // A reused inode can carry our dev and ino, so the token read back decides.
-            const current = fs.statSync(lock);
-            mine = current.dev === identity.dev && current.ino === identity.ino
+            mine = sameFile(statId(lock), identity)
                 && parseOwner(fs.readFileSync(lock, 'utf8'))?.token === token;
         } catch (e) {
             // The open descriptor keeps our inode from being reused, so compare before closing.
+            // Ours only when it is our file AND its body names no other acquisition: a failed
+            // write leaves it empty, partial or ours, never another owner's token.
             try {
-                const current = fs.statSync(lock);
-                if (current.dev === identity.dev && current.ino === identity.ino) fs.unlinkSync(lock);
+                if (sameFile(statId(lock), identity)) {
+                    const owner = parseOwner(fs.readFileSync(lock, 'utf8'));
+                    if (!owner || owner.token === token) fs.unlinkSync(lock);
+                }
             } catch { /* do not remove another owner's lock */ }
             fs.closeSync(fd);
             sweepTickets(lock);
