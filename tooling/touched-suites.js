@@ -41,7 +41,11 @@ const { isSuiteFile } = require('./coverage-receipt.js');
 const LITERAL = /(['"`])([^'"`\r\n]{2,240}?)\1/g;
 const REQUIRE = /require\(([^)]*)\)/g;
 const PLUGIN_CODE = /^plugins\/[^/]+\/(?:hooks|scripts)\/.+\.js$/;
-/** Suites that walk the tree at run time: each takes a touched path and a reader of its text. */
+/**
+ * Suites that walk the tree at run time: each takes a touched path and a reader of
+ * its text. The reader gives the text at the merge base too, so an edit that drops
+ * what a walker looks for, or deletes the file, still selects it.
+ */
 const WALKERS = Object.freeze({
     'tooling/test-find-shared-rmw.js': (f) => PLUGIN_CODE.test(f),
     'tooling/test-ledger-writers.js': (f) => PLUGIN_CODE.test(f) || f === 'tooling/frontier/run.js',
@@ -146,7 +150,7 @@ function reachOf(root, suite, idx) {
 }
 
 /** Suites (repo paths) whose reach holds a touched file, each with the files that selected it. */
-function selectSuites(root, tracked, touched) {
+function selectSuites(root, tracked, touched, base = null) {
     // Deleted inputs still belong to dependency reach; only extant suites run.
     const idx = indexTree([...new Set([...tracked, ...touched])]);
     // A suite is what npm test runs (isSuiteFile). The runner matches test-*.js but
@@ -158,7 +162,12 @@ function selectSuites(root, tracked, touched) {
     for (const s of suites) {
         const reach = reachOf(root, s, idx);
         const walks = Object.hasOwn(WALKERS, s) ? WALKERS[s] : () => false;
-        const text = (t) => () => { try { return fs.readFileSync(path.join(root, t), 'utf8'); } catch { return ''; } };
+        const text = (t) => () => {
+            let now = '';
+            try { now = fs.readFileSync(path.join(root, t), 'utf8'); } catch { /* deleted: the base text decides */ }
+            const then = base ? git(root, ['show', `${base}:${t}`]) : null;
+            return then === null ? now : `${now}\n${then}`;
+        };
         const why = [...touchedSet].filter((t) => reach.has(t) || walks(t, text(t)));
         if (why.length) hit.push({ suite: s, because: why });
     }
@@ -188,7 +197,7 @@ function plan(root, base = 'origin/main') {
     if (!t) return { error: `cannot read the diff against the merge base with ${base}` };
     const tracked = trackedFiles(root);
     if (!tracked) return { error: 'cannot list the tracked files' };
-    const sel = selectSuites(root, tracked, t.files);
+    const sel = selectSuites(root, tracked, t.files, t.base);
     return { base: t.base, touched: t.files, suites: sel.suites, selected: sel.selected };
 }
 
