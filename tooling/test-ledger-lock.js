@@ -323,9 +323,10 @@ try {
         };
         fs.writeFileSync = function (target, ...args) {
             if (typeof target !== 'number') return originalWrite.call(this, target, ...args);
-            // Our file is gone and a successor created its own in its place.
+            // Our file is gone and a successor created its own in its place, body not
+            // written yet: only the exact file id tells it from ours.
             fs.unlinkSync(lock);
-            originalWrite.call(this, lock, successor());
+            originalWrite.call(this, lock, '');
             swapped = true;
             throw Object.assign(new Error('metadata plant'), { code: 'ENOSPC' });
         };
@@ -334,7 +335,7 @@ try {
         try {
             assert.ok(swapped);
             assert.ok(fs.existsSync(lock), 'the successor lock was removed');
-            assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'successor-token');
+            assert.equal(fs.readFileSync(lock, 'utf8'), '');
         } finally { fs.rmSync(lock, { force: true }); }
     });
     check('a failed body write never removes its own file once it names another acquisition', () => {
@@ -357,16 +358,30 @@ try {
     });
     check('release refuses a file whose id differs from its own past 2^53', () => {
         const lock = file + '.write-lock';
-        const a = acquireLock(lock, { waitMs: 100 });
-        assert.ok(a.acquired);
-        assert.equal(typeof a.identity.ino, 'bigint', 'identity must keep the exact file id');
-        const near = { dev: a.identity.dev, ino: a.identity.ino + 1n };
+        const originalStat = fs.statSync;
+        const originalFstat = fs.fstatSync;
+        const mineIno = 2n ** 60n;
+        const theirsIno = mineIno + 1n;
+        assert.equal(Number(mineIno), Number(theirsIno), 'the plant needs two ids a Number cannot tell apart');
+        let replaced = false;
+        const fake = (st, ino, opts) => { st.ino = opts && opts.bigint ? ino : Number(ino); st.dev = opts && opts.bigint ? 7n : 7; return st; };
+        fs.fstatSync = function (fd, opts) { return fake(originalFstat.call(this, fd, opts), mineIno, opts); };
+        fs.statSync = function (target, opts) {
+            const st = originalStat.call(this, target, opts);
+            return target === lock ? fake(st, replaced ? theirsIno : mineIno, opts) : st;
+        };
+        let a;
         try {
-            const r = releaseLock(lock, { token: a.token, identity: near });
-            assert.equal(r.released, false);
+            a = acquireLock(lock, { waitMs: 100 });
+            assert.ok(a.acquired);
+            replaced = true;
+            const r = a.release();
+            assert.equal(r.released, false, 'a file with another id past 2^53 was released as ours');
             assert.match(r.why, /replaced/);
             assert.ok(fs.existsSync(lock));
-        } finally { a.release(); fs.rmSync(lock, { force: true }); }
+            replaced = false;
+            assert.deepEqual(a.release(), { released: true, why: null });
+        } finally { fs.statSync = originalStat; fs.fstatSync = originalFstat; fs.rmSync(lock, { force: true }); }
     });
     check('permanent rename denial preserves old bytes and cleans its temp', () => {
         const before = fs.readFileSync(file, 'utf8');
