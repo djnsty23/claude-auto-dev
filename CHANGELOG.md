@@ -1,5 +1,40 @@
 # Changelog
 
+## [8.208.0]
+
+### Layout sweep
+
+- **Added:** `OVERLAY-UNREACHABLE`. The unslop sweep opens each menu, drawer, sheet
+  and dropdown, scrolls as a finger can, and fails one whose first or last item
+  cannot be reached. It prints how many it opened and judged. A run that judged
+  none says so.
+- **Added:** two short phone viewports, 390x664 and 414x736.
+- **Added:** `RAGGED-GROUP`, for a group of buttons and links that wraps into uneven
+  lines.
+
+### Gates and merges
+
+- `full-gate-queue.js` runs at most one gate per repository at a time.
+- `merge-lock.js` counts a GitHub Actions gate receipt only when its run succeeded,
+  and refuses one that names no run.
+- `validate` skips `.claude`, so it no longer times out in a clone with many
+  worktrees.
+
+### Sessions and hooks
+
+- **Added:** `fleet-ledger.js` and its hook. Every session writes to one event log,
+  and the Brain reads one ranked digest. `BRAIN_CLOCK_LEDGER=off` stops the clock's
+  mail.
+- The Stop hook releases a held turn after three blocked stops with no progress.
+- **Added:** `agy-fleet.js`, and Antigravity support in `check-brain-role.js`.
+
+### Red-blue sweep
+
+- **Added:** the red-blue sweep runner. It redacts source before any model call and
+  sends nothing from a file it cannot read unambiguously.
+- A fix attempt counts only when a request goes out, and an undecided finding names
+  the cause of each attempt.
+
 ## [8.206.0]
 
 ### Cheap review
