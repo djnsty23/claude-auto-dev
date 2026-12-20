@@ -40,6 +40,34 @@
 - A fix attempt counts only when a request goes out, and an undecided finding names
   the cause of each attempt.
 
+## [8.207.0]
+
+8.206.0 was bumped but never tagged or installed, so 8.207.0 is the first release
+that ships its changes as well as these.
+
+### Verification diet
+
+- **Added:** `cheap-review.js` reuses an approval when a rebase leaves the change
+  identical. It matches the `git patch-id` it computes from both commits, never the
+  id an old receipt records, and binds the reuse to the same bytes, base and story.
+  `merge-lock.js` never carries an Opus approval over a change with a binary file.
+- **Added:** `full-gate-queue.js take` and `wait` run `gate-preflight.js` first. A
+  head that does not contain its base, or one a green receipt already covers, exits
+  4 without queueing. A suite can skip this check and the queue says so.
+- **Added:** `gate-triage.js` reads a product gate receipt. A red whose only failure
+  is a vitest worker killed by memory or a full disk reads INDETERMINATE: re-run it,
+  do not fix it.
+- **Added:** `gate:fast` takes a timeout per suite. `test-merge-lock.js` gets 1500 s,
+  the rest keep 600 s, and each suite line prints its time and its cap.
+
+### Sessions and hooks
+
+- **Added:** `panel-recommendation` sends a reversible panel to the decision proxy
+  while the operator is away. An ASK item, or a failed Fable reservation, still asks.
+- `fleet-notify` runs one pass at a time and never runs past the next slot.
+- `fleet-status` reads only the last 16 MB of a large transcript, and `quota-burn`
+  reads only what each transcript appended since its last run.
+
 ## [8.206.0]
 
 ### Cheap review
