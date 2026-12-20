@@ -133,6 +133,20 @@ try {
     touching('tooling/frontier/run.js', (x) => check('the one ledger writer outside plugins selects the ledger-writers suite', JSON.stringify(x.names) === '["tooling/test-ledger-writers.js"]', x.out));
     touching('plugins/p/scripts/locker.js', (x) => check('a plugin script naming ledger-lock also selects the lock inventory suite',
         JSON.stringify(x.names) === '["tooling/test-find-shared-rmw.js","tooling/test-ledger-writers.js","tooling/test-window-probe.js"]', x.out));
+    // A script that stops naming the lock leaves the inventory too: the base text still names it.
+    {
+        const rel = 'plugins/p/scripts/locker.js';
+        const before = fs.readFileSync(path.join(repo, rel), 'utf8');
+        const withLock = '["tooling/test-find-shared-rmw.js","tooling/test-ledger-writers.js","tooling/test-window-probe.js"]';
+        put(rel, 'module.exports = 0;\n');
+        let x = select();
+        put(rel, before);
+        check('a plugin script that drops ledger-lock still selects the lock inventory suite', JSON.stringify(x.names) === withLock, x.out);
+        fs.unlinkSync(path.join(repo, rel));
+        x = select();
+        put(rel, before);
+        check('a deleted plugin script that named ledger-lock still selects the lock inventory suite', JSON.stringify(x.names) === withLock, x.out);
+    }
     touching('plugins/p/README.md', (x) => check('a plugin file that is not code selects neither', x.names && x.names.length === 0, x.out));
     {
         // The declaration against the real tree: what the checker and the census read, it covers.
