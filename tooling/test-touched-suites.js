@@ -9,6 +9,8 @@
 //   test-beta    requires lib/hub.js, which requires lib/mid.js, which requires lib/leaf.js
 //   test-gamma   names the fixture dir gamma-fix, whose m.json names lib/far.js (one hop)
 //   test-delta   names nothing, so it is never selected
+// Two more carry the real names WALKERS declares and name nothing either: only the
+// declaration can select them, for any hook or plugin script.
 // Then gate-fast must run the selected suite, go red on it, and write a run record
 // with the head, the dirty flag and the failed suite's tail. With no base it is exit 2.
 
@@ -51,6 +53,14 @@ const FILES = {
     'tooling/test-gamma.js': "const path = require('path');\nrequire(path.join(__dirname, 'fixtures', 'gamma-fix', 'm.json'));\nconsole.log('PASS  gamma');\n",
     'tooling/fixtures/gamma-fix/m.json': JSON.stringify({ file: 'lib/far.js' }),
     'tooling/test-delta.js': "console.log('PASS  delta');\n",
+    'plugins/p/hooks/h.js': 'module.exports = 7;\n',
+    'plugins/p/scripts/lib/s.js': 'module.exports = 8;\n',
+    'plugins/p/README.md': 'p\n',
+    'plugins/p/scripts/locker.js': "module.exports = require('./ledger-lock.js');\n",
+    'tooling/test-window-probe.js': "console.log('PASS  window');\n",
+    'tooling/frontier/run.js': 'module.exports = 9;\n',
+    'tooling/test-find-shared-rmw.js': "const fs = require('fs'); const path = require('path');\nconst dir = path.join(__dirname, '..', 'plu' + 'gins', 'p', 'hooks');\nif (fs.readdirSync(dir).some((n) => fs.readFileSync(path.join(dir, n), 'utf8').includes('UNLOCKED'))) { console.log('FAIL  the walk saw the planted hook'); process.exitCode = 1; } else console.log('PASS  walk');\n",
+    'tooling/test-ledger-writers.js': "console.log('PASS  writers');\n",
     // The runner behind `npm test` and its executor match tooling/test-*.js but are
     // not suites: the runner runs every suite, so gate-fast's per-suite limit can only
     // time it out. Both reach files a suite reaches. If either ever runs, it says so.
@@ -109,7 +119,7 @@ try {
 
     // -- Selection, one reach rule per assertion -----------------------------------
     let r = select();
-    check('a clean tree selects nothing and still reads the population', r.code === 0 && r.names && r.names.length === 0 && r.j.suites === 5, r.out);
+    check('a clean tree selects nothing and still reads the population', r.code === 0 && r.names && r.names.length === 0 && r.j.suites === 8, r.out);
 
     touching('lib/subject.js', (x) => check('a basename named in a path.join selects that suite only', JSON.stringify(x.names) === '["tooling/test-alpha.js"]', x.out));
     touching('lib/leaf.js', (x) => check('a file three require() levels down selects the suite (require closure)', JSON.stringify(x.names) === '["tooling/test-beta.js"]', x.out));
@@ -117,6 +127,23 @@ try {
     touching('tooling/fixtures/gamma-fix/m.json', (x) => check('the fixture file itself selects its suite', JSON.stringify(x.names) === '["tooling/test-gamma.js"]', x.out));
     touching('tooling/test-delta.js', (x) => check('a suite that names nothing is selected only by its own edit', JSON.stringify(x.names) === '["tooling/test-delta.js"]', x.out));
     touching('lib/other.js', (x) => check('a file no suite reaches selects nothing', x.names && x.names.length === 0, x.out));
+    const walkers = '["tooling/test-find-shared-rmw.js","tooling/test-ledger-writers.js"]';
+    touching('plugins/p/hooks/h.js', (x) => check('any hook selects the shared-write checker and the ledger-writers suite', JSON.stringify(x.names) === walkers, x.out));
+    touching('plugins/p/scripts/lib/s.js', (x) => check('any plugin script does too, at any depth', JSON.stringify(x.names) === walkers, x.out));
+    touching('tooling/frontier/run.js', (x) => check('the one ledger writer outside plugins selects the ledger-writers suite', JSON.stringify(x.names) === '["tooling/test-ledger-writers.js"]', x.out));
+    touching('plugins/p/scripts/locker.js', (x) => check('a plugin script naming ledger-lock also selects the lock inventory suite',
+        JSON.stringify(x.names) === '["tooling/test-find-shared-rmw.js","tooling/test-ledger-writers.js","tooling/test-window-probe.js"]', x.out));
+    touching('plugins/p/README.md', (x) => check('a plugin file that is not code selects neither', x.names && x.names.length === 0, x.out));
+    {
+        // The declaration against the real tree: what the checker and the census read, it covers.
+        const { WALKERS } = require('./touched-suites.js');
+        const rmw = require('./find-shared-rmw.js');
+        const rel = (f) => path.relative(path.join(__dirname, '..'), f).split(path.sep).join('/');
+        const scanned = [...new Set([...rmw.hookClosure(), ...rmw.allPluginFiles()].map(rel))];
+        const missed = scanned.filter((f) => !WALKERS['tooling/test-find-shared-rmw.js'](f) || !WALKERS['tooling/test-ledger-writers.js'](f));
+        check(`the declaration covers every file the checker scans (${scanned.length})`, scanned.length > 100 && missed.length === 0, missed.join('\n'));
+        check('every declared walker is a suite on disk', Object.keys(WALKERS).length === 3 && Object.keys(WALKERS).every((s) => fs.existsSync(path.join(__dirname, '..', s))));
+    }
     touching('lib/runner-dep.js', (x) => check('a file the runner requires selects the suite that names the runner, never the runner', JSON.stringify(x.names) === '["tooling/test-runner-guard.js"]', x.out));
     touching('tooling/test-all.js', (x) => check('a runner edit selects the suite that names the runner, never the runner', JSON.stringify(x.names) === '["tooling/test-runner-guard.js"]', x.out));
     touching('tooling/test-all-pool.js', (x) => check('a pool edit never selects the pool itself', x.names && !x.names.includes('tooling/test-all-pool.js'), x.out));
@@ -144,7 +171,7 @@ try {
     let gf = gateFast();
     let rec = lastRecord();
     const head = g('rev-parse', 'HEAD');
-    check('gate-fast on a clean tree exits 0 and says no suite was selected', gf.code === 0 && /touched suites: 0 of 5 selected/.test(gf.out), gf.out);
+    check('gate-fast on a clean tree exits 0 and says no suite was selected', gf.code === 0 && /touched suites: 0 of 8 selected/.test(gf.out), gf.out);
     check('the clean run record carries the head, dirty=false and exit 0', rec && rec.kind === 'gate-fast' && rec.head === head && rec.dirty === false && rec.exit === 0 && rec.touched.evidence.length === 0, JSON.stringify(rec));
 
     const subject = fs.readFileSync(path.join(repo, 'lib', 'subject.js'), 'utf8');
@@ -157,6 +184,13 @@ try {
     const ev = rec && rec.touched && rec.touched.evidence && rec.touched.evidence[0];
     check('the red run record is dirty, exit 1, and the failed suite carries its exit and tail',
         rec && rec.dirty === true && rec.exit === 1 && ev && ev.step === 'tooling/test-alpha.js' && ev.status === 'fail' && ev.exit === 1 && /planted defect/.test(ev.tail.text), JSON.stringify(rec));
+
+    // The shape that merged: a hook nobody names, with the defect only a walking suite sees.
+    const hook = fs.readFileSync(path.join(repo, 'plugins/p/hooks/h.js'), 'utf8');
+    put('plugins/p/hooks/h.js', `${hook}// UNLOCKED\n`);
+    gf = gateFast();
+    put('plugins/p/hooks/h.js', hook);
+    check('a defect only a walking suite sees turns gate-fast red', gf.code === 1 && /FAIL\s+tooling\/test-find-shared-rmw\.js\s+exit=1/.test(gf.out) && /PASS\s+tooling\/test-ledger-writers\.js/.test(gf.out), gf.out);
 
     // A diff in the runner's reach: gate-fast runs the suite that grades the runner,
     // never the runner itself, which on a real tree would hit the per-suite limit.

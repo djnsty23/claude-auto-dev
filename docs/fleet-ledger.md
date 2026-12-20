@@ -38,6 +38,12 @@ A hook appends one line with a single `O_APPEND` write and takes no lock. A lock
 place on a turn's critical path, and appends of one line under 4,000 bytes do not interleave. Text fields
 are clipped (recap 240, ask and next 200 characters) before the write.
 
+Only a digest that moves a cursor writes `snapshot.json`. It tries the snapshot lock once and never waits.
+Under the lock it publishes only a fold that reaches further than the snapshot on disk, so a slow session
+cannot put an older one back. If a live session holds the lock, the digest skips this one cache write and
+still prints everything, because it folds the log itself. A lock left by a dead session is reclaimed on the
+same try. Appends never look at the lock.
+
 ## Q2. Schema
 
 `<ledger>/events.jsonl` is the log. Each line is one JSON event with `type`, `at`, `owner` and fields by

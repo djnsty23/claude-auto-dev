@@ -79,6 +79,8 @@ const ACCEPTED = [
         why: 'One file per transcript, keyed by a hash of its path. Each writer renames in a whole state for a prefix ending on a line boundary, so a lost update leaves an older valid prefix and the next Stop rescans from there.' },
     { file: 'plugins/autodev-core/scripts/fleet-intent.js', kind: 'rewrite', path: "recordPath('r', 'claude/x', tmp)",
         why: 'The --selftest writes a temp dir it created.' },
+    { file: 'plugins/autodev-core/scripts/fleet-ledger.js', kind: 'rewrite', path: "path.join(d, 'snapshot.json')",
+        why: 'A cache of the append-only log. publishSnapshot re-reads it under the snapshot lock and writes only a fold that reaches further, so it never goes back. test-fleet-ledger.js holds one session mid-fold while another publishes, and compares the result with a fold of the log alone.' },
     { file: 'plugins/autodev-core/scripts/gate-identity.js', kind: 'replace', path: 'cacheFile',
         why: 'A cache of this boot identity, published whole by rename. Every writer in one boot writes the same value, so a lost update costs one re-probe. ledger-lock.js reaches this module but never passes a cacheFile.' },
     { file: 'plugins/autodev-core/scripts/gate-identity.js', kind: 'replace', path: 'lineagePath()',
@@ -470,8 +472,15 @@ function scanText(src, file) {
     // loads its seen-set once at the top level and a timer's scan() saves it,
     // so every save writes back a copy read when the process started.
     const depths = braceDepths(text);
+    // The holder of a read does not depend on the write it is paired with, and finding it
+    // scans the file once per module-scope name, so each read pays for it once.
+    const holders = new Map();
+    const holderOf = (at) => {
+        if (!holders.has(at)) holders.set(at, heldIn(text, spans, depths, at));
+        return holders.get(at);
+    };
     const holds = (r, w) => {
-        const n = heldIn(text, spans, depths, r.at);
+        const n = holderOf(r.at);
         if (!n || shadowed(text, spans, n, w.at)) return false;
         const named = new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}(?![\\w$])`);
         return w.args.some((a) => named.test(a.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, ' ')));
@@ -597,6 +606,7 @@ const SHARED_LEDGER_WRITERS = [
     ['plugins/autodev-core/hooks/stop-brain-report.js', 'keyed-ledger caller'],
     ['plugins/autodev-core/hooks/stop-intent-record.js', 'keyed-ledger caller'],
     ['plugins/autodev-core/hooks/stop-workflow-wall-note.js', 'keyed-ledger caller'],
+    ['plugins/autodev-core/scripts/fleet-ledger.js', 'publishSnapshot'],
     ['plugins/autodev-core/scripts/headless-worker.js', 'withLedger'],
     ['plugins/autodev-core/scripts/keyed-ledger.js', 'write'],
     // Reads through a descriptor it keeps for the post-rename drain, which the scan cannot follow.

@@ -255,12 +255,21 @@ fs.appendFileSync = function(p, ...args) {
   if (String(p) === log && process.env.FLEET_TEST_SAFETY === 'append-failure')
     throw new Error('fixture append failure');
   const result = append.call(this, p, ...args);
-  if (String(p) === log && process.env.FLEET_TEST_SAFETY === 'replacement') {
+  if (String(p) === log && ['replacement', 'neighbour-id'].includes(process.env.FLEET_TEST_SAFETY)) {
     fs.renameSync(log + '.lock', log + '.retired-lock');
     fs.writeFileSync(log + '.lock', 'foreign replacement');
   }
   return result;
 };
+// Neighbouring file ids past 2^53, as NTFS hands out: as Numbers the two files read as one.
+if (process.env.FLEET_TEST_SAFETY === 'neighbour-id') {
+  const id = { owned: 2n ** 58n, foreign: 2n ** 58n + 1n };
+  const give = (st, ino, opts) => { st.ino = opts && opts.bigint ? ino : Number(ino); return st; };
+  const fstat = fs.fstatSync;
+  fs.fstatSync = (fd, opts) => give(fstat(fd, opts), id.owned, opts);
+  const stat = fs.statSync;
+  fs.statSync = (p, opts) => (String(p) === log + '.lock' ? give(stat(p, opts), id.foreign, opts) : stat(p, opts));
+}
 if (process.env.FLEET_TEST_SAFETY === 'descriptor') {
   const logOutput = console.log;
   console.log = function(...args) {
@@ -274,7 +283,7 @@ if (process.env.FLEET_TEST_SAFETY === 'descriptor') {
     return logOutput.apply(this, args);
   };
 }`);
-    for (const mode of ['replacement', 'descriptor', 'append-failure']) {
+    for (const mode of ['replacement', 'neighbour-id', 'descriptor', 'append-failure']) {
         const cfg = freshCfg();
         fs.mkdirSync(path.join(cfg, 'fleet'));
         const log = path.join(cfg, 'fleet', 'DECISIONS.jsonl');
@@ -283,8 +292,9 @@ if (process.env.FLEET_TEST_SAFETY === 'descriptor') {
             '--next', '--repo', 'safety', '--author', 'fixture'], {
             encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, FLEET_TEST_SAFETY: mode },
         });
-        if (mode === 'replacement') {
-            check('release: never removes a different lock identity',
+        if (mode === 'replacement' || mode === 'neighbour-id') {
+            check(mode === 'replacement' ? 'release: never removes a different lock identity'
+                : 'release: a lock whose file id differs only past 2^53 is still a different lock',
                 result.status === 0 && fs.existsSync(log + '.lock') &&
                 fs.readFileSync(log + '.lock', 'utf8') === 'foreign replacement', result.stderr);
         } else if (mode === 'descriptor') {
