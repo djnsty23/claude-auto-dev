@@ -171,11 +171,23 @@ function apply(st, ev) {
 
 /**
  * True when a snapshot lines up with the log open at fd: same gen, offset
- * inside the file, the byte before the offset a newline.
+ * inside the file, the byte before the offset a newline, and a state of the
+ * right shape (stateFits). Any other snapshot is rebuilt from zero.
  */
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const mapOf = (v, ok) => isMap(v) && Object.values(v).every(ok);
+
+/** True when a snapshot's state has the shape apply() and digest() read: every map of objects, wakes a list. */
+function stateFits(st) {
+    return isMap(st) && Number.isInteger(st.maxSeq) && st.maxSeq >= 0
+        && mapOf(st.sessions, isMap) && mapOf(st.claims, (c) => mapOf(c, isMap))
+        && mapOf(st.conflicts, isMap) && mapOf(st.acks, isMap)
+        && Array.isArray(st.wakes) && st.wakes.every(isMap);
+}
+
 function snapshotFits(snap, fd, size) {
     if (!(snap && snap.gen === GEN && Number.isInteger(snap.bytes) && Number.isInteger(snap.lines)
-        && snap.bytes > 0 && snap.bytes <= size && snap.state)) return false;
+        && snap.bytes > 0 && snap.bytes <= size && snap.lines >= 0 && stateFits(snap.state))) return false;
     const b = Buffer.alloc(1);
     fs.readSync(fd, b, 0, 1, snap.bytes - 1);
     return b[0] === 0x0a;
