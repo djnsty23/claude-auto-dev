@@ -55,7 +55,7 @@ function mainRoot(dir) {
 /** `<home>/<repo name>-<6 hex of its real path>`: readable, and two repos with one name never share a home. */
 function homeFor(repo, home) {
     const hash = crypto.createHash('sha1').update(real(repo).toLowerCase()).digest('hex').slice(0, 6);
-    return path.join(home, `${path.basename(repo)}-${hash}`);
+    return path.join(path.resolve(home), `${path.basename(repo)}-${hash}`);
 }
 
 /**
@@ -86,7 +86,8 @@ function linkRepo(repo, home, { dryRun = false } = {}) {
     const now = inspect(repo);
     const target = homeFor(repo, home);
     if (now.state === 'linked') {
-        return { ...now, home: target, action: path.relative(now.target, real(target)) === '' ? 'already' : 'left', why: 'linked elsewhere' };
+        if (path.relative(now.target, real(target)) === '') return { ...now, home: target, action: 'already' };
+        return { ...now, home: target, action: 'left', why: 'linked elsewhere' };
     }
     if (now.state !== 'absent' && now.state !== 'empty') {
         return { ...now, home: target, action: 'left', why: now.state === 'occupied' ? `holds ${now.entries} entr${now.entries === 1 ? 'y' : 'ies'}` : now.state };
@@ -119,16 +120,23 @@ function reposUnder(codeRoot) {
 function parseArgs(argv) {
     const a = { mode: 'status', repos: [], codeRoot: null, home: process.env.AUTODEV_WORKTREE_HOME || null, json: false, dryRun: false };
     const rest = [...argv];
+    // A missing value must stop the run: "--home --dry-run" would otherwise link for real, into "--dry-run".
+    const value = (i, f) => {
+        if (!rest[i] || rest[i].startsWith('--')) throw new Error(`${f} needs a value`);
+        return rest[i];
+    };
     if (rest[0] && !rest[0].startsWith('--')) a.mode = rest.shift();
     for (let i = 0; i < rest.length; i++) {
         const f = rest[i];
-        if (f === '--repo') a.repos.push(rest[++i]);
-        else if (f === '--code-root') a.codeRoot = rest[++i];
-        else if (f === '--home') a.home = rest[++i];
+        if (f === '--repo') a.repos.push(value(++i, f));
+        else if (f === '--code-root') a.codeRoot = value(++i, f);
+        else if (f === '--home') a.home = value(++i, f);
         else if (f === '--json') a.json = true;
         else if (f === '--dry-run') a.dryRun = true;
         else throw new Error(`unknown flag ${f}`);
     }
+    // A relative link target is read from the link's own folder, so the home is made absolute here.
+    if (a.home) a.home = path.resolve(a.home);
     if (!['status', 'link'].includes(a.mode)) throw new Error(`unknown mode ${a.mode}`);
     return a;
 }
@@ -154,6 +162,7 @@ function main(argv) {
     const repos = [];
     for (const c of candidates) {
         const m = mainRoot(c);
+        if (!m && a.repos.length) { console.error(`worktree-home: --repo ${c} is not in a git repo`); return 2; }
         if (m && !seen.has(m.toLowerCase())) { seen.add(m.toLowerCase()); repos.push(m); }
     }
     if (!repos.length) { console.error(`worktree-home: none of ${candidates.length} candidate(s) is a git repo`); return 2; }
