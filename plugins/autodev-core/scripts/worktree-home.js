@@ -156,7 +156,7 @@ function main(argv) {
     if (!candidates.length) {
         const root = a.codeRoot || require(path.join(__dirname, 'claude-paths.js')).codeDir();
         if (!root) { console.error('worktree-home: no --repo and no code root'); return 2; }
-        candidates = reposUnder(root);
+        try { candidates = reposUnder(root); } catch (e) { console.error(`worktree-home: cannot read the code root ${root} (${e.code || e.message})`); return 2; }
     }
     const seen = new Set();
     const repos = [];

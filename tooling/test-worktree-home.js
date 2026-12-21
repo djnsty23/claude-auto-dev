@@ -77,6 +77,8 @@ try {
     check('an unknown flag exits 2', run(['status', '--bogus']).status === 2);
     check('an empty code root exits 2 (nothing scanned is never a pass)', run(['status', '--code-root', mk(ROOT, 'void')]).status === 2);
 
+    const noRoot = run(['status', '--code-root', path.join(ROOT, 'missing')]);
+    check('a code root that cannot be read exits 2 and is named', noRoot.status === 2 && /cannot read the code root .*missing/.test(noRoot.stderr), noRoot.stderr);
     // A flag with no value must stop the run: "--home --dry-run" once meant a live link into "./--dry-run".
     const eaten = run(['link', '--home', '--dry-run', '--repo', absent]);
     check('--home followed by a flag exits 2', eaten.status === 2 && /--home needs a value/.test(eaten.stderr), eaten.stdout + eaten.stderr);
