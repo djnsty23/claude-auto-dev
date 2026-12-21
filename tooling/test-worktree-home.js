@@ -77,6 +77,17 @@ try {
     check('an unknown flag exits 2', run(['status', '--bogus']).status === 2);
     check('an empty code root exits 2 (nothing scanned is never a pass)', run(['status', '--code-root', mk(ROOT, 'void')]).status === 2);
 
+    // A flag with no value must stop the run: "--home --dry-run" once meant a live link into "./--dry-run".
+    const eaten = run(['link', '--home', '--dry-run', '--repo', absent]);
+    check('--home followed by a flag exits 2', eaten.status === 2 && /--home needs a value/.test(eaten.stderr), eaten.stdout + eaten.stderr);
+    check('--home followed by a flag links nothing', !isLink(wtDir(absent)) && !fs.existsSync(path.join(ROOT, '--dry-run')));
+    for (const flag of ['--repo', '--code-root', '--home']) {
+        const t = run(['status', '--repo', absent, flag]);
+        check(`a trailing ${flag} exits 2`, t.status === 2 && t.stderr.includes(`${flag} needs a value`), t.stdout + t.stderr);
+    }
+    const stray = run(['link', '--home', HOME, '--repo', absent, '--repo', path.join(code, 'notes'), '--dry-run']);
+    check('a --repo that is no git repo exits 2 and is named', stray.status === 2 && stray.stderr.includes('notes'), stray.stdout + stray.stderr);
+
     // ---------------------------------------------------------------- dry run
     const dry = run(['link', '--home', HOME, '--code-root', code, '--dry-run', '--json']);
     check('dry run scans the 4 repos and skips the plain folder', dry.json && dry.json.scanned === 4, dry.stdout);
@@ -122,6 +133,8 @@ try {
     const again = run(['link', '--home', HOME, '--repo', absent, '--repo', empty, '--json']);
     check('a second link exits 0', again.status === 0, again.stdout + again.stderr);
     check('a second link reports already', again.json && again.json.rows.every((x) => x.action === 'already'), again.stdout);
+    check('a second link gives no reason, having left nothing', again.json && again.json.rows.every((x) => !x.why), again.stdout);
+    check('a second link prints no "linked elsewhere"', !/elsewhere/.test(run(['link', '--home', HOME, '--repo', absent]).stdout));
     check('a second link keeps the worktree', fs.existsSync(viaLink));
     check('a worktree path given as --repo resolves to its main repo once', run(['status', '--repo', path.join(wtDir(absent), 'feat-x'), '--repo', absent, '--json']).json.scanned === 1);
 
@@ -130,6 +143,12 @@ try {
     const moved = run(['link', '--home', other, '--repo', absent, '--json']);
     check('a repo linked to another home is left', moved.status === 1 && row(moved, absent).why === 'linked elsewhere', moved.stdout);
     check('...and still points at the first home', path.relative(HOME, fs.realpathSync.native(wtDir(absent))).split(path.sep)[0] !== '..');
+
+    // ---------------------------------------------------------------- a relative home means relative to the cwd, not to the link
+    const rel = repo(path.join(ROOT, 'rel'));
+    const relRun = run(['link', '--home', 'rel-home', '--repo', rel, '--json']);
+    check('a relative --home links', relRun.status === 0 && row(relRun, rel).action === 'linked', relRun.stdout + relRun.stderr);
+    check('a relative --home resolves against the cwd', isLink(wtDir(rel)) && lib.inspect(rel).state === 'linked' && path.relative(path.join(ROOT, 'rel-home'), fs.realpathSync.native(wtDir(rel))).split(path.sep)[0] !== '..');
 
     // ---------------------------------------------------------------- status and the env default
     const st = run(['status', '--code-root', code, '--json'], { AUTODEV_WORKTREE_HOME: HOME });
