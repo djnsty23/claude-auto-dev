@@ -15,6 +15,8 @@
 //       red stays in the history.
 //   node tooling/scorecard.js report --manifest <file> [--receipts <dir>] [--json]
 //       Prints every criterion's status and each aspect's score.
+//   node tooling/scorecard.js --days <n> [--json]
+//       Hands over to area-scores.js: the eight weakest areas, measured, no receipts.
 //
 // STATUSES, per criterion, from its newest receipt:
 //   PASS             fresh, populated, code unchanged, and of the required kind
@@ -221,6 +223,8 @@ function parseArgs(argv) {
 }
 
 function main(argv = process.argv.slice(2), io = { log: console.log, err: console.error }) {
+    // The eight area scores are measured on the machine, not graded from receipts.
+    if (argv[0] === '--days') return require('./area-scores').main(argv);
     const args = parseArgs(argv);
     const cmd = args._[0];
     if (!cmd || args.help || !['record', 'report'].includes(cmd) || typeof args.manifest !== 'string') {
