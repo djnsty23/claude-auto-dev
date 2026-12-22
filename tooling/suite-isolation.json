@@ -380,12 +380,12 @@
     "test-hooks-module.js": {
       "isolation": "serial",
       "reason": "audit 2026-12-08: git-write: git commit, add, worktree; profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "5cf00024381f8cb8ee3fa6e75151df75bdde2ce3236ed6ed74abc5318163426d"
+      "sha256": "65c16b5791fcc144f143e79853100774561d1f6303c4da71237aa0ac3cac3806"
     },
     "test-hooks-profile.js": {
       "isolation": "serial",
       "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "edc66ae432bb888886c1e3c03b473ad82f247c4acdc686824746ab9658197c14"
+      "sha256": "98318e49c5bac28cf04677ecc4da814f6432e60cb1f00cf57bbb1b5e25f6e2ba"
     },
     "test-idle-with-queue.js": {
       "isolation": "parallel",

@@ -200,6 +200,41 @@ const OTHER_REPO = { root: '/srv/project-b', remote: 'git@github.com:someone/pro
         check('the tally moved', log.some((l) => /redacted 1 secret\(s\) from Bash output/.test(l)), log.join(' | '));
     }
 
+    // --- 3b. a refused delete names the safe command ---------------------------
+    console.log('\n== a refused delete names the safe command');
+    {
+        const tc = on.find('tool.call', 'tool', 'Bash').hook;
+        const script = 'D:/Users/dev/.claude/scripts/safe-cleanup.js';
+        const cwd = 'D:\\Users\\dev\\code\\shop';
+        const installed = { [script]: 'else if (action === "build" && a) build(a, res);' };
+        const refusalOf = (c) => `Permission to use Bash with command ${c} has been denied.`;
+        const ask = async (command, { files = installed, deny = refusalOf(command), at = cwd } = {}) => {
+            const { $ } = fakeDollar({ cwd: at, repo: OTHER_REPO, files });
+            let ran = 0;
+            const beneath = { deny };
+            const out = await tc($, { tool: 'Bash', tool_use_id: 'd', command }, async () => { ran++; return beneath; });
+            return { out, deny, ran, same: out === beneath };
+        };
+        const named = ['rm -rf .next', 'rm -rf dist coverage', 'cd web && rm -rf .next && npm run build', 'rm -r ./packages/a/dist/', 'rm -fr "$ROOT/.next"', 'rm --recursive build', 'rm -rf .next 2>/dev/null; ls'];
+        let good = 0;
+        for (const c of named) {
+            const r = await ask(c);
+            const ok = typeof r.out.deny === 'string' && r.out.deny.startsWith(r.deny + '\n') && r.out.deny.includes(`node "${script}" build <folder>`) && r.out.result === undefined && r.ran === 1;
+            if (ok) good++;
+            check(`still refused, and names the safe command: ${c}`, ok, JSON.stringify(r.out));
+        }
+        const plain = ['rm -rf src', 'rm -rf .next src', 'rm -rf dist && rm -rf /srv/data', 'rm -rf "$DIR"', 'rm -rf dist*', 'rm -rf node_modules', 'rm -rf ~', 'rm -rf .git', 'git branch -D topic', 'git reset --hard', 'rm dist', 'rm -rf "dist', 'echo rm -rf dist'];
+        for (const c of plain) check(`refused with its own words only: ${c}`, (await ask(c)).same);
+        check('no script installed: the refusal is untouched', (await ask('rm -rf .next', { files: {} })).same);
+        check('an older script without build: the refusal is untouched', (await ask('rm -rf .next', { files: { [script]: 'worktree branch remote-branch' } })).same);
+        check('a session outside a home folder: the refusal is untouched', (await ask('rm -rf .next', { at: 'D:\\work\\shop' })).same);
+        check('a refusal that is not a permission rule is untouched', (await ask('rm -rf .next', { deny: 'PreToolUse:Bash hook error: timed out; blocking because onFailure is "block"' })).same);
+        // The scorecard reads the refusal's first words: the added line must not hide one from the count.
+        const { refusalKind } = require(path.join(ROOT, 'tooling', 'area-scores.js'));
+        check('the scorecard still counts a refusal that carries the line', typeof refusalKind === 'function' && refusalKind((await ask('rm -rf .next')).out.deny) === 'deletion' && refusalKind(refusalOf('rm -rf .next')) === 'deletion');
+        console.log(`  population: ${named.length} build-folder deletes, ${good} still refused with the line, ${plain.length} others untouched`);
+    }
+
     // --- 4. bash rules --------------------------------------------------------
     console.log('\n== decideBash');
     const win = 'D:\\work\\claude-auto-dev';

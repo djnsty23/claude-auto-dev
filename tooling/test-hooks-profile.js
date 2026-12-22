@@ -122,6 +122,24 @@ const GUARDING = [
         check(`${f} reads no plugin option (a guard the model could switch off is no guard)`, !src.includes(OPTION));
     }
 
+    // A guard that runs out of time stops the call, so its limit has to outlast
+    // a machine under load. `[measured 2026-12-22]` 268 of these stops in 30
+    // days at 5 seconds, by guards that need about 60 ms. The limit is bounded
+    // above too: a guard that hangs holds the call for all of it.
+    const guards = (c) => (c.hooks.PreToolUse || []).flatMap((g) => (g.hooks || []).map((h) => ({ matcher: g.matcher, ...h })));
+    const open = (c) => guards(c).filter((h) => h.onFailure !== 'block').map((h) => h.matcher);
+    const hasty = (c) => guards(c).filter((h) => !(h.timeout >= 15 && h.timeout <= 30)).map((h) => `${h.matcher} ${h.timeout}`);
+    check(`all ${guards(cfg).length} PreToolUse guards block when they fail or run out of time`, guards(cfg).length >= 7 && open(cfg).length === 0, open(cfg));
+    check('  and each has between 15 and 30 seconds', hasty(cfg).length === 0, hasty(cfg));
+    for (const tool of ['Read', 'Write', 'Edit', 'Bash', 'Monitor']) {
+        const over = guards(cfg).filter((h) => new RegExp(`^(?:${h.matcher})$`).test(tool));
+        check(`  and ${tool} is behind one that blocks`, over.length > 0 && over.every((h) => h.onFailure === 'block'), over);
+    }
+    const plant = (change) => { const c = JSON.parse(JSON.stringify(cfg)); change(c.hooks.PreToolUse); return c; };
+    check('  planted: a write guard set to pass on failure is reported', open(plant((p) => { p[0].hooks[0].onFailure = 'allow'; })).length === 1);
+    check('  planted: a shell guard with onFailure left out is reported', open(plant((p) => { delete p[3].hooks[1].onFailure; })).length === 1);
+    check('  planted: a limit back at 5 seconds is reported', hasty(plant((p) => { p[3].hooks[0].timeout = 5; })).length === 1);
+
     for (const group of cfg.hooks.PreToolUse || []) {
         for (const hook of group.hooks || []) {
             const arg = (hook.args || []).find((x) => /\/hooks\/[^/]+\.js$/.test(x));
