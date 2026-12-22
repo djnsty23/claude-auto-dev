@@ -32,10 +32,13 @@ const typed = (id, text, extra = {}) => ({ type: 'user', uuid: `h-${id}`, timest
 const advisorCall = (id, model) => ({ type: 'assistant', timestamp: iso(70), message: { id: `msg_adv${id}`, content: [{ type: 'server_tool_use', id: `s${id}`, name: 'advisor' }], usage: { iterations: [{ type: 'message', model: 'claude-opus-5-6' }, { type: 'advisor_message', model }] } } });
 const times = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 
+// One harness gate run: started this many minutes ago, of this many steps, [name, minutes, exit].
+const GATE = [170, 2, [['s0', 60, 0], ['s1', 40, 0]]];
+
 // Everything passes. `c` overrides one part at a time.
 function build(c = {}) {
     const home = path.join(scratch, `home${++homes}`), claude = path.join(home, '.claude');
-    const v = { turns: 40, open: 3, skills: '- autodev-core:alpha: does one thing\n- beta: does another\n- outside:gamma', rows: [], errors: [refusal('plain', 'Exit code 1')], typed: times(20, (i) => typed(i, `please look at part ${i} of the ${CANARY}`)), merged: 90, dropped: 10, github: 8, lane: 15, steps: [60, 40], pending: 0, proofs: { 'guards-refuse': true, 'away-replay': true, 'same-tests': true }, proofAge: 60, ...c };
+    const v = { turns: 40, open: 3, skills: '- autodev-core:alpha: does one thing\n- beta: does another\n- outside:gamma', rows: [], errors: [refusal('plain', 'Exit code 1')], typed: times(20, (i) => typed(i, `please look at part ${i} of the ${CANARY}`)), merged: 90, dropped: 10, github: 8, lane: 15, runs: [GATE], ghRuns: [], pending: 0, proofs: { 'guards-refuse': true, 'away-replay': true, 'same-tests': true }, proofAge: 60, ...c };
     const boundary = (n, at) => ({ type: 'system', subtype: 'compact_boundary', uuid: `c${n}`, timestamp: iso(at) });
     const turn = (n, at) => ({ type: 'assistant', timestamp: iso(at), message: { id: `msg_${n}`, content: [{ type: 'text', text: 'x' }], usage: {} } });
     const rows = [
@@ -52,8 +55,8 @@ function build(c = {}) {
     if (v.pending !== null) put(path.join(claude, 'logs', 'secret-pending.json'), JSON.stringify({ n: v.pending }));
     const locks = path.join(claude, 'autodev', 'locks'), start = NOW - 180 * MIN, end = new Date(start + v.lane * MIN).toISOString();
     put(path.join(locks, `full-gate.lock.released-${end.slice(11, 13)}${end.slice(14, 16)}`), ['1', 'widgets gate', 'class product', `meta ${JSON.stringify({ admittedUtc: new Date(start).toISOString(), cls: 'product', repo: { origin: 'github.com/acme/widgets' } })}`].join('\n'));
-    put(path.join(locks, 'full-gate.runs', 'r1.steps.jsonl'), v.steps.flatMap((m, i) => [{ event: 'start', index: i + 1, of: 2, step: `s${i}`, startUtc: iso(170) }, { event: 'end', index: i + 1, of: 2, step: `s${i}`, endUtc: iso(170 - m), exit: 0 }]).map((r) => JSON.stringify(r)).join('\n'));
-    put(path.join(home, 'gh.js'), `const a = process.argv.slice(2).join(' ');\nif (${JSON.stringify(!!v.ghDown)}) process.exit(1);\nconst out = a === 'api user' ? { login: 'acme' } : a.includes('search/issues') ? { total_count: a.includes('is:merged') ? ${v.merged} : ${v.dropped} } : a.includes('repos/acme/widgets/actions') ? { workflow_runs: [1, 2, 3].map(() => ({ created_at: ${JSON.stringify(iso(100))}, updated_at: ${JSON.stringify(iso(100 - v.github))} })) } : null;\nconsole.log(JSON.stringify(out));\n`);
+    v.runs.forEach(([ago, of, steps], n) => put(path.join(locks, 'full-gate.runs', `r${n}.steps.jsonl`), steps.flatMap(([step, m, exit], i) => [{ event: 'start', index: i + 1, of, step, startUtc: iso(ago) }, { event: 'end', index: i + 1, of, step, endUtc: iso(ago - m), exit }]).map((r) => JSON.stringify(r)).join('\n')));
+    put(path.join(home, 'gh.js'), `const a = process.argv.slice(2).join(' ');\nif (${JSON.stringify(!!v.ghDown)}) process.exit(1);\nconst out = a === 'api user' ? { login: 'acme' } : a.includes('search/issues') ? { total_count: a.includes('is:merged') ? ${v.merged} : ${v.dropped} } : a.includes('repos/acme/widgets/actions') ? { workflow_runs: ${JSON.stringify([...times(3, () => [100, v.github]), ...v.ghRuns].map(([ago, m]) => ({ created_at: iso(ago), updated_at: iso(ago - m) })))} } : null;\nconsole.log(JSON.stringify(out));\n`);
     return home;
 }
 
@@ -91,6 +94,18 @@ try {
     expectOnly('a skill set to name only is not asked for a description', build({ skills: '- autodev-core:alpha: does one thing\n- beta', overrides: { beta: 'name-only' } }), 'skills', 10, 0);
     expectOnly('the slowest of three gates counts', build({ github: 40 }), 'ci-speed', 2, 1);
 
+    // A gate that changed inside the window: only the steps it has now count.
+    const old = (of, ...names) => [900, of, names.map((n) => [n, 100, 0])];
+    expectOnly('a step the gate no longer has is not added to its length', build({ runs: [old(2, 'gone', 's1'), GATE] }), 'ci-speed', 10, 0);
+    expectOnly('a step it no longer has does not stand in for one that never passed', build({ runs: [old(2, 'gone', 's1'), [170, 2, [['s0', 60, 1]]]] }), 'ci-speed', 'unknown', 2);
+    expectOnly('a gate with fewer steps now does not borrow the old step list', build({ runs: [old(3, 'gone', 's0', 's1'), [170, 2, [['s0', 60, 1]]]] }), 'ci-speed', 'unknown', 2);
+    expectOnly('GitHub runs from earlier on the first day are outside the window', build({ ghRuns: times(5, () => [30 * 1440 + 5, 40]) }), 'ci-speed', 10, 0);
+    const cut = run(build({ ghRuns: times(5, () => [40, 40]) }), ['--days', '30', '--until', iso(50)]);
+    check('GitHub runs from later on the last day are outside the window', cut.by['ci-speed'].population.github === 3, JSON.stringify(cut.by['ci-speed'].population));
+    check('a stretch that closes after --until is not in the window', run(build(), ['--days', '30', '--until', iso(250)]).by.sessions.population.n === 0);
+    check('a stretch that closes before --until is', run(build(), ['--days', '30', '--until', iso(150)]).by.sessions.population.n === 1);
+    expectOnly('a listing with Windows line ends reads the same', build({ skills: '- autodev-core:alpha: does one thing\r\n- beta\r\n- outside:gamma\r\n' }), 'skills', 5, 1);
+
     const down = run(build({ ghDown: true }));
     check('one source down: its areas are unknown, exit 2', down.exit === 2 && down.by['one-pr'].score === 'unknown' && down.by['ci-speed'].score === 'unknown' && down.by.skills.score === 10, down.scores);
     const both = run(build({ ghDown: true, pending: 4 }));
@@ -126,6 +141,16 @@ try {
     const people = run(build({ typed: [typed(1, 'look at this'), typed(2, 'ok', { isMeta: true }), typed(3, 'ok', { origin: { kind: 'peer' } }), typed(4, '<system-reminder>note</system-reminder>go')] })).by.questions;
     check('only typed messages count, and a reminder around a go-ahead is stripped', people.population.n === 2 && people.population.approvals === 1, JSON.stringify(people.population));
 
+    const says = (...texts) => run(build({ typed: texts.map((t, i) => typed(i, t)) })).by.questions.population;
+    const work = says('a bug in login.ts', 'all tests are failing', 'go to the pricing page', 'merge conflict in main', 'both pages are broken', '1 more thing', '1,200 rows are missing', 'ship date is wrong', 'yes, but the button that opens the panel is still in the wrong place');
+    check('a short message that says what is wrong is not an approval', work.n === 9 && work.approvals === 0, JSON.stringify(work));
+    const nods = says('Yes', 'yes, deploy it', 'go ahead.', 'ok, merge it', 'a', '1', 'all', 'A, the first one', 'go', 'go with B', 'merge 12 when green', 'merge both PRs', 'keep going', 'approved');
+    check('a go-ahead is, also when it names what is approved', nods.n === 14 && nods.approvals === 14, JSON.stringify(nods));
+
+    for (const days of ['Infinity', '1e9', '0', 'x']) {
+        const bad = spawnSync(process.execPath, [SUBJECT, '--days', days], { encoding: 'utf8', windowsHide: true });
+        check(`--days ${days} is an argument error, exit 2`, bad.status === 2 && bad.stderr.startsWith('area-scores: --days'), `exit ${bad.status}`);
+    }
     check('an unknown flag exits 2', spawnSync(process.execPath, [SUBJECT, '--dayz', '7'], { encoding: 'utf8', windowsHide: true }).status === 2);
     const hand = run(build({ pending: 1 }), ['--days', '30'], path.join(__dirname, 'scorecard.js'));
     check('scorecard.js --days hands over with the same verdict', hand.exit === 1 && hand.scores === except('leaks', 0), `exit ${hand.exit}, ${hand.scores}`);
@@ -134,4 +159,4 @@ try {
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
-process.exitCode = fail || pass < 25 ? 1 : 0;
+process.exitCode = fail || pass < 40 ? 1 : 0;

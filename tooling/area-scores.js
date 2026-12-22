@@ -62,12 +62,14 @@ function parseArgs(argv, home = os.homedir()) {
         const a = argv[i], name = a.replace(/^--/, '');
         if (a === '--json') o.json = true;
         else if (a === '--help' || a === '-h') o.help = true;
-        else if (a === '--days') { o.days = Number(argv[++i]); if (!(o.days > 0)) return { error: '--days needs a number above 0' }; }
+        else if (a === '--days') { o.days = Number(argv[++i]); }
         else if (a === '--until') { o.until = Date.parse(argv[++i]); if (!Number.isFinite(o.until)) return { error: '--until needs a date' }; }
         else if (a.startsWith('--') && PATH_FLAGS.includes(name)) { o[name] = argv[++i]; if (!o[name]) return { error: `${a} needs a value` }; }
         else return { error: `unknown argument ${a}` };
     }
     o.since = o.until - o.days * DAY;
+    // Also false for Infinity, and for a window that starts before the first date there is.
+    if (!(o.days > 0) || Number.isNaN(new Date(o.since).getTime())) return { error: '--days needs a number above 0 and not too large' };
     return { opts: o };
 }
 
@@ -159,8 +161,16 @@ function scanFile(file, needles, onHit) {
 
 const NEEDLES = ['"compact_boundary"', '"type":"assistant"', '"is_error":true', '"kind":"human"', '"skill_listing"', '"name":"advisor"', '"type":"advisor_message"'];
 const DELETION = /(?:^|[\s;&|(`"'])(?:rm\s+(?:-\w*[rR]|--recursive)|rmdir\b|rimraf\b|del\s+\/|git\s+clean\b|git\s+checkout\s+(?:--|\.)|git\s+restore\s|git\s+reset\s+--hard|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|find\s[^\n]*-delete\b|remove-item\b)/i;
-// The whole message, or nothing but politeness after the go-ahead.
-const APPROVES = /^(yes|yep|ok(ay)?|go( ahead| on)?|continue|do it|proceed|sure|keep going|1|a|both|all|approved|merge|ship)\b.{0,40}$/i;
+// A short message that approves. After a plain go-ahead, up to 40 characters may name what
+// is approved ("yes, deploy it"). A word that also opens ordinary work counts only in the
+// shape of an answer: "all" or "A, the first one", not "all tests are failing". "merge 12"
+// or "merge it", not "merge conflict in main". "go" or "go with B", not "go to the page".
+const APPROVES = new RegExp('^(?:' + [
+    '(?:yes|yep|ok(?:ay)?|sure|approved|go (?:ahead|on)|keep going|continue|proceed|do it)\\b',
+    '(?:1|a|both|all|go)(?=[\\s.!]*$|[,.:]\\s|\\s·|\\s(?:please|thanks|now|then)\\b)',
+    'go(?= with\\b)',
+    '(?:merge|ship)(?=[\\s.!]*$|,\\s| (?:it|them|both|all|and deploy|now|please|(?:the )?prs?|#?\\d+)\\b)',
+].join('|') + ').{0,40}$', 'i');
 
 const textOf = (c) => (typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filter((x) => x && x.type === 'text').map((x) => x.text || '').join(' '));
 
@@ -184,7 +194,7 @@ function refusalKind(text) {
 
 function skillShare(listing, own, nameOnly) {
     let n = 0, described = 0;
-    for (const row of listing.split('\n')) {
+    for (const row of listing.split(/\r?\n/)) {
         const m = /^- ([\w-]+(?::[\w-]+)?)(?: \([^)]*\))?(: .+)?$/.exec(row);
         if (!m || nameOnly.has(m[1]) || !(/^autodev-/.test(m[1]) || own.has(m[1]))) continue;
         n++;
@@ -203,7 +213,7 @@ function readTranscripts(o) {
     const first = (key) => (seen.has(key) ? false : (seen.add(key), true));
     for (const file of files) {
         let gap = null, ids = new Set(), best = null;
-        const close = () => { if (gap && inside(gap.ts)) r.gaps.push(gap); gap = null; };
+        const close = (ts) => { if (gap && inside(gap.ts) && inside(ts)) r.gaps.push(gap); gap = null; };
         const onHit = (i, line) => {
             if (i === 1) {
                 if (!file.main || !gap) return;
@@ -219,7 +229,7 @@ function readTranscripts(o) {
                 if (j.subtype !== 'compact_boundary') return;
                 // The gap that ends here is complete. One still open at the end of the
                 // file is not a distance between two shortenings, so it is dropped.
-                close();
+                close(j.timestamp);
                 ids = new Set();
                 gap = first('c' + j.uuid) ? { ts: j.timestamp, turns: 0 } : null;
             } else if (i === 2) {
@@ -269,12 +279,13 @@ function gh(o, args) {
     try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
+const ghRange = (o) => [o.since, o.until].map((t) => `${new Date(t).toISOString().slice(0, 19)}Z`).join('..');
+
 // Closed pull requests of the signed-in owner, merged and not. Two counts, no names.
 function pullRequests(o) {
     const me = gh(o, ['api', 'user']);
     if (!me || !me.login) return null;
-    const range = `${new Date(o.since).toISOString().slice(0, 19)}Z..${new Date(o.until).toISOString().slice(0, 19)}Z`;
-    const count = (q) => { const j = gh(o, ['api', '-X', 'GET', 'search/issues', '-f', `q=user:${me.login} is:pr ${q} closed:${range}`, '-f', 'per_page=1']); return j && Number.isInteger(j.total_count) && !j.incomplete_results ? j.total_count : null; };
+    const count = (q) => { const j = gh(o, ['api', '-X', 'GET', 'search/issues', '-f', `q=user:${me.login} is:pr ${q} closed:${ghRange(o)}`, '-f', 'per_page=1']); return j && Number.isInteger(j.total_count) && !j.incomplete_results ? j.total_count : null; };
     const merged = count('is:merged'), dropped = count('is:closed is:unmerged');
     return merged === null || dropped === null ? null : { merged, dropped };
 }
@@ -284,9 +295,12 @@ function githubGate(o, repo) {
     if (!repo) return null;
     const mins = [];
     for (let page = 1; page <= 10; page++) {
-        const j = gh(o, ['api', '-X', 'GET', `repos/${repo}/actions/workflows/${o.workflow}/runs`, '-f', 'status=success', '-f', 'per_page=100', '-f', `page=${page}`, '-f', `created=${new Date(o.since).toISOString().slice(0, 10)}..${new Date(o.until).toISOString().slice(0, 10)}`]);
+        const j = gh(o, ['api', '-X', 'GET', `repos/${repo}/actions/workflows/${o.workflow}/runs`, '-f', 'status=success', '-f', 'per_page=100', '-f', `page=${page}`, '-f', `created=${ghRange(o)}`]);
         if (!j || !Array.isArray(j.workflow_runs)) return null;
-        for (const r of j.workflow_runs) mins.push((Date.parse(r.updated_at) - Date.parse(r.created_at)) / 6e4);
+        for (const r of j.workflow_runs) {
+            const at = Date.parse(r.created_at);
+            if (at >= o.since && at < o.until) mins.push((Date.parse(r.updated_at) - at) / 6e4);
+        }
         if (j.workflow_runs.length < 100) break;
     }
     return { mins };
@@ -303,28 +317,35 @@ function laneGate(o) {
 }
 
 // The harness gate's length: the sum of each step's median green time. A step with no
-// green run in the window leaves the sum unknown.
+// green run in the window leaves the sum unknown. Only the steps the gate has now count:
+// for each place in the chain the newest name seen there, read from runs as long as the
+// newest run. A step that left the gate would add its time, or fill in for a missing one.
 function harnessGate(o) {
     let names;
     try { names = fs.readdirSync(path.join(o.locks, 'full-gate.runs')).filter((f) => f.endsWith('.steps.jsonl')); } catch { return null; }
-    const green = new Map();
-    let of = 0, latest = '';
+    const green = new Map(), places = [];
     for (const f of names) {
         const started = new Map();
         for (const l of fs.readFileSync(path.join(o.locks, 'full-gate.runs', f), 'utf8').split('\n')) {
             let e;
             try { e = JSON.parse(l); } catch { continue; }
-            if (e.event === 'start') started.set(e.index, e);
+            if (e.event === 'start') {
+                started.set(e.index, e);
+                const at = Date.parse(e.startUtc);
+                if (at < o.until) places.push({ at, of: e.of, index: e.index, step: e.step });
+            }
             else if (e.event === 'end' && started.has(e.index)) {
                 const at = Date.parse(e.endUtc);
                 if (!(at >= o.since && at < o.until)) continue;
-                if (e.endUtc > latest) { latest = e.endUtc; of = e.of; }
                 if (e.exit === 0) green.set(e.step, [...(green.get(e.step) || []), (at - Date.parse(started.get(e.index).startUtc)) / 6e4]);
             }
         }
     }
-    if (!of || green.size < of) return { min: null, steps: green.size, of };
-    return { min: [...green.values()].reduce((s, a) => s + median(a), 0), steps: green.size, of };
+    places.sort((a, b) => a.at - b.at);
+    const of = places.length ? places[places.length - 1].of : 0;
+    const now = new Set(new Map(places.filter((p) => p.of === of).map((p) => [p.index, p.step])).values());
+    const timed = [...now].filter((step) => green.has(step));
+    return { min: of && timed.length === of ? timed.reduce((sum, step) => sum + median(green.get(step)), 0) : null, steps: timed.length, of };
 }
 
 // The scanner's own count of findings nobody sorted. Its silence means none only when
