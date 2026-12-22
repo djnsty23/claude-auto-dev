@@ -1,5 +1,8 @@
 # RESUME — Codex overnight audit split session, 2026-09-09
 
+> Dated record from September 2026, kept for its evidence. It is not the current state: read `CLAUDE.md`,
+> `CHANGELOG.md` and the open pull requests.
+
 Worktree `suspicious-turing-04a310`, branches `codex/audit-1-fixes` .. `codex/audit-4-mission-store`, base `origin/main` 097d13f. Context depth passed 300k mid-gate; this session stops here.
 
 ## Done, and how each was verified

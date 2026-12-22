@@ -2,7 +2,7 @@
 
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-Plugin-blueviolet)](https://claude.ai/code)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-8.170.0-blue.svg)](https://github.com/djnsty23/claude-auto-dev/releases)
+[![Version](https://img.shields.io/github/v/tag/djnsty23/claude-auto-dev?label=version)](https://github.com/djnsty23/claude-auto-dev/tags)
 
 **Autonomous development workflow for Claude Code.** Say what you want to build — Claude handles the rest.
 
@@ -77,7 +77,7 @@ without touching it.
 | `framework radar` | Research the agent-development ecosystem and execute measured experiments |
 | `auto` | Work through all pending stories autonomously |
 | `auto iterate` | Convergence loop: brainstorm → fix → re-scan until clean |
-| `audit` | 7-agent parallel quality audit |
+| `audit` | Parallel quality audit across specialised agents |
 | `review` | Runs `/code-review`, then this project's own checks |
 | `ship` | Build, test, review, deploy, verify |
 | `scan it` / `qa` | Live site QA (visual + a11y + console), through `prove` |
@@ -172,7 +172,9 @@ execution, mutation measures verification.** A function can be entered on every 
 while nothing asserts anything about it.
 
 ```bash
-npm test                  # every suite, then validate. The gate.
+npm run gate              # THE GATE: npm test, then twelve more checks
+npm run gate:fast         # cheap steps and touched suites, enough to merge a PR
+npm test                  # every suite, then validate. Step 1 of the gate.
 npm run check:hooks       # wired hooks no suite drives — a hard gate in validate
 npm run check:functions   # functions never entered (~20s)
 npm run check:vacuity <subject.js> <suite.js>   # code no assertion depends on
@@ -314,7 +316,8 @@ prd.json                    # Tasks and sprint history
 .claude/screenshots/        # Visual verification output
 ```
 
-Tasks use `passes: null` (pending), `true` (done), or `"deferred"`.
+Tasks use `passes`: `null` (pending), `true` (done), `false` (failed, retry), `"deferred"` (decided not
+to do) or `"needs-setup"` (waits for a person).
 
 **Global:** `~/.claude/auto-dev-memory.db` — the `autodev-memory` SQLite store.
 It deliberately lives outside the plugin so uninstalling does not delete your
