@@ -204,8 +204,8 @@ const OTHER_REPO = { root: '/srv/project-b', remote: 'git@github.com:someone/pro
     console.log('\n== a refused delete names the safe command');
     {
         const tc = on.find('tool.call', 'tool', 'Bash').hook;
-        const script = 'D:/Users/dev/.claude/scripts/safe-cleanup.js';
-        const cwd = 'D:\\Users\\dev\\code\\shop';
+        const script = 'D:/Users/someone/.claude/scripts/safe-cleanup.js';
+        const cwd = 'D:\\Users\\someone\\code\\shop';
         const installed = { [script]: 'else if (action === "build" && a) build(a, res);' };
         const refusalOf = (c) => `Permission to use Bash with command ${c} has been denied.`;
         const ask = async (command, { files = installed, deny = refusalOf(command), at = cwd } = {}) => {
