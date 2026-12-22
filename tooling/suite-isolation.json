@@ -172,12 +172,12 @@
     },
     "test-coordinator-write-guard.js": {
       "isolation": "parallel",
-      "reason": "reviewed 2026-12-01: every real git call (init, config, checkout) targets hooked/ or bare-push/ under its own mkdtemp fixture; every other git and npm command is a string inside a hook payload, never run; each child gets CLAUDE_CONFIG_DIR, TEMP and TMP inside the fixture and its own role file; the hook writes nothing",
+      "reason": "re-reviewed 2026-12-22 after the push-shape section, which only hands command text to the hook: every real git call (init, config, checkout) targets hooked/ or bare-push/ under its own mkdtemp fixture; every other git and npm command is a string inside a hook payload, never run; each child gets CLAUDE_CONFIG_DIR, TEMP and TMP inside the fixture and its own role file; the hook writes nothing",
       "accepted": [
         "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am (a fixture repo is initialised; every call must target it)",
         "npm: spawns npm"
       ],
-      "sha256": "c8b009ae1fefc79a2f3e0fd110e528e095f3cf46aad3f32adc05d0cacb936c0b"
+      "sha256": "c93ce046b2f83d7874f30e2e36fcbc88fe1d61f4fb6e50dfbb21643457fccd05"
     },
     "test-cpu-telemetry.js": {
       "isolation": "parallel",
