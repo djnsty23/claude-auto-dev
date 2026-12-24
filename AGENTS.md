@@ -105,10 +105,10 @@ generation time over the rules on disk:
 
 | variant | bytes | dated claims kept |
 |---|---|---|
-| A  full body | 127,163 | 16 of 16 |
-| B  description + first paragraph + dated PARAGRAPHS + Never/Always ← emitted | 21,428 | 16 of 16 |
-| B′ same, but dated LINES instead of paragraphs | 15,856 | 0 of 16 |
-| C  description only | 7,250 | 0 of 16 |
+| A  full body | 108,597 | 12 of 12 |
+| B  description + first paragraph + dated PARAGRAPHS + Never/Always ← emitted | 19,483 | 12 of 12 |
+| B′ same, but dated LINES instead of paragraphs | 15,464 | 0 of 12 |
+| C  description only | 7,250 | 0 of 12 |
 
 ### rule-ab-testing
 
@@ -202,15 +202,9 @@ Full text: `plugins/autodev-core/skills/rule-design-system/SKILL.md`
 A wrong fix costs one cycle; a wrong diagnosis costs every cycle until someone questions the premise. Reproduce before explaining, suspect the frame before inventing a mechanism, and attribute a failure before repairing it. Load before proposing any cause, fix, or explanation.
 
 **A wrong fix costs one cycle. A wrong diagnosis costs every cycle until someone
-questions the premise.** That asymmetry is the whole reason this is a first-class
-rule and not a footnote: repeated QA rounds are almost never caused by sloppy
-edits, they are caused by a confident explanation nobody re-examined.
-
-**The incident.** `[measured 2026-08-27]` A session read the header of a migration
-dated six weeks earlier, which described a data-in-git problem in the present
-tense **as of that date**, and concluded the problem was present now. It wrote a
-brief, a repo document and a memory file all asserting a stalled migration, then
-handed an agent a backfill to run.
+questions the premise.** The usual failure is sound reasoning on an unexamined frame: one
+machine, one state, one suite, one shape. Before you present a cause, confirm every rule
+below that applies to it.
 
 Full text: `plugins/autodev-core/skills/rule-diagnosis/SKILL.md`
 
@@ -231,35 +225,10 @@ Full text: `plugins/autodev-core/skills/rule-file-organization/SKILL.md`
 
 Ways a gate or test proves nothing while looking decisive: grading a copy of itself, passing on emptiness, a canary firing for the wrong reason, a summary read as a verdict, a probe pointed at the wrong invocation. Load before writing a gate, a mutation harness, or any check guarding generated output.
 
-These failure modes were hit independently by two sessions on the same day,
-working on unrelated problems — a mutation harness for a token generator, and a
-test-vacuity sweep across a plugin marketplace. Both arrived here the hard way.
-Each one produces a **green result that means nothing**, and each is invisible
-from the summary line.
-
-`[measured 2026-09-01]` A new feature collapsed anonymous rows out of a report,
-and its safety property was that a row which can be acted on is never collapsed.
-Two filters implement that: one selects the rows to hide, one selects the rows to
-keep. The mutation emptied the FIRST filter, the suite went red, and that looked
-like confirmation. It was not. The failure was the count assertion noticing 5
-where it expected 4. **The safety assertion passed**, because the filter that
-actually protects those rows had not been touched. Mutating the second filter
-instead failed the safety assertion and its control together, which is the real
-check.
-
-`[measured 2026-09-09]` Node 24.19.0 on macOS, 1,048,576 expected bytes:
-immediate exit delivered 65,536 pipe bytes; natural completion and a write
-callback each delivered all 1,048,576. All three variants exited 0 and all file
-controls were complete. See the [platform contract](https://nodejs.org/api/process.html#a-note-on-process-io);
-Linux and Windows were not executed in this control.
-
-`[measured 2026-09-03]` A pricing page shipped a grid declaring 5 items in
-`coinPacks.ts` against 4 columns in a Tailwind class in `Pricing.tsx`, so the
-last row held one stranded cell at every breakpoint. Its layout suite at the
-time asserted only a per-element floor (every control at least 44px) and a
-page-level absence (no horizontal scroll). Both passed, correctly. `/pricing`
-was in the route list and carried two dedicated tests, so coverage was never
-the gap.
+Each failure below produces a **green result that means nothing**, invisible from the
+summary line. Work through the sections in order when writing a gate. Before shipping
+one, go through every rule here again and confirm it against evidence you read: these
+rules are the ship checklist.
 
 Full text: `plugins/autodev-core/skills/rule-gate-integrity/SKILL.md`
 
