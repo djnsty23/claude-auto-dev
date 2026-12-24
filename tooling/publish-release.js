@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// publish-release.js: the only path that moves `stable`, bound to a gate receipt.
+// publish-release.js: the only path that moves `stable`, bound to a full gate.
 //
 // Installs pin to the stable branch, so moving it is what ships a version, and
 // stable must equal the release tag's commit. A GitHub ruleset refuses every
@@ -12,12 +12,16 @@
 //      says <version>
 //   2. that commit is on origin/main (it landed through a pull request)
 //   3. origin/stable is an ancestor of it (stable only moves forward)
-//   4. the gate receipt proves that commit's tree: it passes merge-lock's
-//      receiptProblem() with full for --head (default the tag commit), so a
-//      wrapped gate:fast run is refused here, and --head has the
-//      same tree as the tag commit. A rebase merge rewrites the SHA, never the
-//      tree, so the full gate on the release PR's frozen candidate (bump.js
-//      step 3) binds the release.
+//   4. a full gate proves that commit's tree, given in exactly one of two ways:
+//      --ci-run ID, the usual one: a green push or workflow_dispatch run of
+//      .github/workflows/ci.yml on exactly that tree. ci-run-proof.js reads the
+//      run and its jobs from GitHub and names every reason it does not count.
+//      The push run of the merged release commit is that run (bump.js step 4).
+//      --gate-receipt FILE, the fallback: the log of `npm run gate -- --here`. It
+//      passes merge-lock's receiptProblem() with full for --head (default the tag
+//      commit), so a wrapped gate:fast run is refused, and --head has the same
+//      tree as the tag commit. A rebase merge rewrites the SHA, never the tree,
+//      so a gate on the release PR's frozen candidate binds the release.
 //   5. the tag is absent on the remote, or already this exact tag object
 //
 // Then one atomic push over SSH with the deploy key creates the tag and moves
@@ -30,6 +34,7 @@
 // trust-on-first-use prompt.
 //
 // Run:
+//   node tooling/publish-release.js --version 8.193.0 --ci-run RUN_ID [--dry-run] [--no-activate]
 //   node tooling/publish-release.js --version 8.193.0 --gate-receipt FILE [--head SHA] [--dry-run] [--no-activate]
 //   options: --key PATH (default ~/.ssh/claude-auto-dev-publish, or AUTODEV_PUBLISH_KEY)
 //            --repo owner/name (default from package.json)
@@ -43,6 +48,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { activateRelease } = require('./activate-release.js');
+const { proveRun } = require('./ci-run-proof.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
@@ -61,7 +67,7 @@ function parseArgs(argv) {
         if (k === '--dry-run') a.dryRun = true;
         else if (k === '--no-activate') a.noActivate = true;
         else if (k === '--help' || k === '-h') a.help = true;
-        else if (['--version', '--gate-receipt', '--head', '--key', '--repo'].includes(k)) a[k.slice(2).replace(/-(.)/g, (_, c) => c.toUpperCase())] = argv[++i];
+        else if (['--version', '--gate-receipt', '--ci-run', '--head', '--key', '--repo'].includes(k)) a[k.slice(2).replace(/-(.)/g, (_, c) => c.toUpperCase())] = argv[++i];
         else a.unknown = k;
     }
     return a;
@@ -76,7 +82,8 @@ function repoSlug() {
 }
 
 /**
- * Pure: the refusal reasons for the facts gathered from git and the receipt.
+ * Pure: the refusal reasons for the facts gathered from git and the proof: ciProblems
+ * for a --ci-run (every reason it does not count), else the receipt and its head.
  * An empty list means publish. `already` means the remote already holds it.
  */
 function judge(f) {
@@ -86,7 +93,8 @@ function judge(f) {
         if (f.versionAtCommit !== f.version) no.push(`VERSION at ${f.commit} says ${f.versionAtCommit || 'nothing'}, not ${f.version}`);
         if (!f.onMain) no.push(`${f.commit} is not on origin/main: merge the release PR first, then tag the merged commit`);
         if (!f.stableIsAncestor) no.push(`origin/stable ${f.stable || '(unread)'} is not an ancestor of ${f.commit}: stable only moves forward`);
-        if (f.receiptProblem) no.push(f.receiptProblem);
+        if (f.ciProblems) no.push(...f.ciProblems);
+        else if (f.receiptProblem) no.push(f.receiptProblem);
         else if (!f.headTree || f.headTree !== f.commitTree) no.push(`the receipt proves ${f.head} with tree ${f.headTree || '(unknown)'}, but ${f.commit} has tree ${f.commitTree}`);
         if (f.remoteTag && f.remoteTag !== f.tagObject) no.push(`the remote already has v${f.version} as ${f.remoteTag}, not this tag ${f.tagObject}: a release tag is never replaced`);
     }
@@ -95,7 +103,8 @@ function judge(f) {
 }
 
 /** Live and read-only: everything judge() needs. Returns { facts } or { error }. */
-function gather({ version, gateReceipt, head }) {
+function gather(a, repo) {
+    const { version } = a;
     const fetch = git('fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main', '+refs/heads/stable:refs/remotes/origin/stable');
     if (fetch.code !== 0) return { error: `git fetch origin failed: ${fetch.err.split('\n').pop()}` };
     const tagRef = `refs/tags/v${version}`;
@@ -117,11 +126,32 @@ function gather({ version, gateReceipt, head }) {
         if (ref === tagRef) f.remoteTag = sha;
     }
     f.stableIsAncestor = Boolean(f.stable) && git('merge-base', '--is-ancestor', f.stable, f.commit).code === 0;
-    f.head = String(head || f.commit).toLowerCase();
-    f.receiptProblem = releaseReceiptProblem(gateReceipt, f.head);
-    const ht = git('rev-parse', '--verify', '--quiet', `${f.head}^{tree}`);
-    f.headTree = ht.code === 0 ? ht.out : null;
-    return { facts: f };
+    const p = proofFacts(a, f.commit, repo);
+    return p.error ? { error: p.error } : { facts: { ...f, ...p } };
+}
+
+/** What judge() needs to know about the full gate: { ciProblems }, { head, headTree, receiptProblem } or { error }. */
+function proofFacts({ ciRun, gateReceipt, head }, commit, repo, prove = proveRun) {
+    if (ciRun !== undefined) {
+        const r = prove({ repo, id: ciRun, commit });
+        if (r.error || !Array.isArray(r.refusals)) return { error: `could not read CI run ${ciRun}: ${r.error || 'no verdict'}` };
+        return { ciProblems: r.refusals };
+    }
+    const h = String(head || commit).toLowerCase();
+    const ht = git('rev-parse', '--verify', '--quiet', `${h}^{tree}`);
+    return { head: h, headTree: ht.code === 0 ? ht.out : null, receiptProblem: releaseReceiptProblem(gateReceipt, h) };
+}
+
+/** null when the arguments name exactly one proof of the full gate, else why not. */
+function proofArgProblem(a) {
+    const asked = ['ciRun', 'gateReceipt'].filter((k) => Object.hasOwn(a, k));
+    if (asked.length !== 1) {
+        return `${asked.length ? 'only one of ' : ''}--ci-run ID or --gate-receipt FILE is required: `
+            + 'the ci.yml run of the release commit on GitHub (gh run list --workflow ci.yml --commit <sha>), or the log of a full gate run here';
+    }
+    if (!a[asked[0]]) return `${asked[0] === 'ciRun' ? '--ci-run' : '--gate-receipt'} needs a value`;
+    if (asked[0] === 'ciRun' && a.head) return '--head goes with --gate-receipt. A CI run names its own commit';
+    return null;
 }
 
 /** GitHub's SSH host keys, read over authenticated HTTPS, as a known_hosts file. */
@@ -150,11 +180,12 @@ function main() {
     }
     if (a.unknown) { console.error(`publish-release: unknown argument ${a.unknown}`); return 1; }
     if (!VERSION_RE.test(a.version || '')) { console.error('publish-release: --version X.Y.Z is required'); return 1; }
-    if (!a.gateReceipt) { console.error('publish-release: --gate-receipt FILE is required: the gate log of the release candidate'); return 1; }
+    const badProof = proofArgProblem(a);
+    if (badProof) { console.error(`publish-release: ${badProof}`); return 1; }
     const repo = a.repo || repoSlug();
     const key = a.key || process.env.AUTODEV_PUBLISH_KEY || path.join(os.homedir(), '.ssh', 'claude-auto-dev-publish');
 
-    const g = gather(a);
+    const g = gather(a, repo);
     if (g.error) { console.error(`publish-release: ${g.error}`); return 2; }
     const f = g.facts;
     const verdict = judge(f);
@@ -205,13 +236,13 @@ function activateStep(a, activate = activateRelease) {
     return 3;
 }
 
-/** The release bar: a full gate receipt for a 40-hex head, never a wrapped gate:fast run. */
+/** The local release bar: a full gate receipt for a 40-hex head, never a wrapped gate:fast run. */
 function releaseReceiptProblem(gateReceipt, head) {
     if (!SHA_RE.test(head)) return `--head ${head} is not a 40-hex sha`;
     const { receiptProblem } = require(path.join(ROOT, 'plugins', 'autodev-core', 'scripts', 'merge-lock.js'));
     return receiptProblem(gateReceipt, head, { full: true });
 }
 
-module.exports = { judge, parseArgs, releaseReceiptProblem, activateStep };
+module.exports = { judge, parseArgs, proofFacts, proofArgProblem, releaseReceiptProblem, activateStep };
 
 if (require.main === module) process.exitCode = main();

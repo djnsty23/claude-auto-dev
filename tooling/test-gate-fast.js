@@ -59,7 +59,7 @@ const mk = (...a) => { const d = tree(...a); trees.push(d); return d; };
     check('a clean partial run states the ratio', /1 of 2 gate steps ran\. 1 DEFERRED\./.test(r.out), r.out);
     check('a clean partial run names the step it skipped', /DEFERRED\s+test\b/.test(r.out), r.out);
     check('a clean partial run says it is not the gate', /THIS IS NOT THE GATE/.test(r.out), r.out);
-    check('a clean partial run points at the full gate', /npm run gate\s+\(all 2 steps\)/.test(r.out), r.out);
+    check('a clean partial run points at the full gate', /ci\.yml run on GitHub \(all 2 steps\)/.test(r.out), r.out);
 }
 
 // -- 2. It can FAIL -----------------------------------------------------------

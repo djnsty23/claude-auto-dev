@@ -3,6 +3,35 @@
 Non-obvious choices, and where the work that implements them actually landed.
 One entry per decision, newest first.
 
+## 2026-12-24: a release is proven by its GitHub run, and the local full gate runs only when asked
+
+The full gate ran on the operator's own machine once per release. It took the
+machine for most of an hour and repeated work GitHub already does on every push
+to main. Three gate steps were missing from `ci.yml`: `check:probe-shapes`,
+`check:skill-plugin-root` and `check:conflict-markers`. A fourth,
+`check:hook-parse`, ran there as a shell loop of its own.
+
+`ci.yml` now runs every step of `gate:chain` as its own `npm` command.
+`tooling/test-ci-run-proof.js` takes the list from package.json, so a step added
+to the gate and not to CI is red. `publish-release.js --ci-run <id>` accepts such a
+run in place of a receipt, judged by `tooling/ci-run-proof.js`. It reads the run
+and its jobs from GitHub and refuses unless the repository, workflow, event,
+result, tree, six jobs and gate steps all hold.
+
+**Why the tree and not the SHA.** A rebase merge rewrites the SHA and never the
+tree. The merged release commit gets its own push run, so in practice both match.
+
+**Why a pull_request run never counts.** It runs Linux only, on a merge commit
+that nobody releases.
+
+**Why a plain `npm run gate` exits 2.** Old briefs and habit still type it. It says
+where the full test runs, starts nothing and gives no verdict, so its log is no
+receipt. `npm run gate -- --here` runs it on this machine, and `--gate-receipt`
+still takes that log when GitHub cannot run one.
+
+A release from a tree older than this entry cannot use `--ci-run`: its `ci.yml`
+does not run every gate step, and the refusal names the ones it lacks.
+
 ## 2026-10-29: a preview-only surface merges on a "preview" fast-lane profile, scoped at the base
 
 Product owners asked for a lane for preview-only surfaces, such as an unlisted,

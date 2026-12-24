@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * check-hook-parse.js - every hook file parses under `node --check`, as CI checks it.
+ * check-hook-parse.js - every hook file parses under `node --check`. The gate and CI both run it.
  *
- * WHY. CI runs `for f in plugins/*\/hooks/*.js; do node --check "$f"; done` and
+ * WHY. CI ran `for f in plugins/*\/hooks/*.js; do node --check "$f"; done` and
  * the local gate had no equivalent, so "the gate is green" and "CI is green" were
  * claims about different checks. A hook ships into someone else's session, and a
  * syntax error there kills their turn on every event it is wired to. Most hooks
@@ -28,7 +28,7 @@ const { spawnSync } = require('child_process');
 const argv = process.argv.slice(2);
 if (argv.includes('--help') || argv.includes('-h')) {
     console.log('usage: node tooling/check-hook-parse.js [--root <dir>]');
-    console.log('Runs `node --check` over plugins/*/hooks/*.js, the same loop CI runs.');
+    console.log('Runs `node --check` over plugins/*/hooks/*.js, in the gate and in CI.');
     console.log('Exit 0 all parse, 1 a file does not, 2 no verdict (no files, or node could not run).');
     process.exitCode = 0;
     return;

@@ -241,8 +241,8 @@ code captured to a FILE because `$?` after a pipe is the pipe's:
 
 **Three steps are 99.43% of it — each one a full pass over the suites — and the
 rest are seconds together.** So `gate:fast` runs the cheap ones, and
-`npm run gate` still runs everything. The shape is what the split rests on, and
-the figures are not: this table said TWO steps and 99.46% on 2026-09-08, before
+`npm run gate -- --here` still runs everything. The shape is what the split rests
+on, and the figures are not: this table said TWO steps and 99.46% on 2026-09-08, before
 `check:coverage` joined the chain, and nothing announced the change. Re-time
 before quoting a share.
 
@@ -255,9 +255,9 @@ grows with the script count — 7.8 s on 2026-09-08, 12.7 s here at a lower load
 
 **`[stated 2026-10-17]` `gate:fast` is the merge bar, never the release bar.** An
 ordinary PR merges on a wrapped `gate:fast` run after its rebase. The full gate
-runs once on the release candidate, and `publish-release.js` refuses any other
-receipt (docs/decisions.md, 2026-10-17). Its exit 0 means "the steps it ran are
-clean", never "the gate passed".
+runs on GitHub on every push to main, and `publish-release.js` takes that run or a
+local full receipt, nothing less (docs/decisions.md, 2026-12-24). Its exit 0 means
+"the steps it ran are clean", never "the gate passed".
 
 **`gate:fast` IS NOT THE GATE, and it says so on every run — including a clean
 one.** It prints what it ran, what it DEFERRED, and a summary line counting the
@@ -265,8 +265,8 @@ steps that ran against the steps in the gate chain, then the number deferred. A
 partial run that renders like a complete one is precisely the false green this
 file exists to prevent, so silence is not available to it; the other steps
 already print their population on a clean run for the same reason. **Nothing was
-dropped and no existing name changed meaning** — a session running
-`npm run gate` from memory still gets every step.
+dropped.** A session running `npm run gate` from memory got every step until
+2026-12-24. Since then it is told where the full gate runs, and exits 2.
 
 It is a script and not a second `&&` chain, for three reasons the chain itself
 demonstrates. `&&` short-circuits, so a red step hides every step behind it.

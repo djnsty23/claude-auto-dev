@@ -11,16 +11,16 @@
  * quoting one. CLAUDE.md carries the per-step table.
  *
  * In this repo a wrapped gate:fast run is the merge bar for an ordinary PR,
- * and the FULL gate runs once on each release candidate (publish-release.js
- * refuses any other receipt). Product repos keep the full gate per merge.
+ * and the FULL gate proves each release, on GitHub (publish-release.js --ci-run
+ * takes the green ci.yml run). Product repos keep the full gate per merge.
  *
  * `check:entrypoints` is most of this tier: it probes every tooling script with
  * `--help` under a 10 s budget each, so its worst case is minutes and its cost
  * grows with the script count (7.8 s on 2026-09-08, 12.7 s on 2026-09-15).
  *
  * WHAT IT IS NOT. It is NOT the gate and it never reports as though it were.
- * `npm run gate` still means every step, unchanged; a session running that from
- * memory or from an older brief gets the full thing. The split lowers the bar
+ * The full gate still means every step: ci.yml runs them all, and so does
+ * `npm run gate -- --here`. A plain `npm run gate` only says where. The split lowers the bar
  * for nobody, and this script's loudest line is the one naming what it skipped.
  *
  * WHY A SCRIPT AND NOT AN `&&` CHAIN. Three reasons, each a failure this repo
@@ -300,7 +300,7 @@ function render(ran, deferred, total, touched = null) {
         lines.push(`  ${r.status.padEnd(13)} ${r.name.padEnd(20)} exit=${r.code}  ${(r.ms / 1000).toFixed(1)}s`);
     }
     for (const d of deferred) {
-        lines.push(`  ${'DEFERRED'.padEnd(13)} ${(d.name || d.raw).padEnd(20)} not run here — \`npm run gate\` runs it`);
+        lines.push(`  ${'DEFERRED'.padEnd(13)} ${(d.name || d.raw).padEnd(20)} not run here, GitHub runs it`);
     }
     for (const s of suites) {
         lines.push(`  ${s.status.padEnd(13)} ${s.name}  exit=${s.code}  ${(s.ms / 1000).toFixed(1)}s of ${Math.round((s.capMs || suiteCapMs(s.name)) / 1000)}s cap${s.timedOut ? ', TIMED OUT' : ''}  (touched)`);
@@ -325,7 +325,7 @@ function render(ran, deferred, total, touched = null) {
         lines.push(`  The ${ran.length} fast steps are clean. THIS IS NOT THE GATE.`);
     }
     lines.push('  Merging a PR: this run under the gate-receipt wrapper is the receipt (CLAUDE.md).');
-    lines.push(`  Before a release: npm run gate   (all ${total} steps)`);
+    lines.push(`  Before a release: a green ci.yml run on GitHub (all ${total} steps)`);
     return lines.join('\n');
 }
 
@@ -436,7 +436,7 @@ async function main() {
         console.log('usage: node tooling/gate-fast.js [--json] [--root DIR] [--selftest]');
         console.log('');
         console.log('Runs the cheap steps of the package.json gate chain INDEPENDENTLY and');
-        console.log('reports which steps it did not run. This is NOT the gate: `npm run gate`');
+        console.log('reports which steps it did not run. This is NOT the gate: ci.yml on GitHub');
         console.log('runs every step and is what a release needs. Under the gate-receipt');
         console.log('wrapper, a clean run here is the merge receipt for an ordinary PR.');
         return;
@@ -535,7 +535,7 @@ async function main() {
                     coverage: touched.coverage, pins: touched.pins }),
         }, null, 2));
     } else {
-        console.log('\ngate:fast — the cheap steps of `npm run gate`, run independently\n');
+        console.log('\ngate:fast: the cheap steps of the full gate, run independently\n');
         console.log(render(ran, deferred, steps.length, touched));
         // Known flakes annotate a red; they never change it (known-flakes.js).
         // Guarded: a matcher that cannot load is no reason for the gate to fail.

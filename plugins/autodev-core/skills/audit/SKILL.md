@@ -232,7 +232,8 @@ User can audit specific features:
 
 Run the project’s declared validation command and retain its exit/output. In
 this marketplace, quick validation is `node tooling/validate.js`; the full gate
-is `npm run gate` on the clean committed tree. Another project has its own
+runs on GitHub (`ci.yml`), or here with `npm run gate -- --here` on the clean
+committed tree. Another project has its own
 commands. Static validation supplements the behavioral audit. Record actual
 time/resource use instead of promising a fixed duration or seven agents.
 
