@@ -276,14 +276,12 @@ async function t7Sigterm(subject) {
 
 function mutant(id, rel, edits) {
     const root = mkTemp(`gsteps-${id}-`);
-    const files = ['tooling/gate-lock.js', 'tooling/gate-steps.js', 'tooling/gate-recovery.js', 'tooling/coverage-receipt.js',
-        'plugins/autodev-core/scripts/full-gate-queue.js', 'plugins/autodev-core/scripts/gate-identity.js',
-        'plugins/autodev-core/scripts/gate-records.js', 'plugins/autodev-core/scripts/headless-worker.js',
-        'plugins/autodev-core/scripts/claude-paths.js'];
-    for (const f of files) {
-        fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-        fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
-    }
+    // The scripts folder whole: a copy short of one required file crashes on load,
+    // and every plant then goes red for that and not for its defect.
+    const scripts = 'plugins/autodev-core/scripts';
+    fs.mkdirSync(path.join(root, 'tooling'), { recursive: true });
+    for (const f of ['gate-lock.js', 'gate-steps.js', 'gate-recovery.js', 'coverage-receipt.js']) fs.copyFileSync(path.join(ROOT, 'tooling', f), path.join(root, 'tooling', f));
+    fs.cpSync(path.join(ROOT, scripts), path.join(root, scripts), { recursive: true });
     const target = path.join(root, rel);
     let src = fs.readFileSync(target, 'utf8');
     for (const [anchor, replacement] of edits) {
@@ -296,10 +294,12 @@ function mutant(id, rel, edits) {
     return path.join(root, 'tooling', 'gate-lock.js');
 }
 
-function expectRed(id, what, rows) {
+// `own` is the row the defect is about. `alive` is one it cannot touch: it is red
+// when the planted copy never ran at all, which proves nothing about the defect.
+function expectRed(id, what, rows, own, alive) {
     const red = rows.filter(([, ok]) => !ok).map(([name]) => name);
     check(`${id} planted (${what}): the scenario goes red (${red.length} of ${rows.length} rows fail)`,
-        red.length > 0, red.length ? `failing: ${red.join(' | ')}` : 'every row passed against the defect');
+        red.includes(own) && rows.some(([name, ok]) => name === alive && ok), `wanted red: ${own}\nwanted green: ${alive}\nfailing: ${red.join(' | ') || 'none'}`);
 }
 
 async function main() {
@@ -310,20 +310,24 @@ async function main() {
 
     const plants = [
         ['P1', 'no start record before a step runs', 'tooling/gate-steps.js',
-            [["safeRecord({ event: 'start', ...base, startUtc: new Date().toISOString() });", '']], (s) => t3TreeKilled(s), ['T3']],
+            [["safeRecord({ event: 'start', ...base, startUtc: new Date().toISOString() });", '']], (s) => t3TreeKilled(s), ['T3'],
+            'T3: step b has a start record and no end record', 'T3: step b was running when the tree was killed'],
         ['P2', 'the chain runs whole, never split', 'tooling/gate-lock.js',
             [['return gateSteps.splitChain(readGateChain(pkg)) || [`npm run ${CHAIN_SCRIPT}`];', 'return [`npm run ${CHAIN_SCRIPT}`];']],
-            async (s) => [...await t1Green(s), ...await t3TreeKilled(s)], ['T1', 'T3']],
+            async (s) => [...await t1Green(s), ...await t3TreeKilled(s)], ['T1', 'T3'],
+            'T1: three steps recorded, in chain order', 'T1: a green chain exits 0 with verdict PASS'],
         ['P3', 'the wrapper does not name the lost step', 'tooling/gate-lock.js',
-            [['        if (lost) v.why = `${v.why}; ${lost.why}`;\n', '']], (s) => t4RunnerKilled(s), ['T4']],
+            [['        if (lost) v.why = `${v.why}; ${lost.why}`;\n', '']], (s) => t4RunnerKilled(s), ['T4'],
+            'T4: its verdict names the step the chain died in', 'T4: the wrapper exits 2, INDETERMINATE, as before'],
         ['P4', 'settle --lost does not read the step records', 'plugins/autodev-core/scripts/headless-worker.js',
-            [['    const gateStep = lostGateStep(rec);', '    const gateStep = null;']], (s) => t5SettleLost(s), ['T5']],
+            [['    const gateStep = lostGateStep(rec);', '    const gateStep = null;']], (s) => t5SettleLost(s), ['T5'],
+            'T5: and names the gate step its worker died in', 'T5: settle --lost settles the record as lost'],
     ];
-    for (const [id, what, rel, edits, scenario, covers] of plants) {
+    for (const [id, what, rel, edits, scenario, covers, own, alive] of plants) {
         if (!want(id) && !covers.some(want)) continue;
         const m = mutant(id, rel, edits);
         if (!m) continue;
-        expectRed(id, what, await scenario(m));
+        expectRed(id, what, await scenario(m), own, alive);
     }
 }
 

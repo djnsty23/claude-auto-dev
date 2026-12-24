@@ -64,7 +64,7 @@ check('a different remote tag refuses', refusedFor({ remoteTag: 'x'.repeat(40) }
     check('neither proof refuses', /^--ci-run ID or --gate-receipt FILE is required/.test(why('--version', '9.1.0')));
     check('both proofs refuse', /^only one of/.test(why('--ci-run', '7', '--gate-receipt', 'r.log')));
     check('--ci-run with no value refuses', /--ci-run needs a value/.test(why('--ci-run')));
-    check('--head with --ci-run refuses', /--head goes with --gate-receipt/.test(why('--ci-run', '7', '--head', C)));
+    check('--head with --ci-run refuses, with a value or without', [['--head', C], ['--head']].every((h) => /--head goes with --gate-receipt/.test(why('--ci-run', '7', ...h))));
     const r = spawnSync(process.execPath, [path.join(__dirname, 'publish-release.js'), '--version', '9.1.0'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
     check('the command refuses a release with no proof', r.status === 1 && /--ci-run ID or --gate-receipt FILE is required/.test(r.stderr), `${r.status} ${r.stderr}`);
 }

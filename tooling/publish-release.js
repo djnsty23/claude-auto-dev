@@ -150,7 +150,7 @@ function proofArgProblem(a) {
             + 'the ci.yml run of the release commit on GitHub (gh run list --workflow ci.yml --commit <sha>), or the log of a full gate run here';
     }
     if (!a[asked[0]]) return `${asked[0] === 'ciRun' ? '--ci-run' : '--gate-receipt'} needs a value`;
-    if (asked[0] === 'ciRun' && a.head) return '--head goes with --gate-receipt. A CI run names its own commit';
+    if (asked[0] === 'ciRun' && Object.hasOwn(a, 'head')) return '--head goes with --gate-receipt. A CI run names its own commit';
     return null;
 }
 
