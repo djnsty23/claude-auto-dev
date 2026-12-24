@@ -40,7 +40,7 @@ them separately when useful; their results do not turn the failed chain green.
 
 On a machine where several sessions share one full-gate lock, queue for it
 rather than polling it. A gate that takes the lock itself through this queue
-(autodev's own `npm run gate` does) needs nothing more: run it. For any other
+(autodev's own `npm run gate -- --here` does) needs nothing more: run it. For any other
 gate, run the wait, the gate and the release in ONE script, so the pid the lock
 names lives until the release:
 

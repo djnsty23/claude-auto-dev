@@ -88,7 +88,7 @@
  *     prints. The full --head sha must appear between it and the closing line
  *     before it. gate-lock prints `gate-lock: head <sha>` first and again just
  *     before its verdict, so the plain log is the receipt:
- *       npm run gate > receipt.log 2>&1
+ *       npm run gate -- --here > receipt.log 2>&1
  *   - `gate-receipt: exit 0`, the wrapper any repo's gate can produce. The
  *     first sha in its run (everything since the `gate-receipt:` line before
  *     it) must be --head, and every gate-lock verdict inside that run must be
@@ -261,7 +261,7 @@ function receiptProblem(file, head, { full = false } = {}) {
     const fullProblem = (run) => (new RegExp(`(?:^|\\n)gate-lock: head ${head}\\r?\\n${PASS_LINE.replace(/[()]/g, '\\$&')}`, 'i').test(run)
         ? null
         : `--gate-receipt ${file}: the run that proves ${head} has no "gate-lock: head ${head}" line directly before "${PASS_LINE}", `
-            + 'so it is not the full gate. A gate:fast receipt merges a PR, and a release needs `npm run gate > gate.log 2>&1` on its candidate');
+            + 'so it is not the full gate. A gate:fast receipt merges a PR, and a release needs a full one: publish-release.js --ci-run, or `npm run gate -- --here > gate.log 2>&1` on its candidate');
     if (!file) return `no --gate-receipt given. Capture the gate on this tree: ${WRAPPER_BASH}`;
     let text;
     try { text = readText(file); } catch (e) { return `cannot read --gate-receipt ${file} (${e.code || e.message})`; }

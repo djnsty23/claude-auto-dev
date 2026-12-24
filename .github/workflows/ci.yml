@@ -5,7 +5,12 @@ name: CI
 # again as a pull_request, so a branch commit paid for six legs instead of
 # three. Branch pushes no longer run. A PR runs once per commit, main, stable
 # and v* tags run on push, and workflow_dispatch runs any ref on demand.
-# Merges and releases rest on the local gate, not on this workflow.
+#
+# This run IS the release gate: publish-release.js --ci-run accepts a green push or
+# dispatch run of it on the release's tree (tooling/ci-run-proof.js). So every step
+# of package.json's gate:chain runs here as its own `npm` command, and
+# tooling/test-ci-run-proof.js goes red when one is missing. A PR still merges on
+# the local gate:fast.
 on:
   push:
     branches: [main, stable]
@@ -90,9 +95,7 @@ jobs:
       - name: Run test suites and validator
         run: npm test
       - name: Check every hook parses
-        shell: bash
-        run: |
-          for f in plugins/*/hooks/*.js; do node --check "$f"; done
+        run: npm run check:hook-parse
 
       # A gate as of this commit: the count is 0 and mutation-verified. It
       # fails on a script that announces an absence without printing a
@@ -169,6 +172,20 @@ jobs:
       - name: CLAUDE.md still describes the tree
         if: matrix.os == 'ubuntu-latest'
         run: npm run check:claude-md
+
+      # The three below ran only in the local gate until it moved here. Each reads
+      # tracked files or its own fixtures, takes seconds and needs no credentials.
+      - name: The probe-shape detector can fire
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run check:probe-shapes
+
+      - name: Skill examples use only the plugin root the host supplies
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run check:skill-plugin-root
+
+      - name: No tracked file carries a conflict marker
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run check:conflict-markers
 
       # A FLOOR against coverage regression, not a quality claim. Grades the
       # coverage receipt that `npm test` above published (every suite ran once

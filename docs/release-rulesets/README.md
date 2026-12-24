@@ -21,15 +21,15 @@ with `gh pr merge --rebase`. stable must equal the release tag's commit, and a
 pull request merge rewrites SHAs, so stable cannot move through one. Its one
 bypass actor is a deploy key that lives only on the operator's machine and is
 used only by `tooling/publish-release.js`. That script refuses unless the tag
-commit is on main, stable moves forward, and the gate receipt proves the tag
+commit is on main, stable moves forward, and a full gate proves the tag
 commit's tree. The rationale is in [docs/decisions.md](../decisions.md).
 
 ## Publishing a release
 
-After `tooling/bump.js` and the changelog, gate the release PR's candidate and
-merge it through merge-lock. The plain gate log is the receipt: gate-lock prints
-`gate-lock: head <full sha>` first and again just before its verdict, so no
-wrapper around `npm run gate` is needed.
+After `tooling/bump.js` and the changelog, merge the release PR like any other:
+a wrapped `gate:fast` receipt, a review, merge-lock. The full gate runs on
+GitHub. The merge pushes to main, and that push runs every gate step in
+`.github/workflows/ci.yml`. The green run is what the release is published on.
 
 merge-lock also requires a review of the same head: `--review-receipt`, the
 JSON that `cheap-review.js` writes (schema 1, this repo, PR and head exactly,
@@ -40,24 +40,37 @@ deploy ledger. A release that touches a sensitive path (the patterns in
 `code-reviewer` agent prints; an override does not waive it.
 
 ```bash
-npm run gate > gate.log 2>&1
+{ git rev-parse HEAD; npm run gate:fast; echo "gate-receipt: exit $?"; } > r.log 2>&1
 node plugins/autodev-core/scripts/cheap-review.js review --repo djnsty23/claude-auto-dev --pr <N> --head <PR head sha> --repo-dir . --out review.json
-node plugins/autodev-core/scripts/merge-lock.js merge --repo djnsty23/claude-auto-dev --pr <N> --head <PR head sha> --gate-receipt gate.log --review-receipt review.json
+node plugins/autodev-core/scripts/merge-lock.js merge --repo djnsty23/claude-auto-dev --pr <N> --head <PR head sha> --gate-receipt r.log --review-receipt review.json
 git fetch origin
+gh run list --workflow ci.yml --commit <merged sha>        # wait for its push run to be green
+node tooling/ci-run-proof.js --run <run id> --commit <merged sha>
 git tag -a v8.193.0 -m "v8.193.0" <the merged release commit on origin/main>
-node tooling/publish-release.js --version 8.193.0 --gate-receipt gate.log --head <PR head sha> --dry-run
-node tooling/publish-release.js --version 8.193.0 --gate-receipt gate.log --head <PR head sha>
+node tooling/publish-release.js --version 8.193.0 --ci-run <run id> --dry-run
+node tooling/publish-release.js --version 8.193.0 --ci-run <run id>
 ```
 
 A receipt from a `full-gate-dispatch.yml` run also takes `--gate-run
 djnsty23/claude-auto-dev#<run id>` on the merge-lock line.
 Without it merge-lock refuses the receipt whenever GitHub shows a dispatch gate for that head.
 
-`--head` is the commit the receipt names. The rebase merge gives the main
-commit a new SHA with the same tree, and the script checks the trees match.
-Without `--head` the receipt must name the tag commit itself. The script pushes
-the tag and stable in one atomic SSH push with the deploy key, then reads both
-back over HTTPS.
+`--ci-run` reads the run and its jobs from GitHub itself. It refuses unless the run
+is this repository's `ci.yml`, was triggered by a push or a dispatch, succeeded,
+tested exactly the tag commit's tree, ran all six jobs (three systems, three sweep
+parts) and ran every step of `gate:chain`. When GitHub cannot be read it exits 2,
+which is never a pass. `ci-run-proof.js` gives the same answer without publishing.
+
+When GitHub cannot run it, the fallback is a full gate here:
+`npm run gate -- --here > gate.log 2>&1` on the release PR's candidate, then
+`--gate-receipt gate.log --head <PR head sha>` in place of `--ci-run`. The plain log
+is the receipt: gate-lock prints `gate-lock: head <full sha>` first and again just
+before its verdict. `--head` is the commit the receipt names. The rebase merge gives
+the main commit a new SHA with the same tree, and the script checks the trees match.
+Without `--head` the receipt must name the tag commit itself.
+
+The script pushes the tag and stable in one atomic SSH push with the deploy key,
+then reads both back over HTTPS.
 
 It ends by running `activate-release.js`, which updates the plugins on this
 machine and makes the clock run the new release. Exit 3 means published but not

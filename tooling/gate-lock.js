@@ -2,6 +2,13 @@
 /**
  * gate-lock.js - `npm run gate` takes the machine's full-gate lock itself.
  *
+ * ON THIS MACHINE ONLY WHEN ASKED. GitHub runs the full gate now, on every push
+ * to main (.github/workflows/ci.yml), and publish-release.js --ci-run takes that
+ * run as the release's proof. So a plain `npm run gate` says where the full test
+ * runs, starts nothing, takes no lock and exits 2: it did not judge the tree.
+ * `npm run gate -- --here` runs it here, as everything below describes. --root DIR
+ * names another tree and is as explicit, so it needs no --here.
+ *
  * WHY. Many sessions share one machine and each runs the full gate (three full
  * suite passes, about 50 minutes) from its own worktree. A convention lock file
  * existed, written by hand, and only sessions briefed about it honoured it.
@@ -57,7 +64,7 @@
  *
  * THE RECEIPT. The first line and the line just before the verdict are
  * `gate-lock: head <full sha>`, the tree this run gated, so a plain
- * `npm run gate > gate.log 2>&1` is the receipt merge-lock.js and
+ * `npm run gate -- --here > gate.log 2>&1` is the receipt merge-lock.js and
  * publish-release.js accept, with no wrapper. The line before the verdict
  * keeps that true when the chain's own output prints a nested verdict. A HEAD
  * that moved during the chain turns a PASS into INDETERMINATE (exit 2): the
@@ -70,7 +77,8 @@
  * `gate-fast.js` and `check-claude-md.js` read the chain through
  * `readGateChain()` below, so there is one definition of where it lives.
  *
- *   node tooling/gate-lock.js               # what `npm run gate` runs
+ *   node tooling/gate-lock.js               # what `npm run gate` runs: says where, exits 2
+ *   node tooling/gate-lock.js --here        # run this tree's gate:chain on this machine
  *   node tooling/gate-lock.js --root DIR    # run another tree's gate:chain
  *   node tooling/gate-lock.js --help
  *
@@ -493,9 +501,13 @@ function liveOfChain(chainRoot, journal, snap) {
 // ---------------------------------------------------------------------------
 
 function help() {
-    console.log('usage: node tooling/gate-lock.js [--root DIR]');
+    console.log('usage: node tooling/gate-lock.js [--here | --root DIR]');
     console.log('');
-    console.log('What `npm run gate` runs. Queues for the machine-wide full-gate lock as a');
+    console.log('What `npm run gate` runs. With no option it starts nothing, says that GitHub');
+    console.log('runs the full test, and exits 2. `npm run gate -- --here` runs it on this');
+    console.log('machine, and --root DIR runs the tree at DIR.');
+    console.log('');
+    console.log('Such a run queues for the machine-wide full-gate lock as a');
     console.log('harness gate behind every product gate (autodev-core full-gate-queue.js),');
     console.log('moves a dead holder\'s lock aside to .stale-HHMM, runs `npm run gate:chain`,');
     console.log('hands the lock to the next waiter or renames it to .released-HHMM, and');
@@ -508,6 +520,24 @@ function help() {
     console.log('AUTODEV_GATE_LANES=N waits on N lanes (default: the full-gate.lanes file, else 1);');
     console.log('AUTODEV_GATE_RECOVERY=FILE names the recovery config;');
     console.log('AUTODEV_GATE_HEARTBEAT_MS (30000), AUTODEV_GATE_DESCENDANT_WAIT_MS (15000).');
+}
+
+/** Did the caller ask for the long run on this machine? A plain `npm run gate` did not. */
+function askedToRunHere(argv) {
+    return argv.includes('--here') || argv.includes('--root');
+}
+
+/** What a plain `npm run gate` prints. Its last line is a verdict no receipt reader takes as a PASS. */
+function whereItRuns() {
+    return [
+        `${TAG} the full test runs on GitHub now, so nothing was started here.`,
+        '  It runs on every push to main: gh run list --workflow ci.yml --commit <sha>',
+        '  Prove a release:  node tooling/ci-run-proof.js --run <run id> --commit <sha>',
+        '                    node tooling/publish-release.js --version X.Y.Z --ci-run <run id>',
+        '  Merge a PR:       npm run gate:fast, under the receipt wrapper in CLAUDE.md',
+        '  Run it here:      npm run gate -- --here   (long, and it queues for the machine lock)',
+        `${TAG} verdict INDETERMINATE (exit 2), the chain did NOT run; no lock was taken`,
+    ].join('\n');
 }
 
 function envMs(env, name, dflt, min = 0) {
@@ -527,6 +557,7 @@ function main() {
         runChainChild(root, sentinel, val('--run-id'), tok === null || tok === 'none' ? null : Number(tok), argv.includes('--wait-go'), val('--records'));
         return;
     }
+    if (!askedToRunHere(argv)) { console.log(whereItRuns()); process.exitCode = 2; return; }
     const env = process.env;
     const log = (line) => console.log(line);
     const startHead = git(root, ['rev-parse', 'HEAD']);

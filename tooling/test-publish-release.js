@@ -12,7 +12,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { judge, parseArgs, releaseReceiptProblem, activateStep } = require('./publish-release.js');
+const { spawnSync } = require('child_process');
+const { judge, parseArgs, proofFacts, proofArgProblem, releaseReceiptProblem, activateStep } = require('./publish-release.js');
 
 let passed = 0;
 let failed = 0;
@@ -43,6 +44,30 @@ check('a failing receipt refuses', refusedFor({ receiptProblem: 'receipt ends wi
 check('a receipt for another tree refuses', refusedFor({ headTree: 'f'.repeat(40) }, /tree/));
 check('an unknown head tree refuses', refusedFor({ headTree: null }, /unknown/));
 check('a different remote tag refuses', refusedFor({ remoteTag: 'x'.repeat(40) }, /never replaced/));
+
+// --ci-run in place of the receipt. Which runs count is test-ci-run-proof.js's
+// subject. Here: the answer reaches the verdict, and no answer is no verdict.
+{
+    const { head, headTree, receiptProblem, ...ci } = good;
+    check('a CI run with nothing against it publishes, with no receipt', judge({ ...ci, ciProblems: [] }).refusals.length === 0);
+    const two = judge({ ...ci, ciProblems: ['run 7 is a', 'run 7 is b'] });
+    check('every reason against a CI run is a refusal', two.refusals.join('|') === 'run 7 is a|run 7 is b', JSON.stringify(two));
+    check('no proof at all refuses', judge(ci).refusals.length === 1);
+    const asked = [];
+    const answer = (r) => (q) => { asked.push(q); return r; };
+    const f = proofFacts({ ciRun: '7' }, C, 'o/r', answer({ refusals: ['no'] }));
+    check('the run is judged on the tag commit and the release repository', f.ciProblems.join() === 'no' && JSON.stringify(asked) === JSON.stringify([{ repo: 'o/r', id: '7', commit: C }]), JSON.stringify({ f, asked }));
+    check('a run that cannot be read is an error, never a verdict', /could not read CI run 7: gh down/.test(proofFacts({ ciRun: '7' }, C, 'o/r', answer({ error: 'gh down' })).error || ''));
+    check('an answer with no refusal list is an error too', /no verdict/.test(proofFacts({ ciRun: '7' }, C, 'o/r', answer({})).error || ''));
+    const why = (...argv) => proofArgProblem(parseArgs(argv)) || '';
+    check('--ci-run alone or --gate-receipt alone is enough', why('--ci-run', '7') === '' && why('--gate-receipt', 'r.log', '--head', C) === '');
+    check('neither proof refuses', /^--ci-run ID or --gate-receipt FILE is required/.test(why('--version', '9.1.0')));
+    check('both proofs refuse', /^only one of/.test(why('--ci-run', '7', '--gate-receipt', 'r.log')));
+    check('--ci-run with no value refuses', /--ci-run needs a value/.test(why('--ci-run')));
+    check('--head with --ci-run refuses', /--head goes with --gate-receipt/.test(why('--ci-run', '7', '--head', C)));
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'publish-release.js'), '--version', '9.1.0'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    check('the command refuses a release with no proof', r.status === 1 && /--ci-run ID or --gate-receipt FILE is required/.test(r.stderr), `${r.status} ${r.stderr}`);
+}
 
 const done = judge({ ...good, remoteTag: good.tagObject, stable: C });
 check('the same tag and stable already published is idempotent', done.refusals.length === 0 && done.already === true);

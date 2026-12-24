@@ -132,7 +132,40 @@ function heldThenReleased(label, fx, run, r) {
         rel.length === 1 && /^full-gate\.lock\.released-\d{4}$/.test(rel[0]), JSON.stringify(rel));
 }
 
+/**
+ * A copy of the wrapper whose own tree is a fixture, for the cases that name no
+ * --root. The real script without --root would start the real full gate the day
+ * the stop below regresses.
+ */
+function ownTree(chain) {
+    const fx = fixture(chain);
+    const scripts = path.join('plugins', 'autodev-core', 'scripts');
+    fs.mkdirSync(path.join(fx.dir, 'tooling'));
+    for (const f of ['gate-lock.js', 'gate-steps.js', 'gate-recovery.js', 'coverage-receipt.js']) fs.copyFileSync(path.join(__dirname, f), path.join(fx.dir, 'tooling', f));
+    fs.cpSync(path.join(__dirname, '..', scripts), path.join(fx.dir, scripts), { recursive: true });
+    return fx;
+}
+
+function runOwn(fx, args) {
+    const r = spawnSync(process.execPath, [path.join(fx.dir, 'tooling', 'gate-lock.js'), ...args],
+        { cwd: fx.dir, env: envFor(fx), encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
 async function main() {
+    // -- 0. A plain `npm run gate` starts nothing here, --here does ------------
+    {
+        const fx = ownTree('node probe.js 0');
+        const r = runOwn(fx, []);
+        check('plain: exits 2, could not tell', r.code === 2, `exit=${r.code}\n${r.out}`);
+        check('plain: the chain never ran and no lock directory was made', saw(fx) === null && !fs.existsSync(fx.lockDir), r.out);
+        check('plain: says where the full test runs, how to release on it and how to run it here',
+            /runs on GitHub now/.test(r.out) && /--workflow ci\.yml/.test(r.out) && /publish-release\.js .*--ci-run/.test(r.out) && /npm run gate -- --here/.test(r.out), r.out);
+        check('plain: the last line is a verdict, and it is not PASS', /verdict INDETERMINATE \(exit 2\), the chain did NOT run/.test(r.out.trim().split('\n').pop()) && !/verdict PASS/.test(r.out), r.out);
+        const here = runOwn(fx, ['--here']);
+        check('--here: runs this tree\'s chain under the lock and exits 0', here.code === 0 && (saw(fx) || {}).exists === true && /verdict PASS \(exit 0\)/.test(here.out), `exit=${here.code}\n${here.out}`);
+    }
+
     // -- 1. Green: acquire, run, release --------------------------------------
     {
         const fx = fixture('node probe.js 0');

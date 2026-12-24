@@ -1,25 +1,25 @@
 # CLAUDE.md
 
-Keep this file within 8,192 bytes, enforced by `check:claude-md`. Incidents and moved text are in
+Keep this file within 8,192 bytes, enforced by `check:claude-md`. Incidents and moved text:
 [docs/claude-md-long-form.md](docs/claude-md-long-form.md).
 
 ## What this repo is
 
-A **Claude Code plugin marketplace**. `plugins/` ships into other people's sessions. Hook errors kill turns and needless output costs context. Everything else is unshipped repo machinery.
+A **Claude Code plugin marketplace**. `plugins/` ships into other people's sessions. Hook errors kill turns and needless output costs context. The rest is unshipped machinery.
 
 ## Commands
 
 ```bash
-npm run gate                 # THE GATE: thirteen steps chained with &&. Run this.
+npm run gate -- --here       # THE GATE: thirteen steps chained with &&. GitHub runs it.
 npm run gate:fast            # cheap steps and touched suites: the merge bar.
 npm test                     # every tooling/test-*.js suite, then validate. Step 1 of 13.
-                             # It publishes the coverage receipt that check:coverage grades.
-node tooling/bump.js 8.9.0   # the ONLY correct way to change the version
+# It publishes the coverage receipt that check:coverage grades.
+node tooling/bump.js 8.9.0   # the ONLY way to change the version
 node tooling/generate-agents-md.js --write   # after editing any rule-*/SKILL.md
-node tooling/check-claude-md.js              # does THIS FILE still describe the tree?
+node tooling/check-claude-md.js # does THIS FILE match the tree?
 ```
 
-**`npm test` is ONE THIRTEENTH of the gate**, and `npm run gate` exists because it chains all thirteen.
+**`npm test` is ONE THIRTEENTH of the gate.** `ci.yml` runs all thirteen on every push to main. A plain `npm run gate` only says so and exits 2.
 
 **THE CHAIN IS `&&`, so a red first step means the other twelve NEVER RAN.** The gate is
 
@@ -34,12 +34,12 @@ npm test && npm run check:suites && npm run check:probe-shapes
 
 When the first step fails, run the remaining twelve yourself.
 
-- **`npm run gate` waits its turn** via `tooling/gate-lock.js` in the machine-wide `full-gate-queue.js`, behind product gates, then runs `scripts["gate:chain"]`. Remove a stopped waiter with `full-gate-queue.js leave --pid <pid>`.
+- **`npm run gate -- --here` waits its turn** via `tooling/gate-lock.js` in the machine-wide `full-gate-queue.js`, behind product gates, then runs `scripts["gate:chain"]`. Remove a stopped waiter with `full-gate-queue.js leave --pid <pid>`.
 - **Exit 2 is INDETERMINATE**, never pass or fail. Read the conflict or `tooling/gate-recovery.js` machine evidence (unfinished chain, ENOSPC below the disk floor, occupied port, crash with event 2004). In `npm test`, evidence belongs in each failed suite's own log.
-- **`[stated 2026-10-17]` A PR merges on `gate:fast`, a release on the full gate.** Rebase onto `origin/main`, commit, then `{ git rev-parse HEAD; npm run gate:fast; echo "gate-receipt: exit $?"; } > r.log 2>&1` is the merge receipt. `publish-release.js` takes only a full `npm run gate` receipt of the release candidate. `check:suites` grades HEAD in a private worktree and refuses dirt. `plugins/autodev-core/scripts/merge-lock.js` does the per-repo lock, base check and tree readback, and needs `--review-receipt` (`cheap-review.js`) or `--review-override "<reason>"`, plus `--escalation-receipt` (opus `code-reviewer`) on sensitive/risk diffs.
+- **`[stated 2026-10-17]` A PR merges on `gate:fast`, a release on the full gate.** Rebase onto `origin/main`, commit, then `{ git rev-parse HEAD; npm run gate:fast; echo "gate-receipt: exit $?"; } > r.log 2>&1` is the merge receipt. `publish-release.js --ci-run <id>` takes a green push run of `ci.yml` on the release tree (`ci-run-proof.js`), or `--gate-receipt` a local full one. `check:suites` grades HEAD in a private worktree and refuses dirt. `plugins/autodev-core/scripts/merge-lock.js` does the per-repo lock, base check and tree readback, and needs `--review-receipt` (`cheap-review.js`) or `--review-override "<reason>"`, plus `--escalation-receipt` (opus `code-reviewer`) on sensitive/risk diffs.
 - **Product fast lanes require operator policy.** `plugins/autodev-core/scripts/fast-lane.js run` classifies size and sensitive paths, runs lint/typecheck/test/build, and records a receipt. `merge-lock.js --fast-lane-receipt` reclassifies GitHub's diff.
 - **Do not touch the tree during a gate.** `test-all.js` fails `tree-inert` for changed `git status` under stable HEAD. Moved HEAD exits 2, or 1 if a suite also fails. `check:coverage` refuses missing/stale/partial/red receipts with exit 2. `find-untested-functions.js --fresh` measures anew.
-- **The gate differs from CI.** `check:hook-parse` runs CI's `node --check` on `plugins/*/hooks/*.js`. Six of CI's steps are `if: matrix.os == 'ubuntu-latest'`.
+- **CI runs every gate step**, held by `test-ci-run-proof.js`. Nine of CI's steps are `if: matrix.os == 'ubuntu-latest'`.
 - **Conflict markers in strings parse.** `check:conflict-markers` scans all tracked files. Doc examples need closed fences.
 
 - **Kill by pid, never by pattern**: every worktree runs the same command lines. Confirm the pid's cwd.
