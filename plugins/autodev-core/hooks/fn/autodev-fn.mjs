@@ -43,7 +43,7 @@
 // tell that the module is not running.
 
 import { redactText, scrubText, describeKinds, Vault } from './redact.mjs';
-import { decideBash } from './bash-rules.mjs';
+import { decideBash, safeCleanupPath, knowsBuild, safeDeleteHint } from './bash-rules.mjs';
 import { storiesOf, summarise, formatStatus } from './sprint-status.mjs';
 
 const vault = new Vault();
@@ -106,6 +106,19 @@ export function register(on) {
 
         const input = decision.command === typed ? e : { ...e, command: decision.command };
         const out = await next(input);
+
+        // A refused delete of a build folder names the safe command. The call
+        // stays refused, with its own words first.
+        if (out && typeof out.deny === 'string') {
+            try {
+                const script = safeCleanupPath(await $.session.cwd());
+                const hint = safeDeleteHint(typed, out.deny, script);
+                if (hint && knowsBuild(await $.fs.readFile(script))) return { ...out, deny: `${out.deny}\n${hint}` };
+            } catch {
+                // No script, or it cannot be read: the refusal goes out as it came.
+            }
+            return out;
+        }
         if (!out || out.deny || out.result === null || typeof out.result !== 'object') return out;
 
         // 3. Scrub the output: exact values the vault knows, then patterns.

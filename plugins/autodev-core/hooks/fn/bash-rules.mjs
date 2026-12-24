@@ -420,6 +420,47 @@ export const RULES = [
  */
 export { misplacedWorktree, shellWords, resolvePath, halvedHeredocLine };
 
+// --- a refused delete names the safe one ------------------------------------
+// The permission rules refuse every recursive delete, a build folder's
+// included, and the refusal does not say what to do instead. `[measured
+// 2026-12-22]` 797 refused deletes in 30 days, 244 of them of build folders
+// only. The refusal stands and keeps its own words: this adds one line after
+// them, and only where the cleanup script is installed and knows `build`.
+
+const BUILD_FOLDERS = new Set(['.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.vite', '.cache', '.parcel-cache',
+    'dist', 'build', 'out', 'coverage', 'storybook-static', 'playwright-report', 'test-results', '__pycache__', '.pytest_cache']);
+
+/** Where the cleanup script lives, read from the home the session stands under, or null. */
+export function safeCleanupPath(cwd) {
+    const at = typeof cwd === 'string' ? resolvePath(null, cwd, isWindowsPath(cwd)) : null;
+    const home = ((at || '').match(HOME_RE) || [])[0];
+    return home ? `${home}/.claude/scripts/safe-cleanup.js` : null;
+}
+
+/** True when the installed script has the `build` action. An older copy does not. */
+export const knowsBuild = (source) => typeof source === 'string' && source.includes('action === "build"');
+
+/**
+ * The line to add to a permission refusal of `command`, or null. Every
+ * recursive delete in the command must name build folders and nothing else, so
+ * the line never answers a refusal it could not help with.
+ */
+export function safeDeleteHint(command, refusal, script) {
+    if (!script || !/^Permission to use \w+ with command /.test(String(refusal || ''))) return null;
+    let found = 0;
+    for (const segment of String(command || '').split(SEGMENT_SPLIT_RE)) {
+        const words = shellWords(segment || '');
+        if (!words) return null;
+        if (!words.length || words[0].text !== 'rm') continue;
+        const flags = words.slice(1).filter((w) => w.text.startsWith('-')).map((w) => w.text);
+        if (!flags.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || f === '--recursive')) continue;
+        const targets = words.slice(1).filter((w) => !w.text.startsWith('-') && !/^\d*>/.test(w.text));
+        if (!targets.length || !targets.every((w) => !/[*?]/.test(w.text) && BUILD_FOLDERS.has(w.text.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop()))) return null;
+        found++;
+    }
+    return found ? `For a build folder, node "${script}" build <folder> deletes it after checking that git ignores it, tracks nothing in it and nothing is using it. It takes one folder at a time. If it refuses, leave the folder and say so.` : null;
+}
+
 export function isAutodevRepo(repo) {
     if (!repo || typeof repo !== 'object') return false;
     const remote = typeof repo.remote === 'string' ? repo.remote : '';
