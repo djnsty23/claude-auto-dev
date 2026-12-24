@@ -105,9 +105,9 @@ generation time over the rules on disk:
 
 | variant | bytes | dated claims kept |
 |---|---|---|
-| A  full body | 108,597 | 12 of 12 |
-| B  description + first paragraph + dated PARAGRAPHS + Never/Always ← emitted | 19,483 | 12 of 12 |
-| B′ same, but dated LINES instead of paragraphs | 15,464 | 0 of 12 |
+| A  full body | 109,266 | 12 of 12 |
+| B  description + first paragraph + dated PARAGRAPHS + Never/Always ← emitted | 19,478 | 12 of 12 |
+| B′ same, but dated LINES instead of paragraphs | 15,459 | 0 of 12 |
 | C  description only | 7,250 | 0 of 12 |
 
 ### rule-ab-testing
@@ -203,8 +203,7 @@ A wrong fix costs one cycle; a wrong diagnosis costs every cycle until someone q
 
 **A wrong fix costs one cycle. A wrong diagnosis costs every cycle until someone
 questions the premise.** The usual failure is sound reasoning on an unexamined frame: one
-machine, one state, one suite, one shape. Before you present a cause, confirm every rule
-below that applies to it.
+machine, one state, one suite, one shape.
 
 Full text: `plugins/autodev-core/skills/rule-diagnosis/SKILL.md`
 
@@ -225,10 +224,10 @@ Full text: `plugins/autodev-core/skills/rule-file-organization/SKILL.md`
 
 Ways a gate or test proves nothing while looking decisive: grading a copy of itself, passing on emptiness, a canary firing for the wrong reason, a summary read as a verdict, a probe pointed at the wrong invocation. Load before writing a gate, a mutation harness, or any check guarding generated output.
 
-Each failure below produces a **green result that means nothing**, invisible from the
-summary line. Work through the sections in order when writing a gate. Before shipping
-one, go through every rule here again and confirm it against evidence you read: these
-rules are the ship checklist.
+A gate can print a **green result that means nothing**, invisible from the summary line. A
+red suite proves a canary only when the assertion you predicted is the one that went red.
+Output read through a pipe can be truncated while the exit code is 0. A relational property
+(equal, aligned, unique) is decided by comparing items, never by passing each one.
 
 Full text: `plugins/autodev-core/skills/rule-gate-integrity/SKILL.md`
 
