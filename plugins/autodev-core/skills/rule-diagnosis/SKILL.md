@@ -10,8 +10,10 @@ allowed-tools: Read, Grep, Glob, Bash
 
 **A wrong fix costs one cycle. A wrong diagnosis costs every cycle until someone
 questions the premise.** The usual failure is sound reasoning on an unexamined frame: one
-machine, one state, one suite, one shape. Before you present a cause, confirm every rule
-below that applies to it.
+machine, one state, one suite, one shape.
+
+Before you present a cause, confirm sections 1, 3, 4 and 6 every time, and 2, 5 and 7 when
+their case occurs.
 
 Open [references/worked-incidents.md](references/worked-incidents.md) when an explanation
 feels obvious, or when you need the measured example behind a rule.
@@ -39,6 +41,10 @@ feels obvious, or when you need the measured example behind a rule.
 
 ## 4. Ask which artifact ANSWERS the question, before reading one that is near it
 
+Every artifact is authoritative about one layer and silent about the others. Make the
+evidence answer the layer you claim: code and config for implementation, the target
+artifact and observed behavior for live state.
+
 A migration, a code comment, a PR body and a memory file record what was true WHEN THEY
 WERE WRITTEN. `AGENTS.md`, `CLAUDE.md` and `README` govern repository conventions, but they
 drift too and do not prove installed or deployed state. Guidance and history alone never
@@ -58,10 +64,11 @@ direct behavior or readback on the relevant revision and target.
 - Check hardest before acting on "not done yet". A stale one sends someone to redo finished
   work, and nothing signals the mistake.
 
-### Same rule for WHO said it: cite the message, never recall it
+### Same rule for WHO said or did something: cite the message, never recall it
 
-- Before writing "you said X" or "that was you", open the message and cite it. Having it in
-  context is not having read it.
+- Before any claim about who said or did something, including a third party, open the
+  message and cite it. That covers "you said X" and "that was you". Having it in context is
+  not having read it.
 - Before accepting "you said X" about yourself, open it too.
 - Do not assume peer identity is evident from a message. Two sessions can present as the
   same role.

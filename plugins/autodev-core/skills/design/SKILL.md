@@ -10,9 +10,13 @@ user-invocable: true
 # Frontend Design
 
 Create distinctive, production-grade interfaces that avoid generic "AI slop" aesthetics.
-For routine feature work inside an established product, preserve its tokens, structure and
-interaction patterns, and start at **Preserve UI Structure**. For a new site, landing page
-or visual redesign, start at **Direction brief**.
+This covers web components, pages, applications, marketing and landing pages, and any
+frontend where visual quality matters.
+
+Read the requested scope and the existing design system first, for every task. Routine
+feature work preserves established tokens, structure and interaction patterns: go to
+**Preserve UI Structure**. A new site, landing page or visual redesign goes through **Design
+Thinking**, then the **Direction brief**.
 
 Use the browser driver actually exposed by the current host and its documented schema.
 Resolve it before promising live verification: historical tool names and opening a browser
@@ -24,23 +28,23 @@ Load a reference when its case applies:
 |-----------|--------------|
 | `${CLAUDE_SKILL_DIR}/references/preserve-ui.md` | Changing existing UI: the full protocol, checklists and common traps |
 | `${CLAUDE_SKILL_DIR}/references/web-interface-guidelines.md` | Forms, focus states, animation, a11y, dark mode, touch, i18n |
-| `${CLAUDE_SKILL_DIR}/references/background-craft.md` | Before building a hero or section led by a photographic or generated background: sourcing, reframing, video loops, legibility over an image |
+| `${CLAUDE_SKILL_DIR}/references/background-craft.md` | A hero or section led by a photographic or generated background: sourcing, reframing, video loops, legibility over an image |
 | `${CLAUDE_SKILL_DIR}/references/layout-and-variants.md` | Choosing a responsive pattern, composing a component API, or generating several variants of a page |
 | `${CLAUDE_SKILL_DIR}/references/claude-design-canvas.md` | Working on the Claude Design canvas: input channels, checkpoints, export, limitations |
 | `${CLAUDE_SKILL_DIR}/references/claude-design-handoff.md` | Porting a Claude Design handoff bundle into a component tree |
 
 ## Design Thinking
 
-Read the requested scope and the existing design system first. For new visual exploration,
-choose a clear direction grounded in the user's task:
+For new visual exploration, choose a clear direction grounded in the user's task:
 
 1. **Purpose**: What problem does this solve? Who uses it?
-2. **Tone**: for example brutally minimal, maximalist, retro-futuristic, organic, luxury,
-   playful, editorial, brutalist, art deco, soft pastel or industrial.
+2. **Tone**: for example brutally minimal, maximalist chaos, retro-futuristic,
+   organic/natural, luxury/refined, playful/toy-like, editorial/magazine, brutalist/raw, art
+   deco/geometric, soft/pastel or industrial/utilitarian.
 3. **Differentiation**: What makes this unforgettable?
 
 Execute with precision. Bold maximalism (elaborate code, extensive animation, effects) and
-refined minimalism (restraint, spacing, typography, subtle details) both work: the key is
+refined minimalism (restraint, precision, spacing, typography, subtle details) both work: the key is
 **intentionality, not intensity**. Commit fully to the vision and do not hold back.
 
 ## Direction brief (required before any code)
@@ -83,19 +87,24 @@ When modifying existing UI: **read before write, match don't invent, extend don'
 
 1. Read the target, parent, siblings and layout before touching anything.
 2. Match existing grid, spacing and component patterns exactly.
-3. Use existing components. Never create "similar but different" ones. Before creating any
-   new component, check whether an existing one can be extended, use the design tokens (CSS
-   variables), and check `standards` for loading, empty and error states.
+3. Use existing components. Never create "similar but different" ones.
 4. Check all breakpoints match siblings.
 
 Then load `${CLAUDE_SKILL_DIR}/references/preserve-ui.md` for the full protocol.
 
 ## Implementation
 
-Write working code (React/Vue/HTML) that is functional, striking, cohesive with a clear
-point of view, refined in every detail, and **responsive across mobile (375px), tablet
-(768px) and desktop**. Adapt layouts to the actual content, task and supported breakpoints.
-A responsive pattern is no mandate to replace existing navigation.
+Write working code (React/Vue/HTML) that is production-grade, functional, visually striking,
+memorable, cohesive with a clear aesthetic point of view and meticulously refined in every
+detail.
+
+**Responsive design is required: mobile (375px), tablet (768px) and desktop.** Adapt layouts
+to the actual content, task and supported breakpoints. A responsive pattern is no mandate to
+replace existing navigation.
+
+Before creating any new component, on new or existing UI: check whether an existing one can
+be extended, use the design tokens (CSS variables), and check `standards` for loading, empty
+and error states.
 
 - **Type**: preserve established type tokens when extending a product. For a new direction,
   choose legible type that supports hierarchy and loading/performance constraints. System
@@ -110,8 +119,9 @@ A responsive pattern is no mandate to replace existing navigation.
   elements, and generous negative space OR controlled density.
 - **Backgrounds & Visual Details**: create atmosphere and depth, not just solid colors: gradient meshes,
   noise, geometric patterns, layered transparencies, dramatic shadows, decorative borders,
-  custom cursors, grain. Load `background-craft.md` before building one you SOURCE or
-  GENERATE.
+  custom cursors, grain. A background you SOURCE or GENERATE has its own legibility, crop,
+  weight and reduced-motion problems, and its hero shows no product UI at all. Load
+  `background-craft.md` before building one.
 - **Components**: avoid boolean prop proliferation. Create explicit variant components, and
   compound components with shared context for complex UI.
 
@@ -151,7 +161,9 @@ Before shipping any new UI, check these against the existing design:
 
 ## Proving the run
 
-A diff cannot show how a page renders. "It looks right in the diff" is not a verification.
+A diff cannot show a modal hanging off the edge of a phone, a token that resolves to the
+same colour as its background, or an animation that lands wrong. "It looks right in the
+diff" is not a verification.
 
 1. Use the available driver's actual navigation, viewport, DOM, screenshot and interaction
    methods. An opened Playwright window without an agent-controllable driver is not an
@@ -170,7 +182,9 @@ A diff cannot show how a page renders. "It looks right in the diff" is not a ver
    both elements on cards and those over images or transparent surfaces, and keep the
    measurement method and unsupported cases explicit.
 6. For a whole product, or before shipping any UI change, run the `unslop` skill: it sweeps
-   every route at 390, 414 and 1280 against named thresholds.
+   every route at 390, 414 and 1280 and measures control rows, glued controls, double
+   borders, gutters, tap targets, truncation and rhythm against named thresholds, so the
+   screenshots you inspect come with numbers.
 7. Bind the evidence to the tested version and environment.
 
 ## Claude Design: the canvas surface

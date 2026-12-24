@@ -13,10 +13,14 @@ paths:
 
 # A gate that cannot fail is not a gate
 
-Each failure below produces a **green result that means nothing**, invisible from the
-summary line. Work through the sections in order when writing a gate. Before shipping
-one, go through every rule here again and confirm it against evidence you read: these
-rules are the ship checklist.
+A gate can print a **green result that means nothing**, invisible from the summary line. A
+red suite proves a canary only when the assertion you predicted is the one that went red.
+Output read through a pipe can be truncated while the exit code is 0. A relational property
+(equal, aligned, unique) is decided by comparing items, never by passing each one.
+
+Work through the sections in order when writing a gate. Before shipping one, go through
+every rule here again and confirm it against evidence you read: these rules are the ship
+checklist.
 
 Open [references/worked-incidents.md](references/worked-incidents.md) when a rule looks
 unnecessary for your case, or when you need the measured example behind sections 1 to 6,
@@ -62,8 +66,9 @@ Confirm all of these for every deliberate breakage:
 4. **THAT assertion went red**, not merely the suite. Predict the assertion by name before
    running, then diff the set of failing assertion names against the prediction. A name you
    did not predict means the mutation hit the wrong code, or another assertion does the
-   work you credited to yours. Where there are separate include and exclude paths, mutate
-   the one that protects the invariant.
+   work you credited to yours. Where paths are paired
+   (include/exclude, allowlist/denylist, fast path/fallback), mutate the one that protects
+   the invariant.
 
 A mutant written to match the detector's own pattern verifies the wiring, not the
 coverage. Also test cases that pattern cannot represent.
@@ -127,9 +132,9 @@ Sort your assertions by how many items you must look at to decide them:
 
 | shape | decidable from | examples |
 |---|---|---|
-| floor, ceiling, format | ONE item | `>= 44px`, declares `allowed-tools` |
+| floor, ceiling, format | ONE item | `>= 44px`, has a condition clause, declares `allowed-tools` |
 | absence | the whole page, as one fact | no horizontal scroll, no console error |
-| **relational** | **two or more items, compared** | equal, aligned, unique, the last row is full, no two collide |
+| **relational** | **two or more items, compared** | equal, aligned, unique, distinct, the last row is full, no two collide |
 
 - The first two rows can never fail on the third, and adding routes never closes that gap.
   Decide every relational property by comparing items, not by passing each one.
