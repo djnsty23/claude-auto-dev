@@ -21,6 +21,8 @@
  *                            in place of --review-receipt
  *   node merge-lock.js merge ... --builder-model <id>
  *                            optional, the model that wrote the change (step 6b)
+ *   node merge-lock.js merge ... --gate-receipt FILE --gate-head SHA
+ *                            the receipt gated another commit with the same tree
  *   node merge-lock.js status --repo OWNER/NAME
  *   node merge-lock.js --help
  *
@@ -71,7 +73,8 @@
  *      receipt was given, else "override" or "cheap-review"), reviewerModel and
  *      reviewerVendor (the `model` and `vendor` of that reviewer's receipt, null
  *      when absent or blank, and null under an override alone), builderModel
- *      (--builder-model, else null) and override (true or false). A refused or
+ *      (--builder-model, else null) and override (true or false), plus gateHead
+ *      when --gate-head carried the receipt. A refused or
  *      unfinished merge writes none. The merge has already happened, so a write
  *      that fails prints `merge-lock: merge event NOT recorded (<code>)` on
  *      stderr and leaves the exit code as the merge set it.
@@ -101,6 +104,24 @@
  *     is red.
  * A receipt is text, so a hand-written one passes. It stops an honest mistake
  * (merging an ungated or red head), not a forgery.
+ *
+ * THE SAME TREE. --gate-head A says the --gate-receipt proves commit A, not
+ * --head. It counts when GitHub reports one tree for both commits: the gate
+ * read the same files, so running it again proves nothing new. The receipt is
+ * then judged for A as it would be for --head, its gate run included. With the
+ * lock held, GitHub's tree of A must equal its tree of --head, and GitHub's
+ * commit answer must carry commit A itself (not a ref pointing elsewhere), or
+ * the merge refuses. A dispatch gate run on --head itself refuses --gate-head,
+ * because that run is the nearer verdict and may be red. A `gate-lock` receipt
+ * must carry `gate-lock: head A` directly before its PASS line, so a log for
+ * another commit that merely mentions A refuses. A `gate:fast` receipt (text
+ * or `--json`, checked on the last run only) refuses too: it picks its steps
+ * from the diff against the base, so another commit with the same tree can owe
+ * other steps. Generic `gate-receipt: exit 0` wrapper logs cannot distinguish
+ * a product repo's full gate from a partial command unless the output carries
+ * a partial-gate marker. Everything else stays bound to --head: the reviews,
+ * the base check, the risk classes and the merge. What is not run again: a
+ * step that reads history or the base branch.
  *
  * THE GATE RUN. A receipt.log downloaded from a GitHub Actions run is text the
  * code under test could rewrite after its closing line, so it is bound to the
@@ -319,6 +340,43 @@ function parseGateRun(value) {
     return m ? { repo: m[1], id: m[2] } : null;
 }
 
+const PARTIAL_GATE_RE = /\bgate[:-]fast\b|"deferredSteps"\s*:|THIS IS NOT THE GATE|\b\d+ of \d+ gate steps ran\.\s*\d+ DEFERRED\b/i;
+const GATE_LOCK_HEAD_RE = /(?:^|\n)gate-lock: head\b/i;
+
+/**
+ * null when the receipt may stand for another commit with the tree of
+ * `gateHead`, else why not. Validates the receipt for `gateHead` first so
+ * direct callers get the same guarantee as main(). A full gate-lock receipt
+ * passes first, because the full gate of a repo that ships gate:fast names it
+ * in its own test output. Otherwise, any gate-lock output in the last run must
+ * carry gate-lock's head+verdict pair for `gateHead`, and any partial-gate
+ * (gate:fast) marker in the last run refuses.
+ */
+function sameTreeReceiptProblem(file, gateHead) {
+    const head = String(gateHead || '').toLowerCase();
+    if (!SHA_RE.test(head)) return '--gate-head must be the full 40-character commit sha';
+    const base = receiptProblem(file, head);
+    if (base) return base;
+    const fullWhy = receiptProblem(file, head, { full: true });
+    if (fullWhy === null) return null;
+    let text;
+    try { text = readText(file); } catch (e) { return `cannot read --gate-receipt ${file} (${e.code || e.message})`; }
+    const verdicts = [...text.matchAll(VERDICT_RE)].map((m) => ({ kind: 'verdict', index: m.index, raw: m[0] }));
+    const exits = [...text.matchAll(EXIT_RE)].map((m) => ({ kind: 'exit', index: m.index, raw: m[0] }));
+    const marks = [...verdicts, ...exits].sort((a, b) => a.index - b.index);
+    const last = marks[marks.length - 1];
+    if (!last) return `--gate-receipt ${file} has no "gate-lock: verdict" line and no "gate-receipt:" line, so the gate did not finish in it`;
+    const prev = last.kind === 'verdict' ? marks[marks.length - 2] : exits.filter((m) => m.index < last.index).pop();
+    const from = prev ? prev.index + prev.raw.length : 0;
+    const run = text.slice(from, last.kind === 'verdict' ? last.index + last.raw.length : last.index);
+    if (last.kind === 'verdict' || new RegExp(VERDICT_RE.source).test(run) || GATE_LOCK_HEAD_RE.test(run)) {
+        return fullWhy;
+    }
+    return PARTIAL_GATE_RE.test(run)
+        ? `--gate-receipt ${file} is a gate:fast run, which picks its steps from the diff against the base, so it counts only for ${head} itself, not through --gate-head`
+        : null;
+}
+
 /**
  * { run } with the `gate-run:` value of the receipt's last run (null when it
  * has none), else { problem }. The last run starts after the
@@ -347,7 +405,7 @@ function receiptGateRun(file) {
  * refuse when the run does not prove it, unsure when gh cannot say.
  * `flag` is --gate-run, `file` the --gate-receipt.
  */
-function gateRunProblem({ flag, file, repo, head, env = process.env }) {
+function gateRunProblem({ flag, file, repo, head, env = process.env, headFlag = '--head' }) {
     head = String(head || '').toLowerCase();
     const fromFile = receiptGateRun(file);
     if (fromFile.problem) return refuse(fromFile.problem);
@@ -361,7 +419,7 @@ function gateRunProblem({ flag, file, repo, head, env = process.env }) {
     } else if (fromFile.run) {
         named = parseGateRun(fromFile.run);
     }
-    if (!named) return dispatchGateFor({ repo, head, env });
+    if (!named) return dispatchGateFor({ repo, head, env, headFlag });
     const label = `gate run ${named.repo}#${named.id}`;
     if (named.repo.toLowerCase() !== repo.toLowerCase()) return refuse(`${label} is not in --repo ${repo}`);
     let run;
@@ -391,7 +449,7 @@ function gateRunProblem({ flag, file, repo, head, env = process.env }) {
     const list = Array.isArray(arts && arts.artifacts) ? arts.artifacts : [];
     // An artifact with no `expired` field is not known to be live.
     if (list.some((a) => a && a.name === `gate-receipt-${head}` && a.expired === false)) return null;
-    return refuse(`${label} ran on ${run.head_sha || 'no sha'} and holds no unexpired artifact gate-receipt-${head}, so it did not gate --head ${head}`);
+    return refuse(`${label} ran on ${run.head_sha || 'no sha'} and holds no unexpired artifact gate-receipt-${head}, so it did not gate ${headFlag} ${head}`);
 }
 
 /**
@@ -405,7 +463,7 @@ function gateRunProblem({ flag, file, repo, head, env = process.env }) {
  * concluded success. Expired artifacts count too: expiry hides the receipt,
  * not the run.
  */
-function dispatchGateFor({ repo, head, env }) {
+function dispatchGateFor({ repo, head, env, headFlag = '--head', carryFrom = null }) {
     let runs;
     let arts;
     try {
@@ -417,15 +475,25 @@ function dispatchGateFor({ repo, head, env }) {
         if (e instanceof Stop) return e;
         throw e;
     }
+    if (!runs || !Array.isArray(runs.workflow_runs)) {
+        return unsure(`looking for a dispatch gate run on ${head}: no workflow_runs list in the answer`);
+    }
+    if (!arts || !Array.isArray(arts.artifacts)) {
+        return unsure(`looking for a gate-receipt-${head} artifact: no artifacts list in the answer`);
+    }
     const ids = new Set();
-    for (const r of (Array.isArray(runs && runs.workflow_runs) ? runs.workflow_runs : [])) {
+    for (const r of runs.workflow_runs) {
         if (r && String(r.path || '').replace(/@.*$/, '') === GATE_RUN_WORKFLOW) ids.add(String(r.id));
     }
-    for (const a of (Array.isArray(arts && arts.artifacts) ? arts.artifacts : [])) {
+    for (const a of arts.artifacts) {
         if (a && a.name === `gate-receipt-${head}`) ids.add(String((a.workflow_run && a.workflow_run.id) || 'unknown'));
     }
     if (!ids.size) return null;
-    return refuse(`${repo} has a dispatch gate run for --head ${head} (run ${[...ids].join(', ')}), so this receipt counts only `
+    if (carryFrom) {
+        return refuse(`${repo} has a dispatch gate run for --head ${head} (run ${[...ids].join(', ')}), so --gate-head ${carryFrom} cannot stand for it: `
+            + `drop --gate-head and use the receipt for ${head} with --gate-run ${repo}#<run id>`);
+    }
+    return refuse(`${repo} has a dispatch gate run for ${headFlag} ${head} (run ${[...ids].join(', ')}), so this receipt counts only `
         + `as that run's: pass --gate-run ${repo}#<run id> and merge-lock checks the run concluded success`);
 }
 
@@ -696,10 +764,27 @@ function prMergeState(repo, pr, env) {
     return { state: String(j && j.state), oid: oid || null };
 }
 
-function commitTree(repo, sha, env) {
-    const j = ghJson(['api', `repos/${repo}/commits/${sha}`], `reading ${repo} commit ${sha}`, env);
-    const tree = j && j.commit && j.commit.tree && j.commit.tree.sha;
-    if (!SHA_RE.test(String(tree))) throw unsure(`reading ${repo} commit ${sha}: no tree in the answer`);
+function commitTree(repo, sha, env, { missingRefuse = false } = {}) {
+    const want = String(sha || '').toLowerCase();
+    const what = `reading ${repo} commit ${want}`;
+    const r = runGh(['api', `repos/${repo}/commits/${want}`], env);
+    if (!r.ok) {
+        const firstLine = r.stderr.split(/\r?\n/)[0] || '(no stderr)';
+        if (missingRefuse && !r.error && /HTTP (?:404|422)\b|No commit found for SHA/i.test(r.stderr)) {
+            throw refuse(`--gate-head ${want} was not found in ${repo} on GitHub (${firstLine})`);
+        }
+        const why = r.error ? `could not run gh (${r.error})` : `gh exited ${r.status}: ${firstLine}`;
+        throw unsure(`${what}: ${why}`);
+    }
+    let j;
+    try { j = JSON.parse(r.stdout); } catch {
+        throw unsure(`${what}: gh did not return JSON`);
+    }
+    const got = String((j && j.sha) || '').toLowerCase();
+    if (!got) throw unsure(`${what}: no commit sha in the answer`);
+    if (got !== want) throw refuse(`${what}: GitHub answered with commit ${got}, not ${want}`);
+    const tree = String((j && j.commit && j.commit.tree && j.commit.tree.sha) || '').toLowerCase();
+    if (!SHA_RE.test(tree)) throw unsure(`${what}: no tree in the answer`);
     return tree;
 }
 
@@ -834,7 +919,7 @@ function checkFastLane({ repo, baseRef, base, head, cmp, provedTree, receipt, pk
         + `steps green on tree ${provedTree.slice(0, 12)}`);
 }
 
-async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false, escalationFrom = null, record = null }) {
+async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false, escalationFrom = null, gateHead = null, record = null }) {
     const view = ghJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,baseRefName,state'],
         `reading ${repo}#${pr}`, env);
     if (view.state !== 'OPEN') throw refuse(`${repo}#${pr} is ${view.state}, not OPEN`);
@@ -856,6 +941,13 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
         log(`${TAG} escalation receipt carried from ${escalationFrom.slice(0, 12)}: patch-id ${same.id.slice(0, 12)} is the same at ${head.slice(0, 12)}`);
     }
     const provedTree = commitTree(repo, head, env);
+    if (gateHead) {
+        const gatedTree = commitTree(repo, gateHead, env, { missingRefuse: true });
+        if (gatedTree !== provedTree) {
+            throw refuse(`--gate-head ${gateHead} has tree ${gatedTree} on GitHub, but ${head} has tree ${provedTree}. The receipt proves other files: gate ${head}`);
+        }
+        log(`${TAG} gate receipt carried from ${gateHead.slice(0, 12)}: GitHub reports tree ${provedTree.slice(0, 12)} for it and for ${head.slice(0, 12)}`);
+    }
     // package.json at the base is read once: the fast lane and the sensitive
     // classifier both take their config from it.
     const pkgText = pkgAtRemote(repo, base.sha, env);
@@ -937,11 +1029,11 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
 
 function parseArgs(argv) {
     const out = {
-        cmd: null, repo: null, pr: null, head: null, receipt: null, gateRun: null, fastLane: null, timeoutMs: null,
+        cmd: null, repo: null, pr: null, head: null, receipt: null, gateRun: null, gateHead: null, fastLane: null, timeoutMs: null,
         reviewReceipt: null, reviewOverride: null, escalation: null, builderModel: null, help: false, bad: null,
     };
     const takes = {
-        '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt', '--gate-run': 'gateRun',
+        '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt', '--gate-run': 'gateRun', '--gate-head': 'gateHead',
         '--fast-lane-receipt': 'fastLane', '--wait-timeout-ms': 'timeoutMs',
         '--review-receipt': 'reviewReceipt', '--review-override': 'reviewOverride', '--escalation-receipt': 'escalation',
         '--builder-model': 'builderModel',
@@ -971,6 +1063,7 @@ function help() {
     console.log('       node merge-lock.js merge ... --review-override "<reason>"   (in place of --review-receipt)');
     console.log('       node merge-lock.js merge ... --builder-model <id>   (optional: the model that wrote the change, for the merge event)');
     console.log('       node merge-lock.js merge ... --gate-receipt FILE --gate-run OWNER/NAME#RUN_ID   (a receipt from a GitHub Actions run)');
+    console.log('       node merge-lock.js merge ... --gate-receipt FILE --gate-head SHA   (the receipt gated SHA, whose tree GitHub reports equal to --head)');
     console.log('       node merge-lock.js status --repo OWNER/NAME');
     console.log('');
     console.log('Merges one PR under a per-repo lock (<home>/.claude/autodev/locks/merge-<owner>__<name>.lock),');
@@ -1039,6 +1132,10 @@ async function main() {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) return fail(1, '--wait-timeout-ms must be a number of milliseconds');
     if (args.receipt && args.fastLane) return fail(1, 'pass --gate-receipt or --fast-lane-receipt, not both');
     if (args.gateRun !== null && !args.receipt) return fail(1, '--gate-run goes with --gate-receipt only');
+    if (args.gateHead !== null && !args.receipt) return fail(1, '--gate-head goes with --gate-receipt only');
+    const gateHead = args.gateHead === null ? null : args.gateHead.toLowerCase();
+    if (gateHead !== null && !SHA_RE.test(gateHead)) return fail(1, '--gate-head must be the full 40-character commit sha');
+    if (gateHead === head) return fail(1, '--gate-head is --head itself; leave it out');
     if (args.reviewReceipt && args.reviewOverride !== null) return fail(1, 'pass --review-receipt or --review-override, not both');
     let fastReceipt = null;
     if (args.fastLane) {
@@ -1046,7 +1143,7 @@ async function main() {
         if (f.problem) return fail(1, f.problem);
         fastReceipt = f.receipt;
     } else {
-        const why = receiptProblem(args.receipt, head);
+        const why = gateHead ? sameTreeReceiptProblem(args.receipt, gateHead) : receiptProblem(args.receipt, head);
         if (why) return fail(1, why);
     }
     const target = { repo: args.repo, pr, head };
@@ -1067,7 +1164,10 @@ async function main() {
     // Last of the receipt checks: it is the only one that asks GitHub, so a
     // receipt refused on its own text is refused before gh is called.
     if (!args.fastLane) {
-        const runStop = gateRunProblem({ flag: args.gateRun, file: args.receipt, repo: args.repo, head, env });
+        const runStop = gateRunProblem({
+            flag: args.gateRun, file: args.receipt, repo: args.repo, head: gateHead || head, env,
+            headFlag: gateHead ? '--gate-head' : '--head',
+        }) || (gateHead && dispatchGateFor({ repo: args.repo, head, env, carryFrom: gateHead }));
         if (runStop) return fail(runStop.exit, runStop.message);
     }
     // Read now, straight after the receipts were checked, not after a lock wait
@@ -1077,6 +1177,7 @@ async function main() {
         ...reviewerOf({ override, reviewFile: args.reviewReceipt, escalationFile: args.escalation }),
         builderModel: receiptField(args, 'builderModel'),
         override: override !== null,
+        ...(gateHead ? { gateHead } : {}),
     };
 
     const pollMs = Math.max(50, Number(env.AUTODEV_MERGE_LOCK_POLL_MS) || 3000);
@@ -1092,7 +1193,7 @@ async function main() {
         if (!got) return fail(2, `lock ${path.basename(lockPath)} not taken within ${timeoutMs} ms; nothing was merged`);
         state.held = true;
         log(`${TAG} lock taken: ${lockPath} (pid ${process.pid})`);
-        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null, escalationFrom: carry.from, record });
+        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null, escalationFrom: carry.from, gateHead, record });
     } catch (e) {
         if (e instanceof Stop) return fail(e.exit, e.message);
         return fail(2, `internal error (${e && e.message}); read ${args.repo}#${pr} before retrying`);
@@ -1102,7 +1203,7 @@ async function main() {
 }
 
 module.exports = {
-    lockPathFor, receiptProblem, gateRunProblem, receiptGateRun, parseGateRun, GATE_RUN_WORKFLOW, reviewReceiptProblem, escalationReceiptProblem, normalizeOverride, sensitiveReasons,
+    lockPathFor, receiptProblem, sameTreeReceiptProblem, gateRunProblem, receiptGateRun, parseGateRun, GATE_RUN_WORKFLOW, reviewReceiptProblem, escalationReceiptProblem, normalizeOverride, sensitiveReasons,
     riskClassesOnGitHub, samePatchOnGitHub, appendDeployEvent, readText, parseArgs, ghCommand, signalHandler, acquire, PASS_LINE, EXIT_PASS,
 };
 
