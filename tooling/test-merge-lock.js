@@ -129,6 +129,7 @@ if (args[0] === 'api') {
     }
     if ((m = /\\/commits\\/([0-9a-f]{40})$/.exec(p))) {
         if (st.missingCommits && st.missingCommits.includes(m[1])) { process.stderr.write('gh: No commit found for SHA: ' + m[1] + ' (HTTP 422)\\n'); process.exitCode = 1; return; }
+        if (st.commitErrors && st.commitErrors[m[1]]) { process.stderr.write(st.commitErrors[m[1]] + '\\n'); process.exitCode = 1; return; }
         const gotSha = (st.commitShas && st.commitShas[m[1]]) || m[1];
         out({ sha: gotSha, commit: { tree: { sha: st.trees[m[1]] } } });
         return;
@@ -1397,20 +1398,34 @@ async function main() {
         check('J11. PLANT a review of A: refused, a review stays bound to its own head', no(r, 'j11', /reviewed head "6{40}", not a{40}/), detail(r));
         r = go('j12', { trees: same, behindBy: 1 });
         check('J12. PLANT a head behind its base: refused, the base check still runs on --head', no(r, 'j12', /behind main/), detail(r));
-        const bad = [[['--gate-head', 'abc'], /must be the full 40/], [['--gate-head', HEAD], /is --head itself/]]
-            .map(([x, re], i) => { const q = go(`j13${i}`, { trees: same }, FOR_A, x, null); return q.exit === 1 && re.test(q.err) && calls(`j13${i}`).length === 0; });
+        const bad = [
+            [['--gate-head', 'abc'], /must be the full 40/],
+            [['--gate-head', HEAD], /is --head itself/],
+            [['--gate-head'], /--gate-head needs a value/],
+            [['--gate-head', '--wait-timeout-ms', '1000'], /--gate-head needs a value/],
+        ].map(([x, re], i) => {
+            const q = go(`j13${i}`, { trees: same }, FOR_A, x, null);
+            return q.exit === 1 && re.test(q.err) && calls(`j13${i}`).length === 0 && lockGone();
+        });
         const alone = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--fast-lane-receipt', FOR_A,
             '--gate-head', A, '--review-receipt', REVIEW], { encoding: 'utf8', env: env(writeState(), 'j13x'), timeout: 60000, windowsHide: true });
-        check('J13. a short sha, --head itself, or --gate-head beside a fast-lane receipt is refused before gh',
-            bad.every(Boolean) && alone.status === 1 && /goes with --gate-receipt only/.test(alone.stderr), `${bad}, ${alone.status}`);
+        check('J13. a short sha, --head itself, a missing --gate-head value, or --gate-head beside a fast-lane receipt is refused before gh',
+            bad.every(Boolean) && alone.status === 1 && /goes with --gate-receipt only/.test(alone.stderr) && calls('j13x').length === 0 && lockGone(),
+            `${bad}, ${alone.status}, j13x calls ${calls('j13x').length}`);
 
-        // Finding 1: real gate-fast.js --json output has no "gate:fast" text, only structural partial markers.
+        // Finding 1: each partial-gate marker in PARTIAL_GATE_RE has its own isolated plant.
         const fastJson = `${A}\n${JSON.stringify({ total: 13, ran: 9, deferred: 4, steps: [{ name: 'check:agents-md', status: 'PASS', code: 0, ms: 200 }], deferredSteps: ['test', 'check:suites'], touched: { base: BASE0, files: 1, suites: [] } }, null, 2)}\n  run record: 20261226T200000-1.json\ngate-receipt: exit 0\n`;
-        const fastBanner = `${A}\n  9 of 13 gate steps ran. 4 DEFERRED.\n  The 9 fast steps are clean. THIS IS NOT THE GATE.\ngate-receipt: exit 0\n`;
+        const fastDeferred = `${A}\n  9 of 13 gate steps ran. 4 DEFERRED.\ngate-receipt: exit 0\n`;
+        const fastNotGate = `${A}\n  The 9 fast steps are clean. THIS IS NOT THE GATE.\ngate-receipt: exit 0\n`;
+        const fastHyphen = `${A}\nnode tooling/gate-fast.js\ngate-receipt: exit 0\n`;
         r = go('j14a', { trees: same }, rec('j-fast-json.log', fastJson));
-        const r14b = go('j14b', { trees: same }, rec('j-fast-banner.log', fastBanner));
-        check('J14. PLANT a gate-fast --json or partial-banner receipt for A: refused, even with no gate:fast text',
-            no(r, 'j14a', /is a gate:fast run/) && no(r14b, 'j14b', /is a gate:fast run/), `${detail(r)} | ${detail(r14b)}`);
+        const r14b = go('j14b', { trees: same }, rec('j-fast-deferred.log', fastDeferred));
+        const r14c = go('j14c', { trees: same }, rec('j-fast-notgate.log', fastNotGate));
+        const r14d = go('j14d', { trees: same }, rec('j-fast-hyphen.log', fastHyphen));
+        check('J14. PLANT each partial-gate marker on its own (deferredSteps JSON, N of M DEFERRED, THIS IS NOT THE GATE, gate-fast): each refuses',
+            no(r, 'j14a', /is a gate:fast run/) && no(r14b, 'j14b', /is a gate:fast run/)
+            && no(r14c, 'j14c', /is a gate:fast run/) && no(r14d, 'j14d', /is a gate:fast run/),
+            `${detail(r)} | ${detail(r14b)} | ${detail(r14c)} | ${detail(r14d)}`);
 
         // Finding 2: a gate-lock receipt for another commit X whose log output happens to mention A.
         const X = sha('7');
@@ -1433,20 +1448,25 @@ async function main() {
             no(r, 'j17a', /no workflow_runs list in the answer/, 2)
             && no(r17b, 'j17b', /no artifacts list in the answer/, 2), `${detail(r)} | ${detail(r17b)}`);
 
-        // Finding 5: only the last run is checked for partial-gate markers, and direct sameTreeReceiptProblem calls validate the receipt first.
+        // Finding 5: only the last run is checked for partial-gate markers, and direct sameTreeReceiptProblem calls validate and lowercase hex letters.
+        const AF = sha('f');
+        const FOR_AF = rec('j-af.log', `${AF}\nnpm test\ngate-receipt: exit 0\n`);
+        const FAST_AF = rec('j-af-fast.log', `${AF}\n> gate:fast\ngate-receipt: exit 0\n`);
         const multiRun = rec('j-multi.log', `${A}\n> gate:fast\ngate-receipt: exit 0\n${A}\nlint exit 0 12.3\ntest exit 0 88.1\ngate-receipt: exit 0\n`);
         r = go('j18', { trees: same }, multiRun);
         const redDirect = ml.sameTreeReceiptProblem(rec('j-dir-red.log', `${A}\nnpm test\ngate-receipt: exit 1\n`), A);
         const emptyDirect = ml.sameTreeReceiptProblem(rec('j-dir-empty.log', ''), A);
         const wrongDirect = ml.sameTreeReceiptProblem(rec('j-dir-wrong.log', `${HEAD}\nnpm test\ngate-receipt: exit 0\n`), A);
-        const upperDirect = ml.sameTreeReceiptProblem(FOR_A, A.toUpperCase());
-        check('J18. a retry full product gate after an earlier gate:fast run merges, and direct sameTreeReceiptProblem refuses red, empty and wrong-head receipts',
+        const upperDirect = ml.sameTreeReceiptProblem(FOR_AF, AF.toUpperCase());
+        const upperFastDirect = ml.sameTreeReceiptProblem(FAST_AF, AF.toUpperCase());
+        check('J18. a retry full product gate after an earlier gate:fast run merges, and direct sameTreeReceiptProblem validates red, empty, wrong-head and uppercase hex-letter shas',
             r.exit === 0 && merged('j18')
             && /ends with "gate-receipt: exit 1"/.test(redDirect || '')
             && /does not name head/.test(emptyDirect || '')
             && /does not name head/.test(wrongDirect || '')
-            && upperDirect === null,
-            `${detail(r)}; direct red=${Boolean(redDirect)}, empty=${Boolean(emptyDirect)}, wrong=${Boolean(wrongDirect)}, upper=${upperDirect}`);
+            && upperDirect === null
+            && /is a gate:fast run.*only for f{40} itself, not through --gate-head/.test(upperFastDirect || ''),
+            `${detail(r)}; direct red=${Boolean(redDirect)}, empty=${Boolean(emptyDirect)}, wrong=${Boolean(wrongDirect)}, upper=${upperDirect}, upperFast=${Boolean(upperFastDirect)}`);
 
         // Finding 7: dispatch refusal on A names --gate-head, dispatch refusal on --head tells the caller to drop --gate-head, and a missing --gate-head exits 1.
         const r19a = go('j19a', { trees: same, dispatchRuns: [run(A)] });
@@ -1457,6 +1477,120 @@ async function main() {
             && no(r19b, 'j19b', /dispatch gate run for --head a{40}.*drop --gate-head/)
             && no(r19c, 'j19c', /--gate-head 6{40} was not found in Acme\/Widget/, 1),
             `${detail(r19a)} | ${detail(r19b)} | ${detail(r19c)}`);
+
+        // Missing test 1: --gate-head with --gate-run (happy path, failed run, and green run for A beside a red dispatch run on --head).
+        const J_RUN_ID = '987654322';
+        const J_RUN_REF = `${REPO}#${J_RUN_ID}`;
+        const jRunOf = (over = {}) => ({
+            id: Number(J_RUN_ID), status: 'completed', conclusion: 'success', event: 'workflow_dispatch',
+            head_sha: A, path: '.github/workflows/full-gate-dispatch.yml@refs/heads/main',
+            repository: { full_name: REPO }, artifacts: [], ...over,
+        });
+        const r20a = go('j20a', { trees: same, runs: { [J_RUN_ID]: jRunOf() } }, FOR_A, ['--gate-run', J_RUN_REF]);
+        const r20b = go('j20b', { trees: same, runs: { [J_RUN_ID]: jRunOf({ conclusion: 'failure' }) } }, FOR_A, ['--gate-run', J_RUN_REF]);
+        const r20c = go('j20c', { trees: same, runs: { [J_RUN_ID]: jRunOf() }, dispatchRuns: [run(HEAD)] }, FOR_A, ['--gate-run', J_RUN_REF]);
+        check('J20. --gate-head with --gate-run: green run merges, failed run refuses, and green run for A beside a red dispatch on --head still refuses',
+            r20a.exit === 0 && merged('j20a') && /carried from 6{12}/.test(r20a.out)
+            && calls('j20a').some((c) => c.what === `api repos/${REPO}/actions/runs/${J_RUN_ID}`) && lockGone()
+            && no(r20b, 'j20b', new RegExp(`gate run ${REPO}#${J_RUN_ID} concluded "failure", not success`))
+            && no(r20c, 'j20c', /dispatch gate run for --head a{40} \(run 555000222\).*--gate-head 6{40} cannot stand for it.*drop --gate-head/)
+            && calls('j20c').some((c) => c.what === `api repos/${REPO}/actions/runs/${J_RUN_ID}`),
+            `${detail(r20a)} | ${detail(r20b)} | ${detail(r20c)}`);
+
+        // F1: a green dispatch run on ref tip --head gating A via its artifact skips only its own run id on the --head probe; any other red or unfinished run on --head still refuses.
+        const f1Run = jRunOf({ head_sha: HEAD, artifacts: [{ name: `gate-receipt-${A}`, expired: false }] });
+        const f1Dispatch = { id: Number(J_RUN_ID), head_sha: HEAD, event: 'workflow_dispatch', path: `${ml.GATE_RUN_WORKFLOW}@refs/heads/main`, status: 'completed', conclusion: 'success' };
+        const inProgressHead = { id: 555000333, head_sha: HEAD, event: 'workflow_dispatch', path: ml.GATE_RUN_WORKFLOW, status: 'in_progress', conclusion: null };
+        const r21a = go('j21a', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch] }, FOR_A, ['--gate-run', J_RUN_REF]);
+        const r21b = go('j21b', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch, run(HEAD)] }, FOR_A, ['--gate-run', J_RUN_REF]);
+        const r21c = go('j21c', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch, inProgressHead] }, FOR_A, ['--gate-run', J_RUN_REF]);
+        check('J21. F1: a green dispatch run on --head gating A via artifact merges without refusing itself, while another red or unfinished run on --head still refuses',
+            r21a.exit === 0 && merged('j21a') && /carried from 6{12}/.test(r21a.out) && lockGone()
+            && no(r21b, 'j21b', /dispatch gate run for --head a{40} \(run 555000222\).*drop --gate-head/) && !r21b.err.includes(J_RUN_ID)
+            && no(r21c, 'j21c', /dispatch gate run for --head a{40} \(run 555000333\).*drop --gate-head/) && !r21c.err.includes(J_RUN_ID),
+            `${detail(r21a)} | ${detail(r21b)} | ${detail(r21c)}`);
+
+        // Missing test 2: an artifact-only dispatch on --head refuses --gate-head (with or without a green --gate-run for A).
+        const headArt = [{ name: `gate-receipt-${HEAD}`, workflow_run: { id: 555000444 } }];
+        const r22a = go('j22a', { trees: same, headArtifacts: headArt });
+        const r22b = go('j22b', { trees: same, runs: { [J_RUN_ID]: jRunOf() }, headArtifacts: headArt }, FOR_A, ['--gate-run', J_RUN_REF]);
+        check('J22. PLANT an artifact-only dispatch on --head (gate-receipt-<head>): refused with and without a green --gate-run for A',
+            no(r22a, 'j22a', /dispatch gate run for --head a{40} \(run 555000444\).*--gate-head 6{40} cannot stand for it.*drop --gate-head/)
+            && no(r22b, 'j22b', /dispatch gate run for --head a{40} \(run 555000444\).*--gate-head 6{40} cannot stand for it.*drop --gate-head/),
+            `${detail(r22a)} | ${detail(r22b)}`);
+
+        // Missing test 3: probeDown on the --head probe after a green --gate-run (exit 2), plus HTTP 404 (exit 1) and HTTP 502 (exit 2) on A.
+        const r23a = go('j23a', { trees: same, runs: { [J_RUN_ID]: jRunOf() }, probeDown: true }, FOR_A, ['--gate-run', J_RUN_REF]);
+        const r23b = go('j23b', { trees: same, commitErrors: { [A]: 'gh: Not Found (HTTP 404)' } });
+        const r23c = go('j23c', { trees: same, commitErrors: { [A]: 'gh: Server Error (HTTP 502)' } });
+        check('J23. probeDown on --head after a green --gate-run exits 2; a 404 on A exits 1 and a 502 on A exits 2',
+            no(r23a, 'j23a', /INDETERMINATE: looking for a dispatch gate run on a{40}:.*HTTP 502/, 2)
+            && calls('j23a').some((c) => c.what === `api repos/${REPO}/actions/runs/${J_RUN_ID}`)
+            && no(r23b, 'j23b', /--gate-head 6{40} was not found in Acme\/Widget on GitHub \(gh: Not Found \(HTTP 404\)\)/, 1)
+            && no(r23c, 'j23c', /INDETERMINATE: reading Acme\/Widget commit 6{40}:.*HTTP 502/, 2),
+            `${detail(r23a)} | ${detail(r23b)} | ${detail(r23c)}`);
+
+        // Missing test 4: CLI uppercase --gate-head (real hex letters) merges and records lowercased gateHead; HEAD.toUpperCase() refuses before gh.
+        const r24a = go('j24a', { trees: { [HEAD]: TREE, [AF]: TREE } }, FOR_AF, [], AF.toUpperCase());
+        const ev24 = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+        const r24b = go('j24b', { trees: same }, FOR_A, [], HEAD.toUpperCase());
+        check('J24. CLI uppercase --gate-head is lowercased and merges; HEAD.toUpperCase() as --gate-head is refused before gh',
+            r24a.exit === 0 && merged('j24a') && /carried from f{12}/.test(r24a.out) && ev24[ev24.length - 1].gateHead === AF && lockGone()
+            && no(r24b, 'j24b', /--gate-head is --head itself; leave it out/) && calls('j24b').length === 0,
+            `${detail(r24a)} | ${detail(r24b)}`);
+
+        // Missing test 5: direct sameTreeReceiptProblem (and CLI) on unfinished receipts.
+        const unfinFile = rec('j-dir-unfin.log', `${A}\nnpm test\n`);
+        const unfinTrail = ml.sameTreeReceiptProblem(rec('j-dir-trail.log', `${A}\nnpm test\ngate-receipt: exit 0\n${A}\nnpm test\n`), A);
+        const unfinGl = ml.sameTreeReceiptProblem(rec('j-dir-gl-unfin.log', `gate-lock: head ${A}\ngate-lock: lock taken\n`), A);
+        const unfinDirect = ml.sameTreeReceiptProblem(unfinFile, A);
+        const r25 = go('j25', { trees: same }, unfinFile);
+        check('J25. direct sameTreeReceiptProblem and CLI refuse unfinished receipts (no closing line, trailing run, unfinished gate-lock)',
+            /has no "gate-lock: verdict" line and no "gate-receipt:" line, so the gate did not finish/.test(unfinDirect || '')
+            && /goes on after its last verdict: another run started there and did not finish/.test(unfinTrail || '')
+            && /has no "gate-lock: verdict" line and no "gate-receipt:" line, so the gate did not finish/.test(unfinGl || '')
+            && no(r25, 'j25', /has no "gate-lock: verdict" line and no "gate-receipt:" line, so the gate did not finish/) && calls('j25').length === 0,
+            `direct=${Boolean(unfinDirect)}, trail=${Boolean(unfinTrail)}, gl=${Boolean(unfinGl)}; ${detail(r25)}`);
+
+        // F3: sameTreeReceiptProblem reads the receipt file once, and receiptGateRun uses passed text without re-reading.
+        const origReadFileSync = fs.readFileSync;
+        let forAReads = 0;
+        let f3SameRes;
+        let f3GateRunRes;
+        fs.readFileSync = function (...a) {
+            if (a[0] === FOR_A) forAReads++;
+            return origReadFileSync.apply(this, a);
+        };
+        try {
+            f3SameRes = ml.sameTreeReceiptProblem(FOR_A, A);
+            f3GateRunRes = ml.receiptGateRun(FOR_A, { text: `${A}\ngate-run: ${J_RUN_REF}\ngate-receipt: exit 0\n` });
+        } finally {
+            fs.readFileSync = origReadFileSync;
+        }
+        check('J26. F3: sameTreeReceiptProblem reads the receipt once (not three times), and receiptGateRun honours passed text',
+            f3SameRes === null && forAReads === 1 && f3GateRunRes && f3GateRunRes.run === J_RUN_REF.toLowerCase(),
+            `res=${f3SameRes}, reads=${forAReads}, gateRun=${JSON.stringify(f3GateRunRes)}`);
+
+        // Missing test 7: downstream invariants under --gate-head (no ledger event on refusal, sensitive diff still needs escalation, post-merge tree mismatch).
+        const EV27 = path.join(root, 'j27-events.jsonl');
+        const EV27C = path.join(root, 'j27c-events.jsonl');
+        const J_AUTH_FILES = [{ filename: 'src/lib/auth/session.ts', status: 'modified', additions: 5, deletions: 0, changes: 5, patch: '@@' }];
+        const jEsc = path.join(root, 'j27-escalation.json');
+        fs.writeFileSync(jEsc, JSON.stringify({ schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'code-reviewer', model: 'claude-opus-5-5', verdict: 'approve' }));
+        const r27a1 = runSync(writeState({ trees: { [HEAD]: TREE, [A]: sha('9') } }), 'j27a1', ['--gate-receipt', FOR_A, '--gate-head', A], { AUTODEV_DEPLOY_EVENTS: EV27 });
+        const r27a2 = runSync(writeState({ trees: same, dispatchRuns: [run(HEAD)] }), 'j27a2', ['--gate-receipt', FOR_A, '--gate-head', A], { AUTODEV_DEPLOY_EVENTS: EV27 });
+        const r27b = runSync(writeState({ trees: same, files: J_AUTH_FILES }), 'j27b', ['--gate-receipt', FOR_A, '--gate-head', A], { AUTODEV_DEPLOY_EVENTS: EV27 });
+        const r27bOk = go('j27b-ok', { trees: same, files: J_AUTH_FILES }, FOR_A, ['--escalation-receipt', jEsc]);
+        const r27c = runSync(writeState({ trees: same, afterMerge: { sha: MERGED, tree: sha('9') } }), 'j27c', ['--gate-receipt', FOR_A, '--gate-head', A], { AUTODEV_DEPLOY_EVENTS: EV27C });
+        check('J27. downstream invariants under --gate-head: no ledger event on refusal, sensitive diff still needs escalation, and a post-merge tree mismatch exits 1 with no ledger event',
+            no(r27a1, 'j27a1', /has tree 9{40} on GitHub, but a{40} has tree d{40}/)
+            && no(r27a2, 'j27a2', /dispatch gate run for --head a{40}.*drop --gate-head/)
+            && no(r27b, 'j27b', /sensitive diff .*src\/lib\/auth\/session\.ts matches the sensitive pattern auth.*needs --escalation-receipt/)
+            && !fs.existsSync(EV27)
+            && r27bOk.exit === 0 && merged('j27b-ok') && /sensitive diff/.test(r27bOk.out) && /carried from 6{12}/.test(r27bOk.out) && lockGone()
+            && r27c.exit === 1 && merged('j27c') && /MERGED TREE DIFFERS FROM THE PROVED TREE/.test(r27c.err)
+            && /with tree 9{40}; the gated head a{40} has tree d{40}/.test(r27c.err) && !fs.existsSync(EV27C) && lockGone(),
+            `${detail(r27a1)} | ${detail(r27a2)} | ${detail(r27b)} | ${detail(r27bOk)} | ${detail(r27c)}`);
     }
 
     fs.rmSync(root, { recursive: true, force: true });
