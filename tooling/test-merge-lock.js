@@ -108,9 +108,11 @@ if (args[0] === 'api') {
         if (st.probeDown) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
         const q = new URLSearchParams(p.slice(p.indexOf('?') + 1));
         if (p.includes('/actions/runs?')) {
+            if (st.probeEmpty === 'runs') { out({}); return; }
             const list = (st.dispatchRuns || []).filter((r) => r.head_sha === q.get('head_sha') && r.event === q.get('event'));
             out({ total_count: list.length, workflow_runs: list });
         } else {
+            if (st.probeEmpty === 'artifacts') { out({}); return; }
             const list = (st.headArtifacts || []).filter((a) => a.name === q.get('name'));
             out({ total_count: list.length, artifacts: list });
         }
@@ -125,7 +127,12 @@ if (args[0] === 'api') {
         out(rest);
         return;
     }
-    if ((m = /\\/commits\\/([0-9a-f]{40})$/.exec(p))) { out({ sha: m[1], commit: { tree: { sha: st.trees[m[1]] } } }); return; }
+    if ((m = /\\/commits\\/([0-9a-f]{40})$/.exec(p))) {
+        if (st.missingCommits && st.missingCommits.includes(m[1])) { process.stderr.write('gh: No commit found for SHA: ' + m[1] + ' (HTTP 422)\\n'); process.exitCode = 1; return; }
+        const gotSha = (st.commitShas && st.commitShas[m[1]]) || m[1];
+        out({ sha: gotSha, commit: { tree: { sha: st.trees[m[1]] } } });
+        return;
+    }
 }
 if (args[0] === 'pr' && args[1] === 'merge') {
     log('merge-start');
@@ -1347,6 +1354,109 @@ async function main() {
             runArgs(LINE_RECEIPT, ['--gate-run', RUN_REF]));
         check('I19. an artifact with no "expired" field is not taken as live',
             refused(r, 'i19', /did not gate --head/), detail(r));
+    }
+
+    // -----------------------------------------------------------------------
+    // J. --gate-head: a receipt for another commit with the same tree.
+    // -----------------------------------------------------------------------
+    {
+        const A = sha('6');
+        const same = { [HEAD]: TREE, [A]: TREE };
+        const rec = (name, text) => { const p = path.join(root, name); fs.writeFileSync(p, text); return p; };
+        const FOR_A = rec('j-a.log', `${A}\nnpm test\ngate-receipt: exit 0\n`);
+        const EVENTS = path.join(root, 'j-events.jsonl');
+        const go = (who, state, file = FOR_A, extra = [], head = A) => runSync(writeState(state), who,
+            ['--gate-receipt', file, ...(head ? ['--gate-head', head] : []), ...extra], { AUTODEV_DEPLOY_EVENTS: EVENTS });
+        const merged = (who) => calls(who).some((c) => c.what.startsWith('pr merge'));
+        const no = (r, who, re, exit = 1) => r.exit === exit && !merged(who) && re.test(r.err) && lockGone();
+
+        let r = go('j1', { trees: same });
+        const ev = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+        check('J1. a full receipt for A merges --head when GitHub reports one tree for both, and the event names A',
+            r.exit === 0 && merged('j1') && /carried from 666666666666/.test(r.out) && ev.length === 1 && ev[0].gateHead === A && ev[0].head === HEAD, detail(r));
+        r = go('j2', { trees: { [HEAD]: TREE, [A]: sha('9') } });
+        check('J2. PLANT a different tree: refused, naming both trees', no(r, 'j2', /has tree 9{40} on GitHub, but a{40} has tree d{40}/), detail(r));
+        r = go('j3', { trees: same }, FOR_A, [], null);
+        check('J3. PLANT the same receipt without --gate-head: refused as today', no(r, 'j3', /does not name head/), detail(r));
+        r = go('j4', { trees: { [HEAD]: TREE } });
+        check('J4. PLANT a commit GitHub gives no tree for: INDETERMINATE, nothing merged', no(r, 'j4', /no tree in the answer/, 2), detail(r));
+        r = go('j5', { trees: same }, rec('j-red.log', `${A}\nnpm test\ngate-receipt: exit 1\n`));
+        check('J5. PLANT a red receipt for A: refused', no(r, 'j5', /ends with "gate-receipt: exit 1"/), detail(r));
+        r = go('j6', { trees: same }, rec('j-other.log', `${HEAD}\nnpm test\ngate-receipt: exit 0\n`));
+        check('J6. PLANT a receipt that does not name A: refused', no(r, 'j6', /does not name head 6{40}/), detail(r));
+        r = go('j7', { trees: same }, rec('j-fast.log', `${A}\n> gate:fast\ngate-receipt: exit 0\n`));
+        check('J7. PLANT a gate:fast receipt for A: refused, it is not a full gate', no(r, 'j7', /is a gate:fast run/), detail(r));
+        r = go('j8', { trees: same }, rec('j-full.log', `gate-lock: head ${A}\nPASS gate:fast suite\ngate-lock: head ${A}\ngate-lock: verdict PASS (exit 0)\n`));
+        check('J8. a full gate-lock receipt whose own output names gate:fast merges', r.exit === 0 && merged('j8'), detail(r));
+        const run = (h) => ({ id: 555000222, head_sha: h, event: 'workflow_dispatch', path: ml.GATE_RUN_WORKFLOW, status: 'completed', conclusion: 'failure' });
+        r = go('j9', { trees: same, dispatchRuns: [run(A)] });
+        check('J9. PLANT a dispatch gate run on A: refused until --gate-run names it', no(r, 'j9', /dispatch gate run for --gate-head 6{40}/), detail(r));
+        r = go('j10', { trees: same, dispatchRuns: [run(HEAD)] });
+        check('J10. PLANT a red dispatch gate run on --head: refused, A cannot hide it', no(r, 'j10', /dispatch gate run for --head a{40}/), detail(r));
+        r = go('j11', { trees: same }, FOR_A, ['--review-receipt', reviewOf({ head: A })]);
+        check('J11. PLANT a review of A: refused, a review stays bound to its own head', no(r, 'j11', /reviewed head "6{40}", not a{40}/), detail(r));
+        r = go('j12', { trees: same, behindBy: 1 });
+        check('J12. PLANT a head behind its base: refused, the base check still runs on --head', no(r, 'j12', /behind main/), detail(r));
+        const bad = [[['--gate-head', 'abc'], /must be the full 40/], [['--gate-head', HEAD], /is --head itself/]]
+            .map(([x, re], i) => { const q = go(`j13${i}`, { trees: same }, FOR_A, x, null); return q.exit === 1 && re.test(q.err) && calls(`j13${i}`).length === 0; });
+        const alone = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--fast-lane-receipt', FOR_A,
+            '--gate-head', A, '--review-receipt', REVIEW], { encoding: 'utf8', env: env(writeState(), 'j13x'), timeout: 60000, windowsHide: true });
+        check('J13. a short sha, --head itself, or --gate-head beside a fast-lane receipt is refused before gh',
+            bad.every(Boolean) && alone.status === 1 && /goes with --gate-receipt only/.test(alone.stderr), `${bad}, ${alone.status}`);
+
+        // Finding 1: real gate-fast.js --json output has no "gate:fast" text, only structural partial markers.
+        const fastJson = `${A}\n${JSON.stringify({ total: 13, ran: 9, deferred: 4, steps: [{ name: 'check:agents-md', status: 'PASS', code: 0, ms: 200 }], deferredSteps: ['test', 'check:suites'], touched: { base: BASE0, files: 1, suites: [] } }, null, 2)}\n  run record: 20261226T200000-1.json\ngate-receipt: exit 0\n`;
+        const fastBanner = `${A}\n  9 of 13 gate steps ran. 4 DEFERRED.\n  The 9 fast steps are clean. THIS IS NOT THE GATE.\ngate-receipt: exit 0\n`;
+        r = go('j14a', { trees: same }, rec('j-fast-json.log', fastJson));
+        const r14b = go('j14b', { trees: same }, rec('j-fast-banner.log', fastBanner));
+        check('J14. PLANT a gate-fast --json or partial-banner receipt for A: refused, even with no gate:fast text',
+            no(r, 'j14a', /is a gate:fast run/) && no(r14b, 'j14b', /is a gate:fast run/), `${detail(r)} | ${detail(r14b)}`);
+
+        // Finding 2: a gate-lock receipt for another commit X whose log output happens to mention A.
+        const X = sha('7');
+        const wrongGateLock = rec('j-wrong-gl.log', `gate-lock: head ${X}\nbase commit was ${A}\ngate-lock: head ${X}\ngate-lock: verdict PASS (exit 0), the chain finished: the chain exited 0\n`);
+        r = go('j15', { trees: same }, wrongGateLock);
+        check('J15. PLANT a gate-lock receipt for commit X mentioning A in log output: refused, gate-lock did not prove A',
+            no(r, 'j15', /has no "gate-lock: head 6{40}" line directly before/), detail(r));
+
+        // Finding 3: a 40-hex branch or tag named A resolving to HEAD must be refused by commitTree (and likewise without --gate-head).
+        r = go('j16a', { trees: same, commitShas: { [A]: HEAD } });
+        const r16b = runSync(writeState({ trees: { [HEAD]: TREE }, commitShas: { [HEAD]: sha('9') } }), 'j16b');
+        check('J16. PLANT a commit lookup whose returned sha differs from the requested sha: refused with and without --gate-head',
+            no(r, 'j16a', /GitHub answered with commit a{40}, not 6{40}/)
+            && no(r16b, 'j16b', /GitHub answered with commit 9{40}, not a{40}/), `${detail(r)} | ${detail(r16b)}`);
+
+        // Finding 4: dispatchGateFor must exit 2 (INDETERMINATE) when GitHub returns {} missing workflow_runs or artifacts.
+        r = go('j17a', { trees: same, probeEmpty: 'runs' });
+        const r17b = go('j17b', { trees: same, probeEmpty: 'artifacts' });
+        check('J17. PLANT an empty {} response from the dispatch probe: INDETERMINATE (exit 2), nothing merged',
+            no(r, 'j17a', /no workflow_runs list in the answer/, 2)
+            && no(r17b, 'j17b', /no artifacts list in the answer/, 2), `${detail(r)} | ${detail(r17b)}`);
+
+        // Finding 5: only the last run is checked for partial-gate markers, and direct sameTreeReceiptProblem calls validate the receipt first.
+        const multiRun = rec('j-multi.log', `${A}\n> gate:fast\ngate-receipt: exit 0\n${A}\nlint exit 0 12.3\ntest exit 0 88.1\ngate-receipt: exit 0\n`);
+        r = go('j18', { trees: same }, multiRun);
+        const redDirect = ml.sameTreeReceiptProblem(rec('j-dir-red.log', `${A}\nnpm test\ngate-receipt: exit 1\n`), A);
+        const emptyDirect = ml.sameTreeReceiptProblem(rec('j-dir-empty.log', ''), A);
+        const wrongDirect = ml.sameTreeReceiptProblem(rec('j-dir-wrong.log', `${HEAD}\nnpm test\ngate-receipt: exit 0\n`), A);
+        const upperDirect = ml.sameTreeReceiptProblem(FOR_A, A.toUpperCase());
+        check('J18. a retry full product gate after an earlier gate:fast run merges, and direct sameTreeReceiptProblem refuses red, empty and wrong-head receipts',
+            r.exit === 0 && merged('j18')
+            && /ends with "gate-receipt: exit 1"/.test(redDirect || '')
+            && /does not name head/.test(emptyDirect || '')
+            && /does not name head/.test(wrongDirect || '')
+            && upperDirect === null,
+            `${detail(r)}; direct red=${Boolean(redDirect)}, empty=${Boolean(emptyDirect)}, wrong=${Boolean(wrongDirect)}, upper=${upperDirect}`);
+
+        // Finding 7: dispatch refusal on A names --gate-head, dispatch refusal on --head tells the caller to drop --gate-head, and a missing --gate-head exits 1.
+        const r19a = go('j19a', { trees: same, dispatchRuns: [run(A)] });
+        const r19b = go('j19b', { trees: same, dispatchRuns: [run(HEAD)] });
+        const r19c = go('j19c', { trees: same, missingCommits: [A] });
+        check('J19. dispatch refusals name --gate-head and say to drop --gate-head on --head, and a missing --gate-head commit is refused (exit 1)',
+            no(r19a, 'j19a', /dispatch gate run for --gate-head 6{40}/)
+            && no(r19b, 'j19b', /dispatch gate run for --head a{40}.*drop --gate-head/)
+            && no(r19c, 'j19c', /--gate-head 6{40} was not found in Acme\/Widget/, 1),
+            `${detail(r19a)} | ${detail(r19b)} | ${detail(r19c)}`);
     }
 
     fs.rmSync(root, { recursive: true, force: true });
