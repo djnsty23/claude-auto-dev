@@ -396,7 +396,7 @@ function sameTreeReceiptProblem(file, gateHead, { text = null } = {}) {
     const prev = last.kind === 'verdict' ? marks[marks.length - 2] : exits.filter((m) => m.index < last.index).pop();
     const from = prev ? prev.index + prev.raw.length : 0;
     const run = text.slice(from, last.kind === 'verdict' ? last.index + last.raw.length : last.index);
-    if (last.kind === 'verdict' || new RegExp(VERDICT_RE.source).test(run) || GATE_LOCK_HEAD_RE.test(run)) {
+    if (last.kind === 'verdict' || new RegExp(VERDICT_RE.source, VERDICT_RE.flags.replace('g', '')).test(run) || GATE_LOCK_HEAD_RE.test(run)) {
         return fullWhy;
     }
     return PARTIAL_GATE_RE.test(run)
@@ -590,10 +590,20 @@ function reviewReceiptProblem(file, target, escalationFile = null, carry = null,
         return opus ? `${flag} ${file}: verdict is "escalate", not "approve", and the escalation does not settle it: ${opus}` : null;
     }
     if (r.verdict === 'escalate' && sensitiveOverride) {
-        if (Array.isArray(r.acceptance) && r.acceptance.some((a) => !a || a.met !== true)) {
+        const reason = typeof r.reason === 'string' ? r.reason : '';
+        if (reason !== 'reviewer-escalated' && !reason.startsWith('risk-class:')) {
+            return `${flag} ${file}: verdict is "escalate" (${JSON.stringify(reason || 'no reason')}); --sensitive-override only waives completed reviews escalated as "reviewer-escalated" or "risk-class:..."`;
+        }
+        if (!Array.isArray(r.findings) || !Array.isArray(r.acceptance)) {
+            return `${flag} ${file}: verdict is "escalate" without valid findings and acceptance arrays; --sensitive-override requires a complete review receipt`;
+        }
+        if (r.acceptance.some((a) => !a || typeof a !== 'object' || a.met !== true)) {
             return `${flag} ${file}: verdict is "escalate" with an unmet acceptance item; --sensitive-override does not waive unmet acceptance`;
         }
-        if (Array.isArray(r.findings) && r.findings.some((f) => f && f.severity === 'P0')) {
+        if (r.findings.some((f) => !f || typeof f !== 'object' || typeof f.severity !== 'string')) {
+            return `${flag} ${file}: verdict is "escalate" with a malformed finding entry; --sensitive-override requires well-formed findings`;
+        }
+        if (r.findings.some((f) => f.severity.trim().toUpperCase() === 'P0')) {
             return `${flag} ${file}: verdict is "escalate" with a P0 finding; --sensitive-override does not waive P0 findings`;
         }
         return null;
@@ -1225,6 +1235,7 @@ async function main() {
     if (gateHead !== null && !SHA_RE.test(gateHead)) return fail(1, '--gate-head must be the full 40-character commit sha');
     if (gateHead === head) return fail(1, '--gate-head is --head itself; leave it out');
     if (args.reviewReceipt && args.reviewOverride !== null) return fail(1, 'pass --review-receipt or --review-override, not both');
+    if (args.reviewOverride !== null && args.sensitiveOverride !== null) return fail(1, 'pass --review-receipt with --sensitive-override, never --review-override');
     if (args.escalation !== null && args.sensitiveOverride !== null) return fail(1, 'pass --escalation-receipt or --sensitive-override, not both');
     if ((args.fastLane || args.splitReceipt) && args.sensitiveOverride !== null) return fail(1, '--sensitive-override requires a full --gate-receipt, not --fast-lane-receipt or --split-receipt');
     let fastReceipt = null;

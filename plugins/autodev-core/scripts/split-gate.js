@@ -252,7 +252,9 @@ async function run({ dir, head, baseRef = 'origin/main', out, inLane = false, lo
         const started = Date.now();
         const r = await runScript(dir, split.local, (c) => { child = c; });
         if (stopped || r.exit === null) { err(`${TAG} INDETERMINATE: "${split.local}" was stopped or did not start`); return 2; }
-        if (git(dir, ['rev-parse', 'HEAD']).out.toLowerCase() !== head || git(dir, ['status', '--porcelain', '-uno']).out) {
+        const headAfter = git(dir, ['rev-parse', 'HEAD']);
+        const stAfter = git(dir, ['status', '--porcelain', '-uno']);
+        if (!headAfter.ok || headAfter.out.toLowerCase() !== head || !stAfter.ok || stAfter.out) {
             err(`${TAG} INDETERMINATE: HEAD or a tracked file changed during the run`);
             return 2;
         }

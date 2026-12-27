@@ -1739,19 +1739,45 @@ async function main() {
         const lReviewP0 = path.join(root, 'l-review-p0.json');
         fs.writeFileSync(lReviewP0, JSON.stringify({
             schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
-            verdict: 'escalate', reason: 'p0-finding',
-            findings: [{ severity: 'P0', file: 'src/checkout.ts', line: 10, why: 'broken auth' }],
+            verdict: 'escalate', reason: 'reviewer-escalated',
+            findings: [{ severity: 'p0', file: 'src/checkout.ts', line: 10, why: 'broken auth' }],
             acceptance: [],
         }));
         const lReviewUnmet = path.join(root, 'l-review-unmet.json');
         fs.writeFileSync(lReviewUnmet, JSON.stringify({
             schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
-            verdict: 'escalate', reason: 'unmet-acceptance',
+            verdict: 'escalate', reason: 'reviewer-escalated',
             findings: [],
             acceptance: [{ criterion: 'same-tab', met: false, evidence: 'missing' }],
         }));
+        const lReviewRisk = path.join(root, 'l-review-risk.json');
+        fs.writeFileSync(lReviewRisk, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'escalate', reason: 'risk-class: job (src/app/api/cron/n/route.ts)',
+            findings: [], acceptance: [],
+        }));
+        const lReviewTimeout = path.join(root, 'l-review-timeout.json');
+        fs.writeFileSync(lReviewTimeout, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'escalate', reason: 'reviewer-failed: status TIMEOUT',
+            findings: [], acceptance: [],
+        }));
+        const lReviewNoArrays = path.join(root, 'l-review-no-arrays.json');
+        fs.writeFileSync(lReviewNoArrays, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'escalate', reason: 'reviewer-escalated',
+        }));
+        const lReviewReqChanges = path.join(root, 'l-review-rc.json');
+        fs.writeFileSync(lReviewReqChanges, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'request_changes', reason: '1 finding(s)',
+            findings: [{ severity: 'P1', file: 'src/checkout.ts', line: 10, why: 'bug' }], acceptance: [],
+        }));
         const sensState = {
             files: [{ filename: 'src/hooks/useEntryPackCheckout.ts', additions: 10, deletions: 2, changes: 12, status: 'modified', patch: '@@' }],
+        };
+        const riskState = {
+            files: [{ filename: 'src/app/api/cron/n/route.ts', additions: 10, deletions: 2, changes: 12, status: 'modified', patch: '@@' }],
         };
         const runL = (who, extraArgs, reviewFile = lReviewEsc, stateOver = {}) => {
             const st = writeState({ ...sensState, ...stateOver });
@@ -1766,8 +1792,13 @@ async function main() {
             r.exit === 0 && calls('l1').some((c) => c.what.startsWith('pr merge')) && evs.some((e) => e.kind === 'sensitive-override' && e.reason === reason && e.sensitive === true) && evs.some((e) => e.kind === 'merge' && e.sensitiveOverride === true),
             detail(r));
 
+        r = runL('l1b', ['--sensitive-override', reason], lReviewRisk, riskState);
+        check('L1b. --sensitive-override merges risk-class (job) diff with completed risk-class review receipt',
+            r.exit === 0 && calls('l1b').some((c) => c.what.startsWith('pr merge')),
+            detail(r));
+
         r = runL('l2', ['--sensitive-override', reason], lReviewP0);
-        check('L2. --sensitive-override REFUSES escalated review carrying a P0 finding',
+        check('L2. --sensitive-override REFUSES escalated review carrying a P0 finding (case-insensitive)',
             r.exit === 1 && !calls('l2').some((c) => c.what.startsWith('pr merge')) && /does not waive P0/i.test(r.err),
             detail(r));
 
@@ -1775,6 +1806,15 @@ async function main() {
         check('L3. --sensitive-override REFUSES escalated review with unmet acceptance',
             r.exit === 1 && !calls('l3').some((c) => c.what.startsWith('pr merge')) && /unmet acceptance/i.test(r.err),
             detail(r));
+
+        const rTimeout = runL('l3b', ['--sensitive-override', reason], lReviewTimeout);
+        const rNoArr = runL('l3c', ['--sensitive-override', reason], lReviewNoArrays);
+        const rRc = runL('l3d', ['--sensitive-override', reason], lReviewReqChanges);
+        check('L3b. --sensitive-override REFUSES incomplete/failed escalated review, missing arrays, and request_changes',
+            rTimeout.exit === 1 && /only waives completed reviews/.test(rTimeout.err)
+            && rNoArr.exit === 1 && /without valid findings and acceptance arrays/.test(rNoArr.err)
+            && rRc.exit === 1 && /request_changes/.test(rRc.err),
+            [rTimeout, rNoArr, rRc].map(detail).join(' | '));
 
         r = runL('l4', ['--sensitive-override', 'too short']);
         check('L4. --sensitive-override REFUSES short reason (<10 chars)',
@@ -1784,15 +1824,21 @@ async function main() {
         const lEsc = path.join(root, 'l-esc.json');
         fs.writeFileSync(lEsc, JSON.stringify({ schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'code-reviewer', model: 'claude-opus-5-6', verdict: 'approve', findings: [], acceptance: [] }));
         r = runL('l5', ['--sensitive-override', reason, '--escalation-receipt', lEsc]);
-        check('L5. --sensitive-override cannot be combined with --escalation-receipt',
-            r.exit === 1 && /not both/.test(r.err),
-            detail(r));
+        const rRevOv = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--gate-receipt', RECEIPT, '--review-override', 'reviewer was down for an hour', '--sensitive-override', reason],
+            { encoding: 'utf8', env: env(writeState(sensState), 'l5b', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
+        check('L5. --sensitive-override cannot be combined with --escalation-receipt or --review-override',
+            r.exit === 1 && /not both/.test(r.err)
+            && rRevOv.status === 1 && /never --review-override/.test(rRevOv.stderr || '') && !calls('l5b').some((c) => c.what.startsWith('pr merge')),
+            `${detail(r)} | ${detail({ exit: rRevOv.status, out: rRevOv.stdout || '', err: rRevOv.stderr || '' })}`);
 
         const rFast = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--fast-lane-receipt', path.join(root, 'l-fl.json'), '--review-receipt', lReviewEsc, '--sensitive-override', reason],
             { encoding: 'utf8', env: env(writeState(sensState), 'l6', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
-        check('L6. --sensitive-override REFUSES --fast-lane-receipt (full gate required)',
-            rFast.status === 1 && /full --gate-receipt/.test(rFast.stderr || ''),
-            detail({ exit: rFast.status, out: rFast.stdout || '', err: rFast.stderr || '' }));
+        const rSplit = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--split-receipt', path.join(root, 'l-sp.json'), '--review-receipt', lReviewEsc, '--sensitive-override', reason],
+            { encoding: 'utf8', env: env(writeState(sensState), 'l6b', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
+        check('L6. --sensitive-override REFUSES --fast-lane-receipt and --split-receipt (full gate required)',
+            rFast.status === 1 && /full --gate-receipt/.test(rFast.stderr || '')
+            && rSplit.status === 1 && /full --gate-receipt/.test(rSplit.stderr || ''),
+            `${detail({ exit: rFast.status, out: rFast.stdout || '', err: rFast.stderr || '' })} | ${detail({ exit: rSplit.status, out: rSplit.stdout || '', err: rSplit.stderr || '' })}`);
     }
 
     fs.rmSync(root, { recursive: true, force: true });
