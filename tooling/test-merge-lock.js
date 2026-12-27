@@ -1726,6 +1726,75 @@ async function main() {
             asked.some((c) => c.endsWith(`package.json?ref=${kBase}`)) && !asked.some((c) => c.includes(`package.json?ref=${H}`)) && asked.some((c) => c.includes(`/commits/${H}/check-runs?`)));
     }
 
+    // ---- L. --sensitive-override (owner-authorized waiver when opus is out of quota) ----
+    {
+        const L_EVENTS = path.join(root, 'l-events.jsonl');
+        const lReviewEsc = path.join(root, 'l-review-esc.json');
+        fs.writeFileSync(lReviewEsc, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'escalate', reason: 'reviewer-escalated',
+            findings: [{ severity: 'P1', file: 'src/checkout.ts', line: 10, why: 'payment context' }],
+            acceptance: [{ criterion: 'same-tab', met: true, evidence: 'tested' }],
+        }));
+        const lReviewP0 = path.join(root, 'l-review-p0.json');
+        fs.writeFileSync(lReviewP0, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'escalate', reason: 'p0-finding',
+            findings: [{ severity: 'P0', file: 'src/checkout.ts', line: 10, why: 'broken auth' }],
+            acceptance: [],
+        }));
+        const lReviewUnmet = path.join(root, 'l-review-unmet.json');
+        fs.writeFileSync(lReviewUnmet, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: 'gemini-4-neon-high',
+            verdict: 'escalate', reason: 'unmet-acceptance',
+            findings: [],
+            acceptance: [{ criterion: 'same-tab', met: false, evidence: 'missing' }],
+        }));
+        const sensState = {
+            files: [{ filename: 'src/hooks/useEntryPackCheckout.ts', additions: 10, deletions: 2, changes: 12, status: 'modified', patch: '@@' }],
+        };
+        const runL = (who, extraArgs, reviewFile = lReviewEsc, stateOver = {}) => {
+            const st = writeState({ ...sensState, ...stateOver });
+            const r = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--gate-receipt', RECEIPT, '--review-receipt', reviewFile, ...extraArgs],
+                { encoding: 'utf8', env: env(st, who, { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
+            return { exit: r.status, out: r.stdout || '', err: r.stderr || '' };
+        };
+        const reason = 'Owner authorized merge while opus quota is 0%; full gate and neon review 0 P0s';
+        let r = runL('l1', ['--sensitive-override', reason, '--builder-model', 'gemini-4-neon-high']);
+        const evs = fs.existsSync(L_EVENTS) ? fs.readFileSync(L_EVENTS, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+        check('L1. --sensitive-override merges sensitive diff with full gate + 0-P0 escalated review and records ledger event',
+            r.exit === 0 && calls('l1').some((c) => c.what.startsWith('pr merge')) && evs.some((e) => e.kind === 'sensitive-override' && e.reason === reason && e.sensitive === true) && evs.some((e) => e.kind === 'merge' && e.sensitiveOverride === true),
+            detail(r));
+
+        r = runL('l2', ['--sensitive-override', reason], lReviewP0);
+        check('L2. --sensitive-override REFUSES escalated review carrying a P0 finding',
+            r.exit === 1 && !calls('l2').some((c) => c.what.startsWith('pr merge')) && /does not waive P0/i.test(r.err),
+            detail(r));
+
+        r = runL('l3', ['--sensitive-override', reason], lReviewUnmet);
+        check('L3. --sensitive-override REFUSES escalated review with unmet acceptance',
+            r.exit === 1 && !calls('l3').some((c) => c.what.startsWith('pr merge')) && /unmet acceptance/i.test(r.err),
+            detail(r));
+
+        r = runL('l4', ['--sensitive-override', 'too short']);
+        check('L4. --sensitive-override REFUSES short reason (<10 chars)',
+            r.exit === 1 && /at least 10 characters/.test(r.err),
+            detail(r));
+
+        const lEsc = path.join(root, 'l-esc.json');
+        fs.writeFileSync(lEsc, JSON.stringify({ schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'code-reviewer', model: 'claude-opus-5-6', verdict: 'approve', findings: [], acceptance: [] }));
+        r = runL('l5', ['--sensitive-override', reason, '--escalation-receipt', lEsc]);
+        check('L5. --sensitive-override cannot be combined with --escalation-receipt',
+            r.exit === 1 && /not both/.test(r.err),
+            detail(r));
+
+        const rFast = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--fast-lane-receipt', path.join(root, 'l-fl.json'), '--review-receipt', lReviewEsc, '--sensitive-override', reason],
+            { encoding: 'utf8', env: env(writeState(sensState), 'l6', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
+        check('L6. --sensitive-override REFUSES --fast-lane-receipt (full gate required)',
+            rFast.status === 1 && /full --gate-receipt/.test(rFast.stderr || ''),
+            detail({ exit: rFast.status, out: rFast.stdout || '', err: rFast.stderr || '' }));
+    }
+
     fs.rmSync(root, { recursive: true, force: true });
     console.log(`\n${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}`);
     console.log(`subject: plugins/autodev-core/scripts/merge-lock.js, driven ${caseNo} times as a subprocess against a gh stub `
