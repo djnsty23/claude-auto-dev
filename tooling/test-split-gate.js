@@ -99,6 +99,15 @@ const wrote = () => (fs.existsSync(OUT) ? JSON.parse(fs.readFileSync(OUT, 'utf8'
     let ran = false;
     check('C3. no lane: exit 2, nothing ran, no receipt', await inproc({ lane: () => null, runScript: async () => { ran = true; return { exit: 0 }; } }) === 2 && !ran && wrote() === null);
     check('C4. a script that was stopped: exit 2, no receipt', await inproc({ runScript: async () => ({ exit: null }) }) === 2 && wrote() === null);
+    check('C5. a signal during the run enters onSignal and exits 2 with no receipt',
+        await inproc({ runScript: async (_d, _s, onChild) => { onChild({}); process.emit('SIGINT', 'SIGINT'); return { exit: 0 }; } }) === 2 && wrote() === null);
+    const laneLock = path.join(root, 'split-lane.lock');
+    const c6 = spawnSync(process.execPath, [SUBJECT, 'run', '--repo-dir', dir, '--head', H, '--base', BASE, '--out', OUT], {
+        encoding: 'utf8', timeout: 60000, windowsHide: true,
+        env: { ...process.env, AUTODEV_GATE_LOCK_PATH: laneLock, AUTODEV_CAPACITY: 'off' },
+    });
+    check('C6. without --in-lane, takeLane acquires and releases a scratch full-gate lane',
+        c6.status === 3 && !fs.existsSync(laneLock) && wrote() && wrote().head === H, `exit ${c6.status}`);
 
     // D. The config.
     const bad = (config, scripts, re) => re.test(sg.parseSplit(pkg(config, scripts)).problem || '');

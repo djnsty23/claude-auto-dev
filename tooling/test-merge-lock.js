@@ -1779,9 +1779,11 @@ async function main() {
         const riskState = {
             files: [{ filename: 'src/app/api/cron/n/route.ts', additions: 10, deletions: 2, changes: 12, status: 'modified', patch: '@@' }],
         };
+        const L_FULL_RECEIPT = path.join(root, 'l-full-receipt.log');
+        fs.writeFileSync(L_FULL_RECEIPT, `${HEAD}\ngate-lock: head ${HEAD}\ngate-lock: lock taken\ngate-lock: verdict PASS (exit 0), the chain finished: the chain exited 0\n`);
         const runL = (who, extraArgs, reviewFile = lReviewEsc, stateOver = {}) => {
             const st = writeState({ ...sensState, ...stateOver });
-            const r = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--gate-receipt', RECEIPT, '--review-receipt', reviewFile, ...extraArgs],
+            const r = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--gate-receipt', L_FULL_RECEIPT, '--review-receipt', reviewFile, ...extraArgs],
                 { encoding: 'utf8', env: env(st, who, { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
             return { exit: r.status, out: r.stdout || '', err: r.stderr || '' };
         };
