@@ -190,13 +190,13 @@ function defuser(write) {
 }
 
 /** Runs an npm script with its output defused. Resolves { exit }, null when it was stopped or could not start. */
-function npmRun(dir, script, onChild = () => {}) {
+function npmRun(dir, script, onChild) {
     return new Promise((done) => {
         const win = process.platform === 'win32';
         const opts = { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true };
         // npm is a .cmd on Windows, found only through a shell. The name passed SCRIPT_RE.
         const child = win ? spawn(`npm run ${script}`, { ...opts, shell: true }) : spawn('npm', ['run', script], opts);
-        onChild(child);
+        if (onChild) onChild(child);
         for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
             const d = defuser((t) => to.write(t));
             from.setEncoding('utf8');
