@@ -382,7 +382,7 @@ const GATE_LOCK_HEAD_RE = /(?:^|\n)gate-lock: head\b/i;
  */
 function sameTreeReceiptProblem(file, gateHead, { text = null, forFlag = '--gate-head' } = {}) {
     const head = String(gateHead || '').toLowerCase();
-    if (!SHA_RE.test(head)) return '--gate-head must be the full 40-character commit sha';
+    if (!SHA_RE.test(head)) return `${forFlag === '--gate-head' ? '--gate-head' : '--head'} must be the full 40-character commit sha`;
     if (!file) return `no --gate-receipt given. Capture the gate on this tree: ${WRAPPER_BASH}`;
     if (text === null || text === undefined) {
         try { text = readText(file); } catch (e) { return `cannot read --gate-receipt ${file} (${e.code || e.message})`; }
