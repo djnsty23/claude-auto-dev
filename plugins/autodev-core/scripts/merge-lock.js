@@ -576,7 +576,7 @@ function targetProblem(r, flag, file, { repo, pr, head }) {
  * receipt passes only when escalationFile holds a valid opus approval of the
  * same target. Absent, it refuses.
  */
-function reviewReceiptProblem(file, target, escalationFile = null, carry = null) {
+function reviewReceiptProblem(file, target, escalationFile = null, carry = null, sensitiveOverride = null) {
     const flag = '--review-receipt';
     if (!file) return `no --review-receipt given. Run cheap-review.js review --out FILE and pass that file, or pass --review-override "<reason>"`;
     const got = readJsonReceipt(file, flag);
@@ -588,6 +588,15 @@ function reviewReceiptProblem(file, target, escalationFile = null, carry = null)
         // The findings that caused the escalation are what opus judged, so they are not re-read here.
         const opus = escalationReceiptProblem(escalationFile, target, carry);
         return opus ? `${flag} ${file}: verdict is "escalate", not "approve", and the escalation does not settle it: ${opus}` : null;
+    }
+    if (r.verdict === 'escalate' && sensitiveOverride) {
+        if (Array.isArray(r.acceptance) && r.acceptance.some((a) => !a || a.met !== true)) {
+            return `${flag} ${file}: verdict is "escalate" with an unmet acceptance item; --sensitive-override does not waive unmet acceptance`;
+        }
+        if (Array.isArray(r.findings) && r.findings.some((f) => f && f.severity === 'P0')) {
+            return `${flag} ${file}: verdict is "escalate" with a P0 finding; --sensitive-override does not waive P0 findings`;
+        }
+        return null;
     }
     if (r.verdict !== 'approve') {
         const why = typeof r.reason === 'string' && r.reason ? `: ${r.reason.slice(0, 160)}` : '';
@@ -628,14 +637,14 @@ function escalationReceiptProblem(file, target, carry = null) {
     return null;
 }
 
-/** { reason } with whitespace collapsed, or { problem }, for --review-override. */
-function normalizeOverride(raw) {
+/** { reason } with whitespace collapsed, or { problem }, for override flags. */
+function normalizeOverride(raw, flag = '--review-override') {
     const reason = String(raw === null || raw === undefined ? '' : raw).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
     if (reason.length < MIN_OVERRIDE_CHARS) {
-        return { problem: `--review-override needs a reason of at least ${MIN_OVERRIDE_CHARS} characters saying why review could not run (got ${reason.length})` };
+        return { problem: `${flag} needs a reason of at least ${MIN_OVERRIDE_CHARS} characters saying why review could not run (got ${reason.length})` };
     }
     if (reason.length > MAX_OVERRIDE_CHARS) {
-        return { problem: `--review-override reason is ${reason.length} characters; keep it under ${MAX_OVERRIDE_CHARS}` };
+        return { problem: `${flag} reason is ${reason.length} characters; keep it under ${MAX_OVERRIDE_CHARS}` };
     }
     return { reason };
 }
@@ -982,7 +991,7 @@ function checkSplit({ repo, baseRef, base, head, cmp, provedTree, receipt, pkgTe
     log(`${TAG} split gate: "${split.local}" green here on tree ${provedTree.slice(0, 12)}, "${split.checkRuns}" green in the required check "${split.check}" at ${base.sha.slice(0, 7)}...${head.slice(0, 7)}`);
 }
 
-async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, splitReceipt = null, override = null, escalation = false, escalationFrom = null, gateHead = null, record = null }) {
+async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, splitReceipt = null, override = null, sensitiveOverride = null, escalation = false, escalationFrom = null, gateHead = null, record = null }) {
     const view = ghJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,baseRefName,state'],
         `reading ${repo}#${pr}`, env);
     if (view.state !== 'OPEN') throw refuse(`${repo}#${pr} is ${view.state}, not OPEN`);
@@ -1017,16 +1026,19 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
     if (fastReceipt) checkFastLane({ repo, baseRef, base, head, cmp, provedTree, receipt: fastReceipt, pkgText, log });
     if (splitReceipt) checkSplit({ repo, baseRef, base, head, cmp, provedTree, receipt: splitReceipt, pkgText, env, log });
     const sensitive = sensitiveReasons(cmp, pkgText);
-    if (sensitive.length && !escalation) {
+    const escalated = escalation || Boolean(sensitiveOverride);
+    if (sensitive.length && !escalated) {
         throw refuse(`${repo}#${pr} is a sensitive diff (${sensitive.slice(0, 4).join('; ')}${sensitive.length > 4 ? `; and ${sensitive.length - 4} more` : ''}), `
             + 'and needs --escalation-receipt FILE: dispatch the code-reviewer agent on opus and save the JSON it prints. A review override does not waive it');
     }
-    if (sensitive.length) log(`${TAG} sensitive diff (${sensitive.length} reason(s)); the escalation receipt is on file`);
+    if (sensitive.length) {
+        log(`${TAG} sensitive diff (${sensitive.length} reason(s)); ${escalation ? 'the escalation receipt is on file' : 'waived by --sensitive-override'}`);
+    }
     let risks = [];
-    if (!escalation) {
+    if (!escalated) {
         risks = riskClassesOnGitHub(repo, base.sha, head, cmp, env);
-    } else if (override) {
-        // The escalation receipt already meets the bar, so this read only feeds the ledger.
+    } else if (override || sensitiveOverride) {
+        // The escalation receipt or sensitive override already meets the bar, so this read only feeds the ledger.
         try {
             risks = riskClassesOnGitHub(repo, base.sha, head, cmp, env);
         } catch (e) {
@@ -1035,7 +1047,7 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
             log(`${TAG} risk classes not recorded in the ledger: ${e.message}`);
         }
     }
-    if (!escalation && risks.length) {
+    if (!escalated && risks.length) {
         const named = risks.slice(0, 4).map((x) => (x.file ? `${x.class} (${x.file})` : x.class)).join('; ');
         throw refuse(`${repo}#${pr} is in a risk class (${named}${risks.length > 4 ? `; and ${risks.length - 4} more` : ''}), `
             + 'and needs --escalation-receipt FILE: dispatch the code-reviewer agent on opus and save the JSON it prints. A review override does not waive it');
@@ -1048,6 +1060,15 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
             throw refuse(`could not record the review override in the deploy ledger (${e.code || e.message}); an unrecorded override does not merge`);
         }
         log(`${TAG} REVIEW OVERRIDE recorded in ${file}: ${override}`);
+    }
+    if (sensitiveOverride) {
+        let file;
+        try {
+            file = appendDeployEvent({ kind: 'sensitive-override', repo, pr, head, reason: sensitiveOverride, sensitive: sensitive.length > 0, risk_classes: risks ? [...new Set(risks.map((x) => x.class))] : null, builderModel: record && record.builderModel ? record.builderModel : null }, env);
+        } catch (e) {
+            throw refuse(`could not record the sensitive override in the deploy ledger (${e.code || e.message}); an unrecorded override does not merge`);
+        }
+        log(`${TAG} SENSITIVE OVERRIDE recorded in ${file}: ${sensitiveOverride}`);
     }
     log(`${TAG} ${repo}#${pr}: head ${head} contains ${baseRef} at ${base.sha.slice(0, 7)}; merging`);
 
@@ -1094,12 +1115,12 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
 function parseArgs(argv) {
     const out = {
         cmd: null, repo: null, pr: null, head: null, receipt: null, gateRun: null, gateHead: null, fastLane: null, splitReceipt: null, timeoutMs: null,
-        reviewReceipt: null, reviewOverride: null, escalation: null, builderModel: null, help: false, bad: null,
+        reviewReceipt: null, reviewOverride: null, sensitiveOverride: null, escalation: null, builderModel: null, help: false, bad: null,
     };
     const takes = {
         '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt', '--gate-run': 'gateRun', '--gate-head': 'gateHead',
         '--fast-lane-receipt': 'fastLane', '--split-receipt': 'splitReceipt', '--wait-timeout-ms': 'timeoutMs',
-        '--review-receipt': 'reviewReceipt', '--review-override': 'reviewOverride', '--escalation-receipt': 'escalation',
+        '--review-receipt': 'reviewReceipt', '--review-override': 'reviewOverride', '--sensitive-override': 'sensitiveOverride', '--escalation-receipt': 'escalation',
         '--builder-model': 'builderModel',
     };
     for (let i = 0; i < argv.length; i++) {
@@ -1125,6 +1146,7 @@ function help() {
     console.log('       node merge-lock.js merge --repo OWNER/NAME --pr N --head SHA --fast-lane-receipt FILE --review-receipt FILE');
     console.log('                                  [--escalation-receipt FILE] [--wait-timeout-ms N]');
     console.log('       node merge-lock.js merge ... --review-override "<reason>"   (in place of --review-receipt)');
+    console.log('       node merge-lock.js merge ... --sensitive-override "<reason>"   (owner-authorized escalation waiver when opus is unavailable; full gate + 0 P0s required)');
     console.log('       node merge-lock.js merge ... --builder-model <id>   (optional: the model that wrote the change, for the merge event)');
     console.log('       node merge-lock.js merge ... --gate-receipt FILE --gate-run OWNER/NAME#RUN_ID   (a receipt from a GitHub Actions run)');
     console.log('       node merge-lock.js merge ... --split-receipt FILE   (split-gate.js: the local part, beside the required GitHub check that ran the rest)');
@@ -1203,6 +1225,8 @@ async function main() {
     if (gateHead !== null && !SHA_RE.test(gateHead)) return fail(1, '--gate-head must be the full 40-character commit sha');
     if (gateHead === head) return fail(1, '--gate-head is --head itself; leave it out');
     if (args.reviewReceipt && args.reviewOverride !== null) return fail(1, 'pass --review-receipt or --review-override, not both');
+    if (args.escalation !== null && args.sensitiveOverride !== null) return fail(1, 'pass --escalation-receipt or --sensitive-override, not both');
+    if ((args.fastLane || args.splitReceipt) && args.sensitiveOverride !== null) return fail(1, '--sensitive-override requires a full --gate-receipt, not --fast-lane-receipt or --split-receipt');
     let fastReceipt = null;
     let splitReceipt = null;
     let receiptText = null;
@@ -1225,12 +1249,18 @@ async function main() {
     const target = { repo: args.repo, pr, head };
     const carry = { from: null };
     let override = null;
+    let sensitiveOverride = null;
+    if (args.sensitiveOverride !== null) {
+        const so = normalizeOverride(args.sensitiveOverride, '--sensitive-override');
+        if (so.problem) return fail(1, so.problem);
+        sensitiveOverride = so.reason;
+    }
     if (args.reviewOverride !== null) {
         const o = normalizeOverride(args.reviewOverride);
         if (o.problem) return fail(1, o.problem);
         override = o.reason;
     } else {
-        const why = reviewReceiptProblem(args.reviewReceipt, target, args.escalation, carry);
+        const why = reviewReceiptProblem(args.reviewReceipt, target, args.escalation, carry, sensitiveOverride);
         if (why) return fail(1, why);
     }
     if (args.escalation !== null) {
@@ -1257,7 +1287,8 @@ async function main() {
         receipt: splitReceipt ? 'split' : fastReceipt ? 'fast-lane' : 'gate',
         ...reviewerOf({ override, reviewFile: args.reviewReceipt, escalationFile: args.escalation }),
         builderModel: receiptField(args, 'builderModel'),
-        override: override !== null,
+        override: override !== null || sensitiveOverride !== null,
+        ...(sensitiveOverride !== null ? { sensitiveOverride: true } : {}),
         ...(gateHead ? { gateHead } : {}),
     };
 
@@ -1268,13 +1299,14 @@ async function main() {
     for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => onSignal(s));
 
     const what = `merge-lock.js merge ${args.repo}#${pr} head ${head}, started ${new Date().toISOString().slice(0, 19)}Z`
-        + (override ? `, REVIEW OVERRIDE "${override}"` : '');
+        + (override ? `, REVIEW OVERRIDE "${override}"` : '')
+        + (sensitiveOverride ? `, SENSITIVE OVERRIDE "${sensitiveOverride}"` : '');
     try {
         const got = await acquire({ lockPath, what, timeoutMs, pollMs, log, isStopped: () => Boolean(state.stopped) });
         if (!got) return fail(2, `lock ${path.basename(lockPath)} not taken within ${timeoutMs} ms; nothing was merged`);
         state.held = true;
         log(`${TAG} lock taken: ${lockPath} (pid ${process.pid})`);
-        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, splitReceipt, override, escalation: args.escalation !== null, escalationFrom: carry.from, gateHead, record });
+        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, splitReceipt, override, sensitiveOverride, escalation: args.escalation !== null, escalationFrom: carry.from, gateHead, record });
     } catch (e) {
         if (e instanceof Stop) return fail(e.exit, e.message);
         return fail(2, `internal error (${e && e.message}); read ${args.repo}#${pr} before retrying`);
