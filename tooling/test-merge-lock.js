@@ -1807,14 +1807,22 @@ async function main() {
             r.exit === 1 && !calls('l3').some((c) => c.what.startsWith('pr merge')) && /unmet acceptance/i.test(r.err),
             detail(r));
 
+        const lReviewNoModel = path.join(root, 'l-review-no-model.json');
+        fs.writeFileSync(lReviewNoModel, JSON.stringify({
+            schema: 1, repo: REPO, pr: 7, head: HEAD, reviewer: 'agy', model: '',
+            verdict: 'escalate', reason: 'risk-class: job (src/app/api/cron/n/route.ts)',
+            findings: [], acceptance: [],
+        }));
         const rTimeout = runL('l3b', ['--sensitive-override', reason], lReviewTimeout);
         const rNoArr = runL('l3c', ['--sensitive-override', reason], lReviewNoArrays);
         const rRc = runL('l3d', ['--sensitive-override', reason], lReviewReqChanges);
-        check('L3b. --sensitive-override REFUSES incomplete/failed escalated review, missing arrays, and request_changes',
+        const rNoModel = runL('l3e', ['--sensitive-override', reason], lReviewNoModel);
+        check('L3b. --sensitive-override REFUSES incomplete/failed escalated review, missing arrays, blank model, and request_changes',
             rTimeout.exit === 1 && /only waives completed reviews/.test(rTimeout.err)
             && rNoArr.exit === 1 && /without valid findings and acceptance arrays/.test(rNoArr.err)
+            && rNoModel.exit === 1 && /non-empty reviewer and model/.test(rNoModel.err)
             && rRc.exit === 1 && /request_changes/.test(rRc.err),
-            [rTimeout, rNoArr, rRc].map(detail).join(' | '));
+            [rTimeout, rNoArr, rNoModel, rRc].map(detail).join(' | '));
 
         r = runL('l4', ['--sensitive-override', 'too short']);
         check('L4. --sensitive-override REFUSES short reason (<10 chars)',
@@ -1831,14 +1839,19 @@ async function main() {
             && rRevOv.status === 1 && /never --review-override/.test(rRevOv.stderr || '') && !calls('l5b').some((c) => c.what.startsWith('pr merge')),
             `${detail(r)} | ${detail({ exit: rRevOv.status, out: rRevOv.stdout || '', err: rRevOv.stderr || '' })}`);
 
+        const lFastLog = path.join(root, 'l-gate-fast.log');
+        fs.writeFileSync(lFastLog, `${HEAD}\nTHIS IS NOT THE GATE\ngate-receipt: exit 0\n`);
         const rFast = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--fast-lane-receipt', path.join(root, 'l-fl.json'), '--review-receipt', lReviewEsc, '--sensitive-override', reason],
             { encoding: 'utf8', env: env(writeState(sensState), 'l6', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
         const rSplit = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--split-receipt', path.join(root, 'l-sp.json'), '--review-receipt', lReviewEsc, '--sensitive-override', reason],
             { encoding: 'utf8', env: env(writeState(sensState), 'l6b', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
-        check('L6. --sensitive-override REFUSES --fast-lane-receipt and --split-receipt (full gate required)',
+        const rGateFast = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', HEAD, '--gate-receipt', lFastLog, '--review-receipt', lReviewEsc, '--sensitive-override', reason],
+            { encoding: 'utf8', env: env(writeState(sensState), 'l6c', { AUTODEV_DEPLOY_EVENTS: L_EVENTS }), timeout: 60000, windowsHide: true });
+        check('L6. --sensitive-override REFUSES --fast-lane-receipt, --split-receipt, and partial gate:fast receipts (full gate required)',
             rFast.status === 1 && /full --gate-receipt/.test(rFast.stderr || '')
-            && rSplit.status === 1 && /full --gate-receipt/.test(rSplit.stderr || ''),
-            `${detail({ exit: rFast.status, out: rFast.stdout || '', err: rFast.stderr || '' })} | ${detail({ exit: rSplit.status, out: rSplit.stdout || '', err: rSplit.stderr || '' })}`);
+            && rSplit.status === 1 && /full --gate-receipt/.test(rSplit.stderr || '')
+            && rGateFast.status === 1 && /partial gate:fast run/.test(rGateFast.stderr || ''),
+            [rFast, rSplit, rGateFast].map((x) => detail({ exit: x.status, out: x.stdout || '', err: x.stderr || '' })).join(' | '));
     }
 
     fs.rmSync(root, { recursive: true, force: true });
