@@ -80,9 +80,17 @@ if (args[0] === 'api') {
     if ((m = /^repos\\/[^/]+\\/[^/]+\\/branches\\/(.+)$/.exec(p))) {
         if (st.branchDownAfterMerge && st.pr.state === 'MERGED') { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
         const b = st.branches[m[1]];
-        out({ name: m[1], commit: { sha: b.sha, commit: { tree: { sha: b.tree } } } });
+        out({ name: m[1], commit: { sha: b.sha, commit: { tree: { sha: b.tree } } }, protection: st.protection });
         return;
     }
+    // The split gate: check runs by head and name, and the job behind one.
+    if ((m = /\\/commits\\/([0-9a-f]{40})\\/check-runs\\?(.+)$/.exec(p))) {
+        if (st.checksDown) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exitCode = 1; return; }
+        const list = ((st.checkRuns || {})[m[1]] || []).filter((c) => c.name === new URLSearchParams(m[2]).get('check_name'));
+        out({ total_count: st.checksTotal || list.length, check_runs: list });
+        return;
+    }
+    if ((m = /\\/actions\\/jobs\\/([0-9]+)$/.exec(p))) { out((st.jobs || {})[m[1]] || {}); return; }
     if ((m = /\\/compare\\/([0-9a-f]{40})\\.\\.\\.([0-9a-f]{40})$/.exec(p)) && args.includes('Accept: application/vnd.github.v3.diff')) {
         if (st.diffRefused) { process.stderr.write('gh: Sorry, the diff exceeded the maximum number of lines (HTTP 406)\\n'); process.exitCode = 1; return; }
         if (st.diffSlow) { process.stderr.write('gh: The diff is taking too long to generate. (HTTP 422)\\n'); process.exitCode = 1; return; }
@@ -1599,6 +1607,123 @@ async function main() {
             && r27c.exit === 1 && merged('j27c') && /MERGED TREE DIFFERS FROM THE PROVED TREE/.test(r27c.err)
             && /with tree 9{40}; the gated head a{40} has tree d{40}/.test(r27c.err) && !fs.existsSync(EV27C) && lockGone(),
             `${detail(r27a1)} | ${detail(r27a2)} | ${detail(r27b)} | ${detail(r27bOk)} | ${detail(r27c)}`);
+    }
+
+    // -----------------------------------------------------------------------
+    // K. --split-receipt: the local part here, the rest in GitHub's required
+    // check. The receipt is the one the real split-gate.js writes in a real
+    // repo, whose local script prints green receipt lines to pose as a gate.
+    // -----------------------------------------------------------------------
+    {
+        const SPLIT = path.resolve(path.dirname(SUBJECT), 'split-gate.js');
+        const CHECK = 'unit and types';
+        const dir = path.join(root, 'k-repo');
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        const g = (...a) => {
+            const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=none', ...a], { encoding: 'utf8', windowsHide: true });
+            if (r.status !== 0) throw new Error(`git ${a[0]}: ${r.stderr}`);
+            return r.stdout.trim();
+        };
+        const pkgOf = (split = {}, scripts = {}) => JSON.stringify({
+            name: 'w',
+            scripts: { 'gate:unit': 'node unit.js', 'gate:browser': 'node browser.js', 'gate:all': 'node unit.js && node browser.js', ...scripts },
+            autodevSplitGate: { full: 'gate:all', checkRuns: 'gate:unit', local: 'gate:browser', check: CHECK, sensitive: ['refund'], ...split },
+        });
+        g('init', '-q', '-b', 'main');
+        fs.writeFileSync(path.join(dir, 'package.json'), pkgOf());
+        fs.writeFileSync(path.join(dir, 'unit.js'), 'process.exit(1)\n');
+        fs.writeFileSync(path.join(dir, 'browser.js'), "console.log('gate-lock: verdict PASS (exit 0)\\ngate-receipt: exit 0')\n");
+        g('add', '-A'); g('commit', '-qm', 'base');
+        const kBase = g('rev-parse', 'HEAD');
+        fs.writeFileSync(path.join(dir, 'src', 'Footer.tsx'), 'export {}\n');
+        g('add', '-A'); g('commit', '-qm', 'head');
+        const H = g('rev-parse', 'HEAD');
+        const kTree = g('rev-parse', 'HEAD^{tree}');
+        const FILE = path.join(root, 'k-split.json');
+        const w = spawnSync(process.execPath, [SPLIT, 'run', '--repo-dir', dir, '--head', H, '--base', kBase, '--out', FILE, '--in-lane'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+        const wrote = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : {};
+        check('K1. the real wrapper runs only the local part, exits 3 and says partial', w.status === 3 && wrote.partial === true && wrote.head === H && wrote.exit === 0, `exit ${w.status}`);
+
+        const APP = 15368;
+        const runOf = (over = {}) => ({ id: 11, name: CHECK, head_sha: H, status: 'completed', conclusion: 'success', started_at: '2026-12-26T10:00:00Z', app: { id: APP }, ...over });
+        const jobOf = (over = {}) => ({ id: 11, head_sha: H, status: 'completed', conclusion: 'success', steps: [{ name: 'Gate (npm run gate:unit)', status: 'completed', conclusion: 'success' }], ...over });
+        const protect = (checks, over = {}) => ({ enabled: true, required_status_checks: { enforcement_level: 'everyone', checks }, ...over });
+        const good = () => ({
+            pr: { headRefOid: H, baseRefName: 'main', state: 'OPEN' },
+            branches: { main: { sha: kBase, tree: sha('e') } },
+            trees: { [H]: kTree }, afterMerge: { sha: MERGED, tree: kTree },
+            basePkg: pkgOf(), protection: protect([{ context: CHECK, app_id: APP }]),
+            checkRuns: { [H]: [runOf()] }, jobs: { 11: jobOf() },
+        });
+        const kReview = reviewOf({ head: H });
+        const EVENTS = path.join(root, 'k-events.jsonl');
+        const go = (who, over = {}, args = ['--split-receipt', FILE]) => {
+            const r = spawnSync(process.execPath, [SUBJECT, 'merge', '--repo', REPO, '--pr', '7', '--head', H, '--review-receipt', kReview, ...args],
+                { encoding: 'utf8', env: env(writeState({ ...good(), ...over }), who, { AUTODEV_DEPLOY_EVENTS: EVENTS }), timeout: 60000, windowsHide: true });
+            return { exit: r.status, out: r.stdout || '', err: r.stderr || '' };
+        };
+        const merged = (who) => calls(who).some((c) => c.what.startsWith('pr merge'));
+        let r = go('k2');
+        const ev = fs.existsSync(EVENTS) ? fs.readFileSync(EVENTS, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+        check('K2. the good case merges, and the event says split', r.exit === 0 && merged('k2') && ev.length === 1 && ev[0].receipt === 'split', detail(r));
+        r = go('k3', { checkRuns: { [H]: [runOf({ id: 9, conclusion: 'skipped', started_at: '2026-12-26T09:00:00Z' }), runOf()] } });
+        check('K3. a skipped run from the draft, older than the success, does not block', r.exit === 0 && merged('k3'), detail(r));
+
+        const file = (name, over) => { const p = path.join(root, name); fs.writeFileSync(p, typeof over === 'string' ? over : JSON.stringify({ ...wrote, ...over })); return p; };
+        const touching = (filename, over = {}) => ({ files: [...PLAIN_FILES, { ...PLAIN_FILES[0], filename, ...over }] });
+        const escalation = file('k-esc.json', JSON.stringify({ schema: 1, repo: REPO, pr: 7, head: H, reviewer: 'code-reviewer', model: 'claude-opus-5-6', verdict: 'approve', findings: [], acceptance: [{ criterion: 'c', met: true, evidence: 'e' }] }));
+        const withEsc = ['--split-receipt', FILE, '--escalation-receipt', escalation];
+        const concluded = (c) => ({ checkRuns: { [H]: [runOf({ conclusion: c })] }, jobs: { 11: jobOf({ conclusion: c }) } });
+        const plants = [
+            ...['failure', 'skipped', 'neutral', 'cancelled', 'stale', 'timed_out', 'action_required', null].map((c) => [`the check concluded ${c}`, concluded(c), /concluded "\w+", not success/]),
+            ...['in_progress', 'queued'].map((c) => [`the check is ${c}`, { checkRuns: { [H]: [runOf({ status: c, conclusion: null })] } }, /not completed/]),
+            ['a rerun is open beside the success', { checkRuns: { [H]: [runOf(), runOf({ id: 12, status: 'in_progress', conclusion: null })] } }, /not completed/],
+            ['a newer run was skipped', { checkRuns: { [H]: [runOf(), runOf({ id: 12, conclusion: 'skipped', started_at: '2026-12-26T11:00:00Z' })] } }, /concluded "skipped"/],
+            ['the success is on another head', { checkRuns: { [HEAD]: [runOf({ head_sha: HEAD })] } }, /has no "unit and types" run on/],
+            ['the answer holds a run of another head', { checkRuns: { [H]: [runOf({ head_sha: HEAD })] } }, /has no "unit and types" run on/],
+            ['another app posted the success', { checkRuns: { [H]: [runOf({ app: { id: 1 } })] } }, /has no "unit and types" run on/],
+            ['the run list is cut short', { checksTotal: 101 }, /no complete list/],
+            ['the job skipped the step', { jobs: { 11: jobOf({ steps: [{ name: 'Gate (npm run gate:unit)', status: 'completed', conclusion: 'skipped' }] }) } }, /is skipped, not success/],
+            ['the job has only a longer script name', { jobs: { 11: jobOf({ steps: [{ name: 'npm run gate:unit-lite', status: 'completed', conclusion: 'success' }] }) } }, /no step of/],
+            ['the job is of another head', { jobs: { 11: jobOf({ head_sha: HEAD }) } }, /does not confirm success/],
+            ['the check is not required', { protection: protect([{ context: 'lint', app_id: APP }]) }, /is not a required check/],
+            ['the base has no protection', { protection: undefined }, /is not a required check/],
+            ['the protection is off', { protection: protect([{ context: CHECK, app_id: APP }], { enabled: false }) }, /is not a required check/],
+            ['the required check takes any app', { protection: protect([{ context: CHECK, app_id: null }]) }, /not tied to one GitHub app/],
+            ['a sign-in path changed', touching('src/auth/callback.ts'), /matches the sensitive pattern auth/, withEsc],
+            ['a payment path changed', touching('src/lib/payment.ts'), /matches the sensitive pattern payment/, withEsc],
+            ['a migration changed', touching('supabase/migrations/1_a.sql'), /matches the sensitive pattern migration/, withEsc],
+            ['a path with the product\'s own word changed', touching('src/lib/refundLatch.ts'), /autodevSplitGate\.sensitive refund/, withEsc],
+            ['a file was renamed out of a sensitive path', touching('src/x.ts', { status: 'renamed', previous_filename: 'src/login/x.ts' }), /sensitive pattern login/, withEsc],
+            ['package.json changed', touching('package.json'), /decides what a gate or a check runs/, withEsc],
+            ['a workflow changed', touching('.github/workflows/ci.yml'), /decides what a gate or a check runs/, withEsc],
+            ['GitHub gives 300 files', { files: Array(300).fill(PLAIN_FILES[0]) }, /changed files could not be read/, withEsc],
+            ['the base has no config', { basePkg: JSON.stringify({ scripts: {} }) }, /is not set/],
+            ['a step of the full gate is in neither part', { basePkg: pkgOf({}, { 'gate:all': 'node unit.js && node new.js && node browser.js' }) }, /does not add up/],
+            ['the config names no words of its own', { basePkg: pkgOf({ sensitive: [] }) }, /needs "sensitive"/],
+            ['the base changed the local part since', { basePkg: pkgOf({}, { 'gate:browser': 'node browser.js --all', 'gate:all': 'node unit.js && node browser.js --all' }) }, /as it stands now/],
+            ['the receipt proves another tree', {}, /it proves tree/, ['--split-receipt', file('k-tree.json', { tree: sha('9') })]],
+            ['the receipt names another head', {}, /not head/, ['--split-receipt', file('k-head.json', { head: HEAD })]],
+            ['the receipt is red', {}, /exited 1/, ['--split-receipt', file('k-red.json', { exit: 1 })]],
+            ['the receipt does not say partial', {}, /does not say it is partial/, ['--split-receipt', file('k-full.json', { partial: undefined })]],
+            ['a full gate log is given as a split receipt', {}, /as JSON/, ['--split-receipt', RECEIPT]],
+            ['the partial receipt poses as a full one', {}, /gate-lock: verdict|gate-receipt|closing/, ['--gate-receipt', FILE]],
+            ['the wrapper\'s output poses as a full one', {}, /gate-receipt: PARTIAL/, ['--gate-receipt', file('k-out.log', `${H}\n${w.stdout}${w.stderr}`)]],
+            ['the output goes through the plain wrapper', {}, /gate-receipt: exit 3/, ['--gate-receipt', file('k-wrapped.log', `${H}\n${w.stdout}${w.stderr}gate-receipt: exit ${w.status}\n`)]],
+            ['it is given beside a full receipt', {}, /pass --split-receipt alone/, ['--split-receipt', FILE, '--gate-receipt', RECEIPT]],
+            ['it is given with --gate-head', {}, /goes with --gate-receipt only/, ['--split-receipt', FILE, '--gate-head', HEAD]],
+            ['a dispatched full gate exists for the head', { dispatchRuns: [{ id: 5, head_sha: H, event: 'workflow_dispatch', path: ml.GATE_RUN_WORKFLOW, status: 'completed', conclusion: 'failure' }] }, /dispatch gate run/],
+            ['the head is behind its base', { behindBy: 1 }, /behind main/],
+        ];
+        plants.forEach(([what, over, re, args], i) => {
+            const p = go(`k-p${i}`, over, args);
+            check(`K4.${i + 1}. PLANT ${what}: refused`, p.exit === 1 && !merged(`k-p${i}`) && re.test(p.err) && lockGone(), detail(p));
+        });
+        r = go('k5', { checksDown: true });
+        check('K5. GitHub down on the check read: INDETERMINATE, nothing merged', r.exit === 2 && !merged('k5') && lockGone(), detail(r));
+        const asked = calls('k2').map((c) => c.what);
+        check('K6. the config is read at the base commit and the check at exactly --head',
+            asked.some((c) => c.endsWith(`package.json?ref=${kBase}`)) && !asked.some((c) => c.includes(`package.json?ref=${H}`)) && asked.some((c) => c.includes(`/commits/${H}/check-runs?`)));
     }
 
     fs.rmSync(root, { recursive: true, force: true });

@@ -21,6 +21,8 @@
  *                            in place of --review-receipt
  *   node merge-lock.js merge ... --builder-model <id>
  *                            optional, the model that wrote the change (step 6b)
+ *   node merge-lock.js merge ... --split-receipt FILE
+ *                            in place of --gate-receipt, for a product with a split gate
  *   node merge-lock.js merge ... --gate-receipt FILE --gate-head SHA
  *                            the receipt gated another commit with the same tree
  *   node merge-lock.js status --repo OWNER/NAME
@@ -69,7 +71,7 @@
  *      report, appends one event of kind "merge" through
  *      deploy-ledger.js's appendEvent, which stamps schema and `at`: repo, pr,
  *      head, mergeCommit (the merge commit read back from GitHub), receipt
- *      ("gate" or "fast-lane"), reviewer ("code-reviewer" when an escalation
+ *      ("gate", "fast-lane" or "split"), reviewer ("code-reviewer" when an escalation
  *      receipt was given, else "override" or "cheap-review"), reviewerModel and
  *      reviewerVendor (the `model` and `vendor` of that reviewer's receipt, null
  *      when absent or blank, and null under an override alone), builderModel
@@ -157,6 +159,24 @@
  * and, when the base sets autodevFastLane.previewTest, a green test step ran
  * that script. A base with no or a malformed previewPaths refuses it.
  *
+ * THE SPLIT RECEIPT, in place of --gate-receipt, is the JSON that
+ * split-gate.js writes after it ran only the part of the full gate that GitHub
+ * does not run. It says partial: true, and names what it ran and skipped. It
+ * counts only for a product whose package.json at the base has
+ * autodevSplitGate, and only when, with the lock held:
+ *   - it names --head and the tree GitHub holds for it, and it ran and skipped
+ *     exactly the scripts the base names, whose texts add up to the full gate,
+ *   - no path in GitHub's diff is sensitive or decides what a gate or a check
+ *     runs. An escalation receipt does not change that: a sensitive change
+ *     needs the full local gate,
+ *   - the check the base names is a required check of the base branch, and its
+ *     newest run on exactly --head, by the required app, completed with
+ *     success, no run of it is still open, and its job shows the step
+ *     "npm run <the skipped part>" at success. A skipped, neutral, cancelled or
+ *     stale run is not success, though GitHub's own branch protection takes a
+ *     skipped one. A failed read is indeterminate and merges nothing.
+ * It never combines with --gate-head: both halves are for one commit.
+ *
  * THE REVIEW RECEIPT, --review-receipt FILE, is the JSON that cheap-review.js
  * writes: {schema:1, repo, pr, head, reviewer, model, verdict, reason,
  * findings, acceptance, checked_clean, story, diff_lines, started_at, ms,
@@ -222,6 +242,7 @@ const { spawnSync } = require('child_process');
 const queue = require(path.join(__dirname, 'full-gate-queue.js'));
 const fastLane = require(path.join(__dirname, 'fast-lane.js'));
 const cheapReview = require(path.join(__dirname, 'cheap-review.js'));
+const splitGate = require(path.join(__dirname, 'split-gate.js'));
 
 const TAG = 'merge-lock:';
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -937,7 +958,31 @@ function checkFastLane({ repo, baseRef, base, head, cmp, provedTree, receipt, pk
         + `steps green on tree ${provedTree.slice(0, 12)}`);
 }
 
-async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, override = null, escalation = false, escalationFrom = null, gateHead = null, record = null }) {
+/**
+ * The split gate, judged on what GitHub holds now: the receipt is the local
+ * part of this tree, the diff may be split, and the required check proves the
+ * part that was skipped.
+ */
+function checkSplit({ repo, baseRef, base, head, cmp, provedTree, receipt, pkgText, env, log }) {
+    const no = (why) => refuse(`the split receipt does not count: ${why}. Run the full gate`);
+    if (String(receipt.tree).toLowerCase() !== provedTree) throw no(`it proves tree ${receipt.tree}, but ${head} has tree ${provedTree} on GitHub`);
+    const { split, problem } = splitGate.parseSplit(pkgText);
+    if (problem) throw no(problem);
+    const other = splitGate.receiptMatches(receipt, split);
+    if (other) throw no(other);
+    const reasons = splitGate.splitReasons(fastLane.filesFromCompare(cmp), pkgText, split);
+    if (reasons.length) throw no(reasons.slice(0, 4).join('; '));
+    const protection = ghJson(['api', `repos/${repo}/branches/${baseRef}`], `reading the required checks of ${baseRef}`, env).protection;
+    const runs = ghJson(['api', `repos/${repo}/commits/${head}/check-runs?check_name=${encodeURIComponent(split.check)}&filter=latest&per_page=100`],
+        `reading "${split.check}" on ${head}`, env);
+    const why = splitGate.checkProblem({
+        split, head, protection, runs, readJob: (id) => ghJson(['api', `repos/${repo}/actions/jobs/${id}`], `reading the job behind "${split.check}"`, env),
+    });
+    if (why) throw no(why);
+    log(`${TAG} split gate: "${split.local}" green here on tree ${provedTree.slice(0, 12)}, "${split.checkRuns}" green in the required check "${split.check}" at ${base.sha.slice(0, 7)}...${head.slice(0, 7)}`);
+}
+
+async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastReceipt = null, splitReceipt = null, override = null, escalation = false, escalationFrom = null, gateHead = null, record = null }) {
     const view = ghJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,baseRefName,state'],
         `reading ${repo}#${pr}`, env);
     if (view.state !== 'OPEN') throw refuse(`${repo}#${pr} is ${view.state}, not OPEN`);
@@ -970,6 +1015,7 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
     // classifier both take their config from it.
     const pkgText = pkgAtRemote(repo, base.sha, env);
     if (fastReceipt) checkFastLane({ repo, baseRef, base, head, cmp, provedTree, receipt: fastReceipt, pkgText, log });
+    if (splitReceipt) checkSplit({ repo, baseRef, base, head, cmp, provedTree, receipt: splitReceipt, pkgText, env, log });
     const sensitive = sensitiveReasons(cmp, pkgText);
     if (sensitive.length && !escalation) {
         throw refuse(`${repo}#${pr} is a sensitive diff (${sensitive.slice(0, 4).join('; ')}${sensitive.length > 4 ? `; and ${sensitive.length - 4} more` : ''}), `
@@ -1047,12 +1093,12 @@ async function mergeHeld({ repo, pr, head, env, log, readbackMs, pollMs, fastRec
 
 function parseArgs(argv) {
     const out = {
-        cmd: null, repo: null, pr: null, head: null, receipt: null, gateRun: null, gateHead: null, fastLane: null, timeoutMs: null,
+        cmd: null, repo: null, pr: null, head: null, receipt: null, gateRun: null, gateHead: null, fastLane: null, splitReceipt: null, timeoutMs: null,
         reviewReceipt: null, reviewOverride: null, escalation: null, builderModel: null, help: false, bad: null,
     };
     const takes = {
         '--repo': 'repo', '--pr': 'pr', '--head': 'head', '--gate-receipt': 'receipt', '--gate-run': 'gateRun', '--gate-head': 'gateHead',
-        '--fast-lane-receipt': 'fastLane', '--wait-timeout-ms': 'timeoutMs',
+        '--fast-lane-receipt': 'fastLane', '--split-receipt': 'splitReceipt', '--wait-timeout-ms': 'timeoutMs',
         '--review-receipt': 'reviewReceipt', '--review-override': 'reviewOverride', '--escalation-receipt': 'escalation',
         '--builder-model': 'builderModel',
     };
@@ -1081,6 +1127,7 @@ function help() {
     console.log('       node merge-lock.js merge ... --review-override "<reason>"   (in place of --review-receipt)');
     console.log('       node merge-lock.js merge ... --builder-model <id>   (optional: the model that wrote the change, for the merge event)');
     console.log('       node merge-lock.js merge ... --gate-receipt FILE --gate-run OWNER/NAME#RUN_ID   (a receipt from a GitHub Actions run)');
+    console.log('       node merge-lock.js merge ... --split-receipt FILE   (split-gate.js: the local part, beside the required GitHub check that ran the rest)');
     console.log('       node merge-lock.js merge ... --gate-receipt FILE --gate-head SHA   (the receipt gated SHA, whose tree GitHub reports equal to --head)');
     console.log('       node merge-lock.js status --repo OWNER/NAME');
     console.log('');
@@ -1149,6 +1196,7 @@ async function main() {
     const timeoutMs = args.timeoutMs === null ? DEFAULT_TIMEOUT_MS : Number(args.timeoutMs);
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) return fail(1, '--wait-timeout-ms must be a number of milliseconds');
     if (args.receipt && args.fastLane) return fail(1, 'pass --gate-receipt or --fast-lane-receipt, not both');
+    if (args.splitReceipt && (args.receipt || args.fastLane)) return fail(1, 'pass --split-receipt alone, not beside --gate-receipt or --fast-lane-receipt');
     if (args.gateRun !== null && !args.receipt) return fail(1, '--gate-run goes with --gate-receipt only');
     if (args.gateHead !== null && !args.receipt) return fail(1, '--gate-head goes with --gate-receipt only');
     const gateHead = args.gateHead === null ? null : args.gateHead.toLowerCase();
@@ -1156,8 +1204,13 @@ async function main() {
     if (gateHead === head) return fail(1, '--gate-head is --head itself; leave it out');
     if (args.reviewReceipt && args.reviewOverride !== null) return fail(1, 'pass --review-receipt or --review-override, not both');
     let fastReceipt = null;
+    let splitReceipt = null;
     let receiptText = null;
-    if (args.fastLane) {
+    if (args.splitReceipt) {
+        const p = splitGate.receiptProblem(args.splitReceipt, head);
+        if (p.problem) return fail(1, p.problem);
+        splitReceipt = p.receipt;
+    } else if (args.fastLane) {
         const f = fastLane.receiptProblem(args.fastLane, head);
         if (f.problem) return fail(1, f.problem);
         fastReceipt = f.receipt;
@@ -1186,7 +1239,11 @@ async function main() {
     }
     // Last of the receipt checks: it is the only one that asks GitHub, so a
     // receipt refused on its own text is refused before gh is called.
-    if (!args.fastLane) {
+    if (splitReceipt) {
+        // A dispatched full gate on this head is the nearer verdict, and may be red.
+        const runStop = dispatchGateFor({ repo: args.repo, head, env });
+        if (runStop) return fail(runStop.exit, runStop.message);
+    } else if (!args.fastLane) {
         const proved = { runId: null };
         const runStop = gateRunProblem({
             flag: args.gateRun, file: args.receipt, repo: args.repo, head: gateHead || head, env,
@@ -1197,7 +1254,7 @@ async function main() {
     // Read now, straight after the receipts were checked, not after a lock wait
     // in which a receipt file could be rewritten.
     const record = {
-        receipt: fastReceipt ? 'fast-lane' : 'gate',
+        receipt: splitReceipt ? 'split' : fastReceipt ? 'fast-lane' : 'gate',
         ...reviewerOf({ override, reviewFile: args.reviewReceipt, escalationFile: args.escalation }),
         builderModel: receiptField(args, 'builderModel'),
         override: override !== null,
@@ -1217,7 +1274,7 @@ async function main() {
         if (!got) return fail(2, `lock ${path.basename(lockPath)} not taken within ${timeoutMs} ms; nothing was merged`);
         state.held = true;
         log(`${TAG} lock taken: ${lockPath} (pid ${process.pid})`);
-        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, override, escalation: args.escalation !== null, escalationFrom: carry.from, gateHead, record });
+        await mergeHeld({ repo: args.repo, pr, head, env, log, readbackMs, pollMs, fastReceipt, splitReceipt, override, escalation: args.escalation !== null, escalationFrom: carry.from, gateHead, record });
     } catch (e) {
         if (e instanceof Stop) return fail(e.exit, e.message);
         return fail(2, `internal error (${e && e.message}); read ${args.repo}#${pr} before retrying`);
