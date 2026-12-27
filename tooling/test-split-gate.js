@@ -62,7 +62,7 @@ const wrote = () => (fs.existsSync(OUT) ? JSON.parse(fs.readFileSync(OUT, 'utf8'
         && rec.tree === git('rev-parse', 'HEAD^{tree}') && rec.ran.script === 'browser' && rec.ran.command === SCRIPT.browser && rec.skipped.script === 'unit' && rec.exit === 0);
     check('A3. the unit part did not run', !fs.existsSync(path.join(dir, 'unit-ran')));
     check('A4. no receipt mark of the child survives, in either stream or case', !/verdict PASS[^\n]*\n[^]*gate-lock:/.test(r.text)
-        && !/^gate-(lock|run):/im.test(r.text) && (r.text.match(/^gate-receipt:/gim) || []).every((m, i, all) => all.length === 2)
+        && !/^gate-(lock|run):/im.test(r.text) && (r.text.match(/^gate-receipt:/gim) || []).length === 2
         && /gate-lock \(inside split-gate\): verdict PASS/.test(r.out) && /gate-receipt \(inside split-gate\): exit 0/.test(r.err), (r.text.match(/^gate-\w+.*/gim) || []).join(' | '));
     const log = (text) => { const p = path.join(root, 'log.txt'); fs.writeFileSync(p, text); return p; };
     const asFull = [r.text, `${r.err}${r.out}`, `${r.text}gate-receipt: exit ${r.exit}\n`, fs.readFileSync(OUT, 'utf8')].map((t) => ml.receiptProblem(log(`${H}\n${t}`), H));

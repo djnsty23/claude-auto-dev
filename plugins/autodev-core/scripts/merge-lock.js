@@ -59,8 +59,10 @@
  *      cron, queue or job, a link token or signature, or over 1000 lines. Any
  *      class, or a diff GitHub refuses or that overflows the read, needs --escalation-receipt. A
  *      receipt's risk_classes field is never read, because a receipt is text.
- *   4c. With --review-override, appends one event to the deploy ledger (below).
- *      A ledger that cannot be written refuses the merge.
+ *   4c. With --review-override, appends one event of kind "review-override" to
+ *      the deploy ledger (below). With --sensitive-override, appends one event
+ *      of kind "sensitive-override" to the deploy ledger (below). A ledger that
+ *      cannot be written refuses the merge.
  *   5. `gh pr merge N --repo R --rebase --match-head-commit <head>`.
  *   6. Reads the PR back until it is MERGED, because gh can fail after GitHub
  *      accepted the merge, and compares the tree of the PR's merge commit with
@@ -76,7 +78,8 @@
  *      reviewerVendor (the `model` and `vendor` of that reviewer's receipt, null
  *      when absent or blank, and null under an override alone), builderModel
  *      (--builder-model, else null) and override (true or false), plus gateHead
- *      when --gate-head carried the receipt. A refused or
+ *      when --gate-head carried the receipt and sensitiveOverride: true when
+ *      --sensitive-override was used. A refused or
  *      unfinished merge writes none. The merge has already happened, so a write
  *      that fails prints `merge-lock: merge event NOT recorded (<code>)` on
  *      stderr and leaves the exit code as the merge set it.
@@ -377,7 +380,7 @@ const GATE_LOCK_HEAD_RE = /(?:^|\n)gate-lock: head\b/i;
  * carry gate-lock's head+verdict pair for `gateHead`, and any partial-gate
  * (gate:fast) marker in the last run refuses.
  */
-function sameTreeReceiptProblem(file, gateHead, { text = null } = {}) {
+function sameTreeReceiptProblem(file, gateHead, { text = null, forFlag = '--gate-head' } = {}) {
     const head = String(gateHead || '').toLowerCase();
     if (!SHA_RE.test(head)) return '--gate-head must be the full 40-character commit sha';
     if (!file) return `no --gate-receipt given. Capture the gate on this tree: ${WRAPPER_BASH}`;
@@ -400,7 +403,9 @@ function sameTreeReceiptProblem(file, gateHead, { text = null } = {}) {
         return fullWhy;
     }
     return PARTIAL_GATE_RE.test(run)
-        ? `--gate-receipt ${file} is a gate:fast run, which picks its steps from the diff against the base, so it counts only for ${head} itself, not through --gate-head`
+        ? (forFlag === '--sensitive-override'
+            ? `--gate-receipt ${file} is a partial gate:fast run, which cannot satisfy --sensitive-override (full gate required)`
+            : `--gate-receipt ${file} is a gate:fast run, which picks its steps from the diff against the base, so it counts only for ${head} itself, not through --gate-head`)
         : null;
 }
 
@@ -590,6 +595,9 @@ function reviewReceiptProblem(file, target, escalationFile = null, carry = null,
         return opus ? `${flag} ${file}: verdict is "escalate", not "approve", and the escalation does not settle it: ${opus}` : null;
     }
     if (r.verdict === 'escalate' && sensitiveOverride) {
+        if (typeof r.reviewer !== 'string' || !r.reviewer.trim() || typeof r.model !== 'string' || !r.model.trim()) {
+            return `${flag} ${file}: verdict is "escalate" without a non-empty reviewer and model; --sensitive-override requires a completed model review`;
+        }
         const reason = typeof r.reason === 'string' ? r.reason : '';
         if (reason !== 'reviewer-escalated' && !reason.startsWith('risk-class:')) {
             return `${flag} ${file}: verdict is "escalate" (${JSON.stringify(reason || 'no reason')}); --sensitive-override only waives completed reviews escalated as "reviewer-escalated" or "risk-class:..."`;
@@ -1254,7 +1262,9 @@ async function main() {
         try { receiptText = readText(args.receipt); } catch (e) { return fail(1, `cannot read --gate-receipt ${args.receipt} (${e.code || e.message})`); }
         const why = gateHead
             ? sameTreeReceiptProblem(args.receipt, gateHead, { text: receiptText })
-            : receiptProblem(args.receipt, head, { text: receiptText });
+            : (args.sensitiveOverride !== null
+                ? sameTreeReceiptProblem(args.receipt, head, { text: receiptText, forFlag: '--sensitive-override' })
+                : receiptProblem(args.receipt, head, { text: receiptText }));
         if (why) return fail(1, why);
     }
     const target = { repo: args.repo, pr, head };
