@@ -1441,12 +1441,17 @@ async function main() {
             no(r, 'j16a', /GitHub answered with commit a{40}, not 6{40}/)
             && no(r16b, 'j16b', /GitHub answered with commit 9{40}, not a{40}/), `${detail(r)} | ${detail(r16b)}`);
 
-        // Finding 4: dispatchGateFor must exit 2 (INDETERMINATE) when GitHub returns {} missing workflow_runs or artifacts.
+        // Finding 4: dispatchGateFor must exit 2 (INDETERMINATE) when GitHub returns {} missing workflow_runs or artifacts, with and without --gate-head.
         r = go('j17a', { trees: same, probeEmpty: 'runs' });
         const r17b = go('j17b', { trees: same, probeEmpty: 'artifacts' });
-        check('J17. PLANT an empty {} response from the dispatch probe: INDETERMINATE (exit 2), nothing merged',
+        const r17c = runSync(writeState({ probeEmpty: 'runs' }), 'j17c');
+        const r17d = runSync(writeState({ probeEmpty: 'artifacts' }), 'j17d');
+        check('J17. PLANT an empty {} response from the dispatch probe: INDETERMINATE (exit 2), nothing merged, with and without --gate-head',
             no(r, 'j17a', /no workflow_runs list in the answer/, 2)
-            && no(r17b, 'j17b', /no artifacts list in the answer/, 2), `${detail(r)} | ${detail(r17b)}`);
+            && no(r17b, 'j17b', /no artifacts list in the answer/, 2)
+            && no(r17c, 'j17c', /no workflow_runs list in the answer/, 2)
+            && no(r17d, 'j17d', /no artifacts list in the answer/, 2),
+            `${detail(r)} | ${detail(r17b)} | ${detail(r17c)} | ${detail(r17d)}`);
 
         // Finding 5: only the last run is checked for partial-gate markers, and direct sameTreeReceiptProblem calls validate and lowercase hex letters.
         const AF = sha('f');
@@ -1497,18 +1502,21 @@ async function main() {
             && calls('j20c').some((c) => c.what === `api repos/${REPO}/actions/runs/${J_RUN_ID}`),
             `${detail(r20a)} | ${detail(r20b)} | ${detail(r20c)}`);
 
-        // F1: a green dispatch run on ref tip --head gating A via its artifact skips only its own run id on the --head probe; any other red or unfinished run on --head still refuses.
+        // F1: a green dispatch run on ref tip --head gating A via its artifact skips only its own run id on the --head probe; any other red or unfinished run on --head, or a gate-receipt-<head> artifact even on the same run id, still refuses.
         const f1Run = jRunOf({ head_sha: HEAD, artifacts: [{ name: `gate-receipt-${A}`, expired: false }] });
         const f1Dispatch = { id: Number(J_RUN_ID), head_sha: HEAD, event: 'workflow_dispatch', path: `${ml.GATE_RUN_WORKFLOW}@refs/heads/main`, status: 'completed', conclusion: 'success' };
         const inProgressHead = { id: 555000333, head_sha: HEAD, event: 'workflow_dispatch', path: ml.GATE_RUN_WORKFLOW, status: 'in_progress', conclusion: null };
+        const f1HeadArt = [{ name: `gate-receipt-${HEAD}`, workflow_run: { id: Number(J_RUN_ID) } }];
         const r21a = go('j21a', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch] }, FOR_A, ['--gate-run', J_RUN_REF]);
         const r21b = go('j21b', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch, run(HEAD)] }, FOR_A, ['--gate-run', J_RUN_REF]);
         const r21c = go('j21c', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch, inProgressHead] }, FOR_A, ['--gate-run', J_RUN_REF]);
-        check('J21. F1: a green dispatch run on --head gating A via artifact merges without refusing itself, while another red or unfinished run on --head still refuses',
+        const r21d = go('j21d', { trees: same, runs: { [J_RUN_ID]: f1Run }, dispatchRuns: [f1Dispatch], headArtifacts: f1HeadArt }, FOR_A, ['--gate-run', J_RUN_REF]);
+        check('J21. F1: a green dispatch run on --head gating A via artifact merges without refusing itself, while another red or unfinished run on --head or a gate-receipt-<head> artifact on the same run id still refuses',
             r21a.exit === 0 && merged('j21a') && /carried from 6{12}/.test(r21a.out) && lockGone()
             && no(r21b, 'j21b', /dispatch gate run for --head a{40} \(run 555000222\).*drop --gate-head/) && !r21b.err.includes(J_RUN_ID)
-            && no(r21c, 'j21c', /dispatch gate run for --head a{40} \(run 555000333\).*drop --gate-head/) && !r21c.err.includes(J_RUN_ID),
-            `${detail(r21a)} | ${detail(r21b)} | ${detail(r21c)}`);
+            && no(r21c, 'j21c', /dispatch gate run for --head a{40} \(run 555000333\).*drop --gate-head/) && !r21c.err.includes(J_RUN_ID)
+            && no(r21d, 'j21d', /dispatch gate run for --head a{40} \(run 987654322\).*drop --gate-head/),
+            `${detail(r21a)} | ${detail(r21b)} | ${detail(r21c)} | ${detail(r21d)}`);
 
         // Missing test 2: an artifact-only dispatch on --head refuses --gate-head (with or without a green --gate-run for A).
         const headArt = [{ name: `gate-receipt-${HEAD}`, workflow_run: { id: 555000444 } }];
