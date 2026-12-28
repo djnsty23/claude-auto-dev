@@ -243,7 +243,7 @@ function extractRepoSbom(repoPath, repoName, gitRef = null) {
   }
 
   if (gitRef) {
-    for (const rel of listWorkflowFilesFromGitRef(root, gitRef)) {
+    for (const rel of listWorkflowFilesFromGitRef(root, gitRef) || []) {
       const txt = readFromGitRef(root, gitRef, rel);
       if (txt) addAll(parseWorkflowActions(txt), rel.replace(/\\/g, '/'));
     }
@@ -366,6 +366,7 @@ function loadFixture(fixtureDir, name, raw = false) {
 async function queryOsv(packages, cfg, allowedHosts, fixtureDir) {
   const queryable = packages.filter((p) => p.ecosystem === 'npm' || p.ecosystem === 'PyPI' || p.ecosystem === 'GitHub Actions');
   if (!queryable.length) return { checked: 0, findings: [], skipped: true, error: null };
+  let completed = 0;
   try {
     const findings = [];
     for (let i = 0; i < queryable.length; i += 100) {
@@ -376,6 +377,7 @@ async function queryOsv(packages, cfg, allowedHosts, fixtureDir) {
       const resp = fixtureDir
         ? loadFixture(fixtureDir, 'osv-batch.json')
         : await httpGet(cfg.apis.osv, allowedHosts, { body, headers: { 'content-type': 'application/json' } });
+      completed += batch.length;
       const results = (resp && resp.results) || [];
       for (let j = 0; j < batch.length; j += 1) {
         const vulns = (results[j] && results[j].vulns) || [];
@@ -399,9 +401,9 @@ async function queryOsv(packages, cfg, allowedHosts, fixtureDir) {
         }
       }
     }
-    return { checked: queryable.length, findings, error: null };
+    return { checked: completed, findings, error: null };
   } catch (e) {
-    return { checked: queryable.length, findings: [], error: e.message };
+    return { checked: completed, findings: [], error: e.message };
   }
 }
 
@@ -679,13 +681,15 @@ async function runRadar(opts = {}, env = process.env) {
     const epssRes = allCves.length ? await fetchEpss(allCves, cfg, allowedHosts, fx) : { map: {}, skipped: true, error: null };
     tally('epss', epssRes);
 
-    const kevHealthy = !kevRes.error || (!vcRes.skipped && !vcRes.error);
+    const kevHealthy = !kevRes.error;
     depFindings = osvRes.findings.map((f) => {
       const cves = [f.vulnId, ...(f.aliases || [])].filter((a) => /^CVE-/i.test(String(a))).map((c) => c.toUpperCase());
       const prevSeen = prevState.seen[f.id];
       const inKev = kevHealthy ? cves.some((c) => combinedKev.has(c)) : Boolean(prevSeen && prevSeen.inKev);
-      const epss = cves.reduce((m, c) => Math.max(m, epssRes.map[c] || 0), 0);
-      const severity = scoreAdvisorySeverity({ id: f.vulnId, aliases: f.aliases, database_specific: f.database_specific }, combinedKev, epssRes.map, f.dev);
+      const effectiveKev = inKev ? new Set([...combinedKev, ...cves]) : combinedKev;
+      const measuredEpss = cves.filter((c) => Object.prototype.hasOwnProperty.call(epssRes.map, c)).map((c) => epssRes.map[c]);
+      const epss = measuredEpss.length ? Math.max(...measuredEpss) : null;
+      const severity = scoreAdvisorySeverity({ id: f.vulnId, aliases: f.aliases, database_specific: f.database_specific }, effectiveKev, epssRes.map, f.dev);
       const isNew = !prevSeen || (inKev && !prevSeen.inKev);
       return {
         id: f.id,
@@ -698,7 +702,7 @@ async function runRadar(opts = {}, env = process.env) {
         repos: f.repos,
         severity,
         inKev,
-        epss: cves.length ? epss : null,
+        epss,
         summary: f.summary,
         isNew,
       };
