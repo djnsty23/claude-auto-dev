@@ -175,7 +175,7 @@ function provider(req, res, body) {
   const prompt = openai ? String(((j.messages || [])[1] || {}).content || '') : String(((j.messages || [])[0] || {}).content || '');
   const role = /red team/.test(system) ? 'red' : /blue team/.test(system) ? 'blue' : 'other';
   const prefix = req.url.replace(/\\/(v1\\/messages|chat\\/completions)$/, '');
-  fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role, path: req.url, prompt, maxTokens: j.max_tokens, hasKey: !!(req.headers['x-api-key'] || req.headers.authorization) }) + '\\n');
+  fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role, path: req.url, prompt, maxTokens: j.max_tokens, provider: j.provider || null, hasKey: !!(req.headers['x-api-key'] || req.headers.authorization) }) + '\\n');
   if (prefix === '/err') { res.writeHead(500); return res.end('{}'); }
   if (prefix === '/redir') { res.writeHead(307, { location: '/v1/messages' }); return res.end(); }
   const text = role === 'red' ? RED : role === 'blue' ? (prefix === '/unreadable' ? 'this answer is not json' : '{"verdict":"confirm","reason":"' + (openai ? 'http openai' : 'http anthropic') + '"}') : '[]';
@@ -1619,10 +1619,34 @@ async function main() {
     if (isFn(exported.egressUrl)) {
       const refused = (u, kind) => { try { exported.egressUrl(u, 't', Error, kind); return false; } catch { return true; } };
       check('R1 egress: the provider may be api.z.ai', !refused('https://api.z.ai/api/anthropic', 'provider'), '');
+      check('R1 egress: the provider may be openrouter.ai', !refused('https://openrouter.ai/api/v1/chat/completions', 'provider'), '');
       check('R1 egress: a provider host off the allowlist is refused', refused('https://api.attacker.example/v1', 'provider'), '');
       check('R1 egress: an intel host is not a provider host', refused('https://api.osv.dev/v1', 'provider'), '');
       check('R1 egress: a URL carrying credentials is refused, even to an allowed host', refused(j('https://', 'u:', rl(12, 'eg'), '@api.osv.dev/v1'), 'intel'), '');
     } else check('R1 egress: egressUrl is exported', false);
+
+    // OpenRouter ZDR extraBody: forwarded cleanly on the wire, reserved keys and secrets refused.
+    if (isFn(exported.callHttp)) {
+      reset();
+      const zdr = { data_collection: 'deny', zdr: true, order: ['InferenceNet', 'Ornn'], allow_fallbacks: true };
+      const ok = await exported.callHttp(
+        { kind: 'openai', baseUrl: BASE, model: 'z-ai/glm-5.4', priceIn: 0.9, priceOut: 2.4, extraBody: { provider: zdr } },
+        { system: 'blue team check', prompt: 'clean code', maxTokens: 128 },
+        KEY,
+      );
+      const sent = calls();
+      check('OR1: callHttp forwards extraBody.provider on OpenAI-compatible wire',
+        sent.length === 1 && sent[0].path === '/chat/completions' && sent[0].provider && sent[0].provider.zdr === true && sent[0].provider.data_collection === 'deny' && ok.text.includes('http openai'),
+        JSON.stringify(sent[0]));
+      reset();
+      const errOf = async (p) => { try { await exported.callHttp(p, { system: 'blue team', prompt: 'clean', maxTokens: 64 }, KEY); return ''; } catch (e) { return e.message; } };
+      const eArr = await errOf({ kind: 'openai', baseUrl: BASE, model: 'm', extraBody: ['bad'] });
+      const eRes = await errOf({ kind: 'openai', baseUrl: BASE, model: 'm', extraBody: { model: 'hijack' } });
+      const eSec = await errOf({ kind: 'openai', baseUrl: BASE, model: 'm', extraBody: { note: j('apiKey = "', 'Zq9'.repeat(8), '"') } });
+      check('OR2: extraBody refuses non-object, reserved key override, and secret-shaped values with 0 calls',
+        /plain JSON object/.test(eArr) && /may not override/.test(eRes) && /outbound scan/.test(eSec) && calls().length === 0,
+        `arr=${eArr} | res=${eRes} | sec=${eSec} | calls=${calls().length}`);
+    } else check('OR1: callHttp is exported', false);
 
     // B3 and W8: OSV gets only installed registry packages with npm-grammar names.
     {

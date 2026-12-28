@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "apis": {
+    "osv": "https://api.osv.dev/v1/querybatch",
+    "osvVuln": "https://api.osv.dev/v1/vulns/",
+    "kev": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    "epss": "https://api.first.org/data/v1/epss",
+    "nvd": "https://services.nvd.nist.gov/rest/json/cves/2.0",
+    "vulncheckKev": "https://api.vulncheck.com/v3/index/vulncheck-kev",
+    "ghsa": "https://api.github.com/advisories",
+    "hn": "https://hn.algolia.com/api/v1/search_by_date"
+  },
+  "hnQueries": [
+    "0day",
+    "exploit",
+    "CVE",
+    "RCE",
+    "supply chain",
+    "malicious package",
+    "prompt injection",
+    "jailbreak"
+  ],
+  "hnMinPoints": 20,
+  "defaultStack": [
+    "next.js",
+    "nextjs",
+    "react",
+    "node.js",
+    "nodejs",
+    "npm",
+    "deno",
+    "supabase",
+    "vercel",
+    "stripe",
+    "postgres",
+    "postgresql",
+    "vite",
+    "vitest",
+    "playwright",
+    "typescript",
+    "claude",
+    "mcp",
+    "llm",
+    "chatbot",
+    "prompt injection",
+    "jailbreak"
+  ],
+  "securityTerms": [
+    "cve-",
+    "0day",
+    "zero-day",
+    "exploit",
+    "rce",
+    "xss",
+    "ssrf",
+    "csrf",
+    "sqli",
+    "sql injection",
+    "auth bypass",
+    "privilege escalation",
+    "vulnerability",
+    "security",
+    "advisory",
+    "malicious",
+    "supply chain",
+    "backdoor",
+    "prompt injection",
+    "jailbreak",
+    "data exfiltration",
+    "sandbox escape"
+  ],
+  "feeds": [
+    {
+      "id": "nuclei-templates",
+      "kind": "atom",
+      "category": "exploits",
+      "url": "https://github.com/projectdiscovery/nuclei-templates/releases.atom",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "cisa-advisories",
+      "kind": "rss",
+      "category": "advisories",
+      "url": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "nodejs-vulns",
+      "kind": "rss",
+      "category": "runtime",
+      "url": "https://nodejs.org/en/feed/vulnerability.xml",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "portswigger-research",
+      "kind": "rss",
+      "category": "web-research",
+      "url": "https://portswigger.net/research/rss",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "nextjs-releases",
+      "kind": "atom",
+      "category": "stack",
+      "url": "https://github.com/vercel/next.js/releases.atom",
+      "alwaysSecurity": false
+    },
+    {
+      "id": "deno-releases",
+      "kind": "atom",
+      "category": "stack",
+      "url": "https://github.com/denoland/deno/releases.atom",
+      "alwaysSecurity": false
+    },
+    {
+      "id": "supabase-releases",
+      "kind": "atom",
+      "category": "stack",
+      "url": "https://github.com/supabase/supabase/releases.atom",
+      "alwaysSecurity": false
+    },
+    {
+      "id": "promptfoo-releases",
+      "kind": "atom",
+      "category": "ai-redteam",
+      "url": "https://github.com/promptfoo/promptfoo/releases.atom",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "garak-releases",
+      "kind": "atom",
+      "category": "ai-redteam",
+      "url": "https://github.com/NVIDIA/garak/releases.atom",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "embrace-the-red",
+      "kind": "rss",
+      "category": "ai-redteam",
+      "url": "https://embracethered.com/blog/index.xml",
+      "alwaysSecurity": true
+    },
+    {
+      "id": "simon-willison",
+      "kind": "atom",
+      "category": "ai-redteam",
+      "url": "https://simonwillison.net/atom/everything/",
+      "alwaysSecurity": false
+    }
+  ]
+}
