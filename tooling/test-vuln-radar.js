@@ -85,6 +85,22 @@ try {
     !keys.has('npm:@secretorg/foo@1.0.0'),
     `manifests=${sbom.manifests.join(',')} keys=${[...keys].join(',')}`);
 
+  const v1 = R.parsePackageLock(JSON.stringify({
+    lockfileVersion: 1,
+    dependencies: {
+      lodash: {
+        version: '4.17.21',
+        resolved: 'https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz',
+        dependencies: {
+          minimist: { version: '1.2.8', resolved: 'https://registry.npmjs.org/minimist/-/minimist-1.2.8.tgz' },
+        },
+      },
+    },
+  }));
+  check('parsePackageLock handles lockfileVersion 1 nested dependencies',
+    v1.length === 2 && v1.some((p) => p.name === 'lodash') && v1.some((p) => p.name === 'minimist'),
+    JSON.stringify(v1));
+
   // 3. Severity scoring (MAL, KEV, EPSS lift, devOnly drop)
   const kev = new Set(['CVE-2026-1111']);
   const epss = { 'CVE-2026-2222': 0.25, 'CVE-2026-3333': 0.01 };
