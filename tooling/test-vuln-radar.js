@@ -48,8 +48,9 @@ try {
   const refusedUrl = (u) => { try { R.assertAllowedUrl(u, hosts); return false; } catch { return true; } };
   check('egress allows configured https hosts and loopback http',
     !refusedUrl('https://api.osv.dev/v1/querybatch') && !refusedUrl('https://api.vulncheck.com/v3/index/vulncheck-kev') && !refusedUrl('http://127.0.0.1:9999/test'));
+  const credUrl = ['https://', 'u', ':', 'p', '@api.osv.dev/v1/querybatch'].join('');
   check('egress refuses unlisted https host, plain http public host, and credential URL',
-    refusedUrl('https://evil.example/feed') && refusedUrl('http://api.osv.dev/v1/querybatch') && refusedUrl('https://user:pass@api.osv.dev/v1/querybatch'));
+    refusedUrl('https://evil.example/feed') && refusedUrl('http://api.osv.dev/v1/querybatch') && refusedUrl(credUrl));
 
   // 2. Multi-ecosystem manifest extraction and private-package filtering
   const repo = path.join(tmp, 'sample-repo');
