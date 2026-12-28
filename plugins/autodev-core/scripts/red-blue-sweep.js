@@ -179,6 +179,24 @@ const DEFAULT_CONFIG = {
   providers: {
     glm: { kind: 'anthropic', baseUrl: 'https://api.z.ai/api/anthropic', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
     'glm-openai': { kind: 'openai', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.4', keyEnv: 'ZAI_API_KEY', priceIn: 1.4, priceOut: 4.4 },
+    'openrouter-zdr': {
+      kind: 'openai',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'z-ai/glm-5.4',
+      keyEnv: 'OPENROUTER_API_KEY',
+      priceIn: 0.9,
+      priceOut: 2.4,
+      extraBody: { provider: { data_collection: 'deny', zdr: true, order: ['InferenceNet', 'Ornn'], allow_fallbacks: true } },
+    },
+    'openrouter-flash-zdr': {
+      kind: 'openai',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'z-ai/glm-5.3-flash',
+      keyEnv: 'OPENROUTER_API_KEY',
+      priceIn: 0.14,
+      priceOut: 0.25,
+      extraBody: { provider: { data_collection: 'deny', zdr: true, order: ['Ionstream', 'Inworld'], allow_fallbacks: true } },
+    },
   },
   // Public exploit feeds, read without a key. Only public package names,
   // versions and CVE ids leave the machine, and still through the outbound scan.
@@ -1487,7 +1505,7 @@ const LOOPBACK = /^(127\.0\.0\.1|localhost)$/i;
 // The only hosts anything leaves this machine for, apart from a target's own
 // hosts in probe(). A host not listed here is refused, whatever config.json says.
 const EGRESS_HOSTS = {
-  provider: new Set(['api.z.ai', 'open.bigmodel.cn', 'api.anthropic.com']),
+  provider: new Set(['api.z.ai', 'open.bigmodel.cn', 'api.anthropic.com', 'openrouter.ai']),
   intel: new Set(['api.osv.dev', 'www.cisa.gov', 'api.first.org', 'hn.algolia.com']),
 };
 
@@ -1517,15 +1535,44 @@ function isPriced(p) {
   return finiteAtLeastZero(p.priceIn) && finiteAtLeastZero(p.priceOut) && (p.priceIn > 0 || p.priceOut > 0);
 }
 
+const RESERVED_BODY_KEYS = new Set(['model', 'max_tokens', 'system', 'messages']);
+
+function collectLeafText(val, out) {
+  if (typeof val === 'string') { out.push(val); return; }
+  if (Array.isArray(val)) { for (const x of val) collectLeafText(x, out); return; }
+  if (val && typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) { out.push(k); collectLeafText(v, out); }
+  }
+}
+
+function providerExtraBody(p) {
+  if (p.extraBody === undefined) return {};
+  if (!p.extraBody || typeof p.extraBody !== 'object' || Array.isArray(p.extraBody)) {
+    throw new Refused('refused: provider extraBody must be a plain JSON object');
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(p.extraBody)) {
+    if (RESERVED_BODY_KEYS.has(k)) throw new Refused(`refused: provider extraBody may not override "${k}"`);
+    out[k] = v;
+  }
+  const leaves = [];
+  collectLeafText(out, leaves);
+  if (scanOutbound(leaves.join('\n')).blocked.length || scanOutbound(JSON.stringify(out)).blocked.length) {
+    throw new OutboundBlocked('refused: provider extraBody failed its outbound scan, so nothing was sent');
+  }
+  return out;
+}
+
 async function callHttp(p, req, key) {
   const anthropic = p.kind === 'anthropic';
   const url = `${p.baseUrl.replace(/\/$/, '')}${anthropic ? '/v1/messages' : '/chat/completions'}`;
   egressUrl(url, 'provider', Refused, 'provider');
   // The prompt is checked once more at the door with the payload backstop: it must be redacted text, and clean.
   if (scanPayload(`${req.system}\n${req.prompt}`).blocked.length) throw new OutboundBlocked('refused: the provider body failed its last scan, so nothing was sent');
+  const extra = providerExtraBody(p);
   const body = anthropic
-    ? { model: p.model, max_tokens: req.maxTokens, system: req.system, messages: [{ role: 'user', content: req.prompt }] }
-    : { model: p.model, max_tokens: req.maxTokens, messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.prompt }] };
+    ? { ...extra, model: p.model, max_tokens: req.maxTokens, system: req.system, messages: [{ role: 'user', content: req.prompt }] }
+    : { ...extra, model: p.model, max_tokens: req.maxTokens, messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.prompt }] };
   const headers = anthropic
     ? { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' }
     : { 'content-type': 'application/json', authorization: `Bearer ${key}` };
