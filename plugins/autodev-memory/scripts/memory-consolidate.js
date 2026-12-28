@@ -38,7 +38,7 @@
 //   node memory-consolidate.js <memory-dir> [--sessions <dir>] [--repo <dir>]...
 //        [--home <dir>] [--pr-state <file.json>] [--out <report.json>]
 //        [--summary <summary.md>] [--top N] [--json]
-//   node memory-consolidate.js --apply <report.json> --rollback-dir <dir> [--audit-log <file>]
+//   node memory-consolidate.js --apply <report.json> --rollback-dir <dir> [--memory-dir <dir>] [--audit-log <file>]
 //
 // --pr-state is the offline PR resolver: {"<repo>#<n>": "open|merged|closed"}.
 // The routine builds it (for example with `gh pr view`); the script never fetches.
@@ -59,14 +59,14 @@ const SUB_INDEX = /^MEMORY-[^/\\]+\.md$/;
 const USAGE = `usage:
   node memory-consolidate.js <memory-dir> [--sessions <dir>] [--repo <dir>]... [--home <dir>]
        [--pr-state <file.json>] [--out <report.json>] [--summary <summary.md>] [--top N] [--json]
-  node memory-consolidate.js --apply <report.json> --rollback-dir <dir> [--audit-log <file>]
+  node memory-consolidate.js --apply <report.json> --rollback-dir <dir> [--memory-dir <dir>] [--audit-log <file>]
 Report mode changes nothing. Exit 0 clean, 1 findings, 2 could not read.`;
 
 // ---------------------------------------------------------------- arguments
 
 function parseArgs(argv) {
     const o = { repos: [], top: 20, positional: [] };
-    const takes = new Set(['--sessions', '--repo', '--home', '--pr-state', '--out', '--summary', '--top', '--apply', '--rollback-dir', '--audit-log']);
+    const takes = new Set(['--sessions', '--repo', '--home', '--pr-state', '--out', '--summary', '--top', '--apply', '--memory-dir', '--rollback-dir', '--audit-log']);
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--help' || a === '-h') o.help = true;
@@ -788,6 +788,17 @@ function applyReport(opts) {
     if (report.tool !== TOOL || !report.memory_dir || !Array.isArray(report.findings)) return { code: 2, msg: 'not a memory-consolidate report' };
     const memDir = report.memory_dir;
     if (!fs.existsSync(memDir)) return { code: 2, msg: `memory dir ${memDir} does not exist` };
+    const expectedDir = opts.memoryDir || opts.positional[0];
+    if (expectedDir) {
+        const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+        if (norm(realish(memDir)) !== norm(realish(expectedDir))) {
+            return { code: 2, msg: 'refused: report memory_dir does not match --memory-dir' };
+        }
+    }
+    const rootIndex = path.join(memDir, 'MEMORY.md');
+    if (!fs.existsSync(rootIndex) || fs.lstatSync(rootIndex).isSymbolicLink()) {
+        return { code: 2, msg: `refused: ${memDir} has no MEMORY.md index` };
+    }
     if (!opts.rollbackDir) return { code: 2, msg: '--rollback-dir is required for --apply' };
     const auditLog = opts.auditLog || path.join(opts.rollbackDir, 'audit.jsonl');
     if (isInside(opts.rollbackDir, memDir)) return { code: 2, msg: 'refused: --rollback-dir is inside the memory folder' };
@@ -821,6 +832,7 @@ function applyReport(opts) {
         if (!file || path.basename(file) !== file || !file.endsWith('.md')) { skip(f, file, 'action names no memory file'); continue; }
         const full = path.join(memDir, file);
         if (!fs.existsSync(full)) { skip(f, file, 'file no longer exists'); continue; }
+        if (fs.lstatSync(full).isSymbolicLink() || !isInside(full, memDir)) { skip(f, file, 'refused: symlink or path outside memory folder'); continue; }
         const raw = fs.readFileSync(full, 'utf8');
         const known = report.files && report.files[file];
         if (!known || known.sha256 !== sha256(raw)) { skip(f, file, 'file changed since the report'); continue; }
@@ -845,8 +857,16 @@ function applyReport(opts) {
 
         if (a.type === 'mark-superseded' || a.type === 'merge') {
             for (const idx of ['MEMORY.md', ...Object.keys(report.files || {}).filter((k) => report.files[k].index && k !== 'MEMORY.md')]) {
+                if (path.basename(idx) !== idx || (idx !== 'MEMORY.md' && !SUB_INDEX.test(idx))) {
+                    skip(f, idx, 'refused: invalid index filename');
+                    continue;
+                }
                 const ip = path.join(memDir, idx);
                 if (!fs.existsSync(ip)) continue;
+                if (fs.lstatSync(ip).isSymbolicLink() || !isInside(ip, memDir)) {
+                    skip(f, idx, 'refused: index symlink or outside memory folder');
+                    continue;
+                }
                 const iraw = fs.readFileSync(ip, 'utf8');
                 const inext = removeIndexLines(iraw, file);
                 if (inext === iraw) continue;
