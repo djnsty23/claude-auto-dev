@@ -1538,7 +1538,7 @@ function isPriced(p) {
   return finiteAtLeastZero(p.priceIn) && finiteAtLeastZero(p.priceOut) && (p.priceIn > 0 || p.priceOut > 0);
 }
 
-const RESERVED_BODY_KEYS = new Set(['model', 'max_tokens', 'system', 'messages']);
+const RESERVED_BODY_KEYS = new Set(['model', 'max_tokens', 'max_completion_tokens', 'n', 'stream', 'system', 'messages']);
 
 function collectLeafText(val, out) {
   if (typeof val === 'string') { out.push(val); return; }

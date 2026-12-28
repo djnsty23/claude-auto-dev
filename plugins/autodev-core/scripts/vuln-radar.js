@@ -218,7 +218,7 @@ function extractRepoSbom(repoPath, repoName, gitRef = null) {
   const name = repoName || path.basename(root);
   const packages = new Map();
   const manifests = [];
-  const readManifest = (rel) => (gitRef ? (readFromGitRef(root, gitRef, rel) ?? readInside(root, rel)) : readInside(root, rel));
+  const readManifest = (rel) => (gitRef ? readFromGitRef(root, gitRef, rel) : readInside(root, rel));
   const addAll = (list, manifestRel) => {
     if (!list.length) return;
     manifests.push(manifestRel);
@@ -242,9 +242,8 @@ function extractRepoSbom(repoPath, repoName, gitRef = null) {
     if (txt) addAll(parseRequirements(txt), rel);
   }
 
-  const refWorkflows = gitRef ? listWorkflowFilesFromGitRef(root, gitRef) : null;
-  if (refWorkflows && refWorkflows.length) {
-    for (const rel of refWorkflows) {
+  if (gitRef) {
+    for (const rel of listWorkflowFilesFromGitRef(root, gitRef)) {
       const txt = readFromGitRef(root, gitRef, rel);
       if (txt) addAll(parseWorkflowActions(txt), rel.replace(/\\/g, '/'));
     }
@@ -365,8 +364,8 @@ function loadFixture(fixtureDir, name, raw = false) {
 }
 
 async function queryOsv(packages, cfg, allowedHosts, fixtureDir) {
-  const queryable = packages.filter((p) => p.ecosystem === 'npm' || p.ecosystem === 'PyPI');
-  if (!queryable.length) return { checked: 0, findings: [], error: null };
+  const queryable = packages.filter((p) => p.ecosystem === 'npm' || p.ecosystem === 'PyPI' || p.ecosystem === 'GitHub Actions');
+  if (!queryable.length) return { checked: 0, findings: [], skipped: true, error: null };
   try {
     const findings = [];
     for (let i = 0; i < queryable.length; i += 100) {
@@ -644,6 +643,7 @@ async function runRadar(opts = {}, env = process.env) {
 
   let depFindings = [];
   let rawLeads = [];
+  let packagesQueried = 0;
 
   if (!opts.dryRun) {
     const fx = opts.fixtureDir ? path.resolve(opts.fixtureDir) : null;
@@ -655,6 +655,7 @@ async function runRadar(opts = {}, env = process.env) {
       fetchGhsaRecent(days, cfg, allowedHosts, fx, env),
       fetchHnLeads(days, cfg, allowedHosts, fx),
     ]);
+    packagesQueried = osvRes.checked || 0;
 
     const tally = (name, res) => {
       if (res.skipped) { sourcesSkipped += 1; return; }
@@ -678,12 +679,14 @@ async function runRadar(opts = {}, env = process.env) {
     const epssRes = allCves.length ? await fetchEpss(allCves, cfg, allowedHosts, fx) : { map: {}, skipped: true, error: null };
     tally('epss', epssRes);
 
+    const kevHealthy = !kevRes.error || (!vcRes.skipped && !vcRes.error);
     depFindings = osvRes.findings.map((f) => {
       const cves = [f.vulnId, ...(f.aliases || [])].filter((a) => /^CVE-/i.test(String(a))).map((c) => c.toUpperCase());
-      const inKev = cves.some((c) => combinedKev.has(c));
+      const prevSeen = prevState.seen[f.id];
+      const inKev = kevHealthy ? cves.some((c) => combinedKev.has(c)) : Boolean(prevSeen && prevSeen.inKev);
       const epss = cves.reduce((m, c) => Math.max(m, epssRes.map[c] || 0), 0);
       const severity = scoreAdvisorySeverity({ id: f.vulnId, aliases: f.aliases, database_specific: f.database_specific }, combinedKev, epssRes.map, f.dev);
-      const isNew = !prevState.seen[f.id] || (inKev && !prevState.seen[f.id].inKev);
+      const isNew = !prevSeen || (inKev && !prevSeen.inKev);
       return {
         id: f.id,
         vulnId: f.vulnId,
@@ -732,6 +735,7 @@ async function runRadar(opts = {}, env = process.env) {
       reposScanned: repos.length,
       manifestsParsed,
       packagesUnique: packages.length,
+      packagesQueried,
       sourcesTotal: sourcesOk + sourcesFailed + sourcesSkipped,
       sourcesOk,
       sourcesFailed,
