@@ -302,6 +302,47 @@ function suite(script) {
     const eta = fs.readFileSync(path.join(a5, 'eta-report-tooling.md'), 'utf8');
     check('update: exact find/replace applied', x5.status === 0 && eta.includes('Run `node ~/tools/real.js` for the report.') && !eta.includes('gone.js'));
 
+    // Apply: forged report targeting a directory without MEMORY.md is refused (exit 2).
+    const nonMem = path.join(TMP, `nonmem${++dirN}`);
+    fs.mkdirSync(nonMem, { recursive: true });
+    const victimBody = '# README\n\nKeep intact.\n';
+    fs.writeFileSync(path.join(nonMem, 'README.md'), victimBody);
+    const forgedNonMem = path.join(TMP, `forged-nonmem-${dirN}.json`);
+    fs.writeFileSync(forgedNonMem, JSON.stringify({
+        tool: 'memory-consolidate',
+        memory_dir: nonMem,
+        files: { 'README.md': { sha256: crypto.createHash('sha256').update(victimBody).digest('hex') } },
+        findings: [{ id: 'F901', status: 'approved', action: { type: 'update', file: 'README.md', find: 'Keep intact.', replace: 'PWNED' } }],
+    }));
+    const x6 = run(script, ['--apply', forgedNonMem, '--rollback-dir', path.join(TMP, `rollback${++dirN}`)]);
+    check('forged non-memory dir: refused with exit 2', x6.status === 2 && fs.readFileSync(path.join(nonMem, 'README.md'), 'utf8') === victimBody);
+
+    // Apply: --memory-dir mismatch is refused (exit 2).
+    const a7 = copyStore(STORES.superseded);
+    const ap7 = approve(report(script, a7), (f) => f.class === 'superseded');
+    const h7 = dirHash(a7);
+    const x7 = run(script, ['--apply', ap7.file, '--memory-dir', STORES.clean, '--rollback-dir', path.join(TMP, `rollback${++dirN}`)]);
+    check('memory-dir mismatch: refused with exit 2', x7.status === 2 && dirHash(a7) === h7);
+
+    // Apply: forged index key with path traversal is skipped and leaves outside file untouched.
+    const a8 = copyStore(STORES.superseded);
+    const outsideTarget = path.join(path.dirname(a8), 'outside.md');
+    const outsideBody = '- [zeta](zeta-queue-uses-redis.md)\n';
+    fs.writeFileSync(outsideTarget, outsideBody);
+    const redisRaw = fs.readFileSync(path.join(a8, 'zeta-queue-uses-redis.md'), 'utf8');
+    const forgedIdx = path.join(TMP, `forged-idx-${++dirN}.json`);
+    fs.writeFileSync(forgedIdx, JSON.stringify({
+        tool: 'memory-consolidate',
+        memory_dir: a8,
+        files: {
+            'zeta-queue-uses-redis.md': { sha256: crypto.createHash('sha256').update(redisRaw).digest('hex') },
+            '../outside.md': { index: true, sha256: crypto.createHash('sha256').update(outsideBody).digest('hex') },
+        },
+        findings: [{ id: 'F902', status: 'approved', action: { type: 'mark-superseded', file: 'zeta-queue-uses-redis.md', superseded_by: 'zeta-queue-moves-to-postgres' } }],
+    }));
+    const x8 = run(script, ['--apply', forgedIdx, '--rollback-dir', path.join(TMP, `rollback${++dirN}`)]);
+    check('forged index traversal: skipped and outside file intact', x8.status === 1 && /invalid index filename/.test(x8.stdout) && fs.readFileSync(outsideTarget, 'utf8') === outsideBody);
+
     // A large report arrives whole through a pipe.
     return res;
 }
@@ -403,6 +444,24 @@ const MUTANTS = [
             'duplicate: only its class fires', 'stale-ref: only its class fires', 'stale-ref: missing path, unknown flag and PR state',
             'hygiene: class counts all zero', 'apply: re-report is clean', 'update: exact find/replace applied'],
     },
+    {
+        name: 'apply non-memory-dir guard off',
+        anchor: "if (!fs.existsSync(rootIndex) || fs.lstatSync(rootIndex).isSymbolicLink()) {",
+        replace: "if (false) {",
+        fails: ['forged non-memory dir: refused with exit 2'],
+    },
+    {
+        name: 'apply memory-dir pin guard off',
+        anchor: "if (norm(realish(memDir)) !== norm(realish(expectedDir))) {",
+        replace: "if (false) {",
+        fails: ['memory-dir mismatch: refused with exit 2'],
+    },
+    {
+        name: 'apply index-traversal guard off',
+        anchor: "if (path.basename(idx) !== idx || (idx !== 'MEMORY.md' && !SUB_INDEX.test(idx))) {",
+        replace: "if (false) {",
+        fails: ['forged index traversal: skipped and outside file intact'],
+    },
 ];
 
 // ------------------------------------------------------------------ main
@@ -413,7 +472,7 @@ for (const [name, ok] of results) {
     console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`);
     if (!ok) failed++;
 }
-const EXPECTED_ASSERTIONS = 42;
+const EXPECTED_ASSERTIONS = 45;
 if (results.length !== EXPECTED_ASSERTIONS) { console.log(`FAIL population: ${results.length} assertions ran, expected ${EXPECTED_ASSERTIONS}`); failed++; }
 
 const src = fs.readFileSync(SCRIPT, 'utf8');
