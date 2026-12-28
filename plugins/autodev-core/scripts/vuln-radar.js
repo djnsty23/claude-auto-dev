@@ -26,6 +26,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const DEFAULT_SOURCES_PATH = path.join(__dirname, 'vuln-radar-sources.json');
 const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/i;
@@ -183,12 +184,41 @@ function parseWorkflowActions(text) {
   return [...seen.values()];
 }
 
+function readFromGitRef(root, gitRef, rel) {
+  if (!gitRef) return null;
+  try {
+    return execFileSync('git', ['-C', root, 'show', `${gitRef}:${rel.replace(/\\/g, '/')}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function listWorkflowFilesFromGitRef(root, gitRef) {
+  if (!gitRef) return null;
+  try {
+    const out = execFileSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', gitRef, '.github/workflows'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    return out.split(/\r?\n/).filter((f) => /\.ya?ml$/i.test(f));
+  } catch {
+    return null;
+  }
+}
+
 /** Walk a repo's dependency manifests without touching secret files or node_modules. */
-function extractRepoSbom(repoPath, repoName) {
+function extractRepoSbom(repoPath, repoName, gitRef = null) {
   const root = path.resolve(repoPath);
   const name = repoName || path.basename(root);
   const packages = new Map();
   const manifests = [];
+  const readManifest = (rel) => (gitRef ? (readFromGitRef(root, gitRef, rel) ?? readInside(root, rel)) : readInside(root, rel));
   const addAll = (list, manifestRel) => {
     if (!list.length) return;
     manifests.push(manifestRel);
@@ -199,30 +229,38 @@ function extractRepoSbom(repoPath, repoName) {
     }
   };
 
-  const pkgLock = readInside(root, 'package-lock.json');
+  const pkgLock = readManifest('package-lock.json');
   if (pkgLock) addAll(parsePackageLock(pkgLock), 'package-lock.json');
 
   for (const rel of ['deno.json', 'deno.jsonc', 'deno.lock', 'supabase/functions/deno.json', 'supabase/functions/import_map.json']) {
-    const txt = readInside(root, rel);
+    const txt = readManifest(rel);
     if (txt) addAll(parseDenoManifest(txt), rel);
   }
 
   for (const rel of ['requirements.txt', 'requirements-dev.txt']) {
-    const txt = readInside(root, rel);
+    const txt = readManifest(rel);
     if (txt) addAll(parseRequirements(txt), rel);
   }
 
-  const wfDir = path.join(root, '.github', 'workflows');
-  try {
-    if (fs.lstatSync(wfDir).isDirectory()) {
-      for (const f of fs.readdirSync(wfDir)) {
-        if (!/\.ya?ml$/i.test(f)) continue;
-        const rel = path.join('.github', 'workflows', f);
-        const txt = readInside(root, rel);
-        if (txt) addAll(parseWorkflowActions(txt), rel.replace(/\\/g, '/'));
-      }
+  const refWorkflows = gitRef ? listWorkflowFilesFromGitRef(root, gitRef) : null;
+  if (refWorkflows && refWorkflows.length) {
+    for (const rel of refWorkflows) {
+      const txt = readFromGitRef(root, gitRef, rel);
+      if (txt) addAll(parseWorkflowActions(txt), rel.replace(/\\/g, '/'));
     }
-  } catch { /* no workflows dir */ }
+  } else {
+    const wfDir = path.join(root, '.github', 'workflows');
+    try {
+      if (fs.lstatSync(wfDir).isDirectory()) {
+        for (const f of fs.readdirSync(wfDir)) {
+          if (!/\.ya?ml$/i.test(f)) continue;
+          const rel = path.join('.github', 'workflows', f);
+          const txt = readInside(root, rel);
+          if (txt) addAll(parseWorkflowActions(txt), rel.replace(/\\/g, '/'));
+        }
+      }
+    } catch { /* no workflows dir */ }
+  }
 
   return { name, path: root, manifests, packages: [...packages.values()] };
 }
@@ -578,7 +616,7 @@ async function runRadar(opts = {}, env = process.env) {
   const prevState = readJson(stateFile, { schemaVersion: 1, seen: {} });
 
   const repos = resolveRepos(opts);
-  const sboms = repos.map((r) => extractRepoSbom(r.path, r.name));
+  const sboms = repos.map((r) => extractRepoSbom(r.path, r.name, opts.gitRef || null));
   const mergedPkgs = new Map();
   let manifestsParsed = 0;
   for (const s of sboms) {
@@ -734,6 +772,7 @@ function parseArgs(argv) {
     else if (a === '--out-dir') opts.outDir = argv[++i];
     else if (a === '--config') opts.configPath = argv[++i];
     else if (a === '--fixture-dir') opts.fixtureDir = argv[++i];
+    else if (a === '--git-ref') opts.gitRef = argv[++i];
     else if (a === '--days') {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1 || n > 90) throw new Error('--days must be an integer from 1 to 90');
