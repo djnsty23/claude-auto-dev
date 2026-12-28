@@ -186,7 +186,10 @@ const DEFAULT_CONFIG = {
       keyEnv: 'OPENROUTER_API_KEY',
       priceIn: 0.9,
       priceOut: 2.4,
-      extraBody: { provider: { data_collection: 'deny', zdr: true, order: ['InferenceNet', 'Ornn'], allow_fallbacks: true } },
+      extraBody: {
+        provider: { data_collection: 'deny', zdr: true, order: ['InferenceNet', 'Ornn'], allow_fallbacks: true },
+        reasoning: { effort: 'low' },
+      },
     },
     'openrouter-flash-zdr': {
       kind: 'openai',

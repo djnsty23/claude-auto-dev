@@ -101,6 +101,33 @@ try {
     v1.length === 2 && v1.some((p) => p.name === 'lodash') && v1.some((p) => p.name === 'minimist'),
     JSON.stringify(v1));
 
+  // git-ref SBOM extraction: reads committed ref instead of stale working-tree file
+  const gitRepo = path.join(tmp, 'git-ref-repo');
+  write(path.join(gitRepo, 'package-lock.json'), JSON.stringify({
+    lockfileVersion: 3,
+    packages: { 'node_modules/next': { version: '16.4.5', resolved: 'https://registry.npmjs.org/next/-/next-16.4.5.tgz' } },
+  }));
+  write(path.join(gitRepo, '.github', 'workflows', 'ci.yml'), 'steps:\n  - uses: actions/checkout@v4\n');
+  const g = (...a) => spawnSync('git', ['-C', gitRepo, ...a], { encoding: 'utf8', windowsHide: true });
+  g('init');
+  g('config', 'user.email', 'test@example.invalid');
+  g('config', 'user.name', 'Test');
+  g('add', 'package-lock.json', '.github/workflows/ci.yml');
+  g('commit', '-m', 'init');
+  // Overwrite working tree with an older version; --git-ref HEAD must still read 16.4.5
+  write(path.join(gitRepo, 'package-lock.json'), JSON.stringify({
+    lockfileVersion: 3,
+    packages: { 'node_modules/next': { version: '16.3.8', resolved: 'https://registry.npmjs.org/next/-/next-16.3.8.tgz' } },
+  }));
+  const refSbom = R.extractRepoSbom(gitRepo, 'git-ref-repo', 'HEAD');
+  check('extractRepoSbom with gitRef reads committed ref and workflows instead of stale working tree',
+    refSbom.packages.some((p) => p.name === 'next' && p.version === '16.4.5') &&
+    !refSbom.packages.some((p) => p.name === 'next' && p.version === '16.3.8') &&
+    refSbom.packages.some((p) => p.ecosystem === 'GitHub Actions' && p.name === 'actions/checkout'),
+    JSON.stringify(refSbom.packages));
+  const dryRef = cli(['--repos', gitRepo, '--git-ref', 'HEAD', '--dry-run', '--json']);
+  check('--git-ref CLI flag parses and exits 0', dryRef.status === 0 && JSON.parse(dryRef.stdout).population.packagesUnique === 2, dryRef.stderr);
+
   // 3. Severity scoring (MAL, KEV, EPSS lift, devOnly drop)
   const kev = new Set(['CVE-2026-1111']);
   const epss = { 'CVE-2026-2222': 0.25, 'CVE-2026-3333': 0.01 };
