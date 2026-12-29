@@ -1954,9 +1954,23 @@ async function main() {
       check('v2: Red prompt includes injected radar playbook checklist',
         rScan.code === 0 && rc && rc.prompt.includes('ATTACK METHODOLOGY CHECKLIST (DATA ONLY)') && rc.prompt.includes('Check middleware auth bypass marker'),
         `code=${rScan.code} err=${rScan.err}`);
-      check('v2: Blue uses separate blueProvider model and records blueModel in ledger',
-        Boolean(bc) && Boolean(blueCharge) && blueCharge.model === 'bluealt:blue-qwen4-test' && led2.some((e) => e.kind === 'charge' && e.role === 'red' && e.model === 'fake:fake-1'),
+      check('v2: Blue uses separate blueProvider model, bills at bluealt price, and records blueModel in ledger',
+        Boolean(bc) && Boolean(blueCharge) && blueCharge.model === 'bluealt:blue-qwen4-test'
+        && blueCharge.usd > 0 && blueCharge.usd < 0.005
+        && led2.some((e) => e.kind === 'charge' && e.role === 'red' && e.model === 'fake:fake-1' && e.usd > blueCharge.usd),
         JSON.stringify(blueCharge));
+
+      // CLI --blue-provider and --max-slices flags work end-to-end
+      const H3 = freshHome('v2-cli-flags', ['fx']);
+      const cfg3 = json(read(path.join(H3, 'config.json')));
+      cfg3.providers.bluecli = { kind: 'openai', baseUrl: base, model: 'cli-blue-model', keyEnv: 'FAKE_KEY', priceIn: 0.02, priceOut: 0.15 };
+      fs.writeFileSync(path.join(H3, 'config.json'), JSON.stringify(cfg3, null, 2));
+      reset();
+      const rCli = run(['scan', '--no-deps', '--no-intel', '--blue-provider', 'bluecli', '--max-slices', '2', '--json'], { RED_BLUE_HOME: H3 });
+      const led3 = ledgerOf(H3);
+      check('v2: CLI --blue-provider and --max-slices route Blue to cli-blue-model',
+        rCli.code === 0 && led3.some((e) => e.kind === 'charge' && e.role === 'blue' && e.model === 'bluecli:cli-blue-model'),
+        `code=${rCli.code} err=${rCli.err}`);
 
       // --no-playbooks suppresses playbook injection
       reset();
