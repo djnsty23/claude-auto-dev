@@ -212,8 +212,8 @@ try {
     pbWritten && pbWritten.schemaVersion === 1 && pbWritten.baselineCount > 0 && pbWritten.liveCount === 4,
     JSON.stringify({ base: pbWritten && pbWritten.baselineCount, live: pbWritten && pbWritten.liveCount }));
 
-  const allWritten = r1.stdout + r1.stderr + fs.readFileSync(path.join(outDir, 'latest.json'), 'utf8') + fs.readFileSync(path.join(outDir, 'latest.md'), 'utf8') + fs.readFileSync(path.join(outDir, 'state.json'), 'utf8');
-  check('secrets never appear in stdout, stderr, reports, or state', !allWritten.includes(fakeNvd) && !allWritten.includes(fakeVc));
+  const allWritten = r1.stdout + r1.stderr + fs.readFileSync(path.join(outDir, 'latest.json'), 'utf8') + fs.readFileSync(path.join(outDir, 'latest.md'), 'utf8') + fs.readFileSync(path.join(outDir, 'state.json'), 'utf8') + fs.readFileSync(path.join(outDir, 'playbooks.json'), 'utf8');
+  check('secrets never appear in stdout, stderr, reports, playbooks, or state', !allWritten.includes(fakeNvd) && !allWritten.includes(fakeVc));
 
   // Run 2 with same fixtures: everything should be marked seen (0 new)
   const r2 = cli(['--repos', repo, '--out-dir', outDir, '--fixture-dir', fx, '--json']);

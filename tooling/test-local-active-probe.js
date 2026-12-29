@@ -256,9 +256,11 @@ async function main() {
     const unv = await probe.runScenario(buildScenario(baseUrl), { env: { LAP_USER_A: SECRET_A } });
     check('missing credential env yields exit 2 (UNVERIFIED)', unv.exitCode === 2 && unv.report.population.unverified > 0);
 
-    // CLI checks (--help, --json, --out)
+    // CLI checks (--help, bad --timeout, --json, --out)
     const helpRes = spawnSync(process.execPath, [SCRIPT, '--help'], { encoding: 'utf8', windowsHide: true });
     check('CLI --help exits 0 with usage', helpRes.status === 0 && helpRes.stdout.includes('local-active-probe.js'));
+    const badTimeout = spawnSync(process.execPath, [SCRIPT, 'dummy.json', '--timeout', 'abc'], { encoding: 'utf8', windowsHide: true });
+    check('CLI invalid --timeout exits 2', badTimeout.status === 2);
 
     const scenFile = path.join(tmp, 'scenario.json');
     const outFile = path.join(tmp, 'report.json');

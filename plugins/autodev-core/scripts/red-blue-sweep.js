@@ -1744,6 +1744,7 @@ function newRun(opts) {
     blueProvider,
     blueModel: `${blueProvider.name}:${blueProvider.model || 'default'}`,
     playbooksFile: opts.playbooks || config.playbooksFile || null,
+    playbooksExplicit: Boolean(opts.playbooks),
     noPlaybooks: Boolean(opts.noPlaybooks),
     maxSlices,
     dryRun: !!opts.dryRun, budgetUsd, weeklyCeilingUsd,
@@ -1981,9 +1982,9 @@ const LOCKFILE = /lock\.(json|yaml)$|\.lock$/i;
 /** Ranks higher-risk security surfaces (auth, RLS, billing, webhooks, Edge Functions) ahead of general routes. */
 function surfacePriority(rel) {
   const p = String(rel || '').toLowerCase();
-  if (/(^|\/)(middleware|proxy)\.[cm]?[jt]s$|supabase\/migrations\/.+\.sql$|\b(auth|rls|policy|stripe|webhook|billing|payment|checkout|session|oauth|token|admin)\b/.test(p)) return 0;
+  if (/(^|\/)(middleware|proxy)\.[cm]?[jt]s$|supabase\/migrations\/.+\.sql$|(?:^|[/._-])(auth|rls|polic(?:y|ies)|stripe|webhooks?|billing|payments?|checkout|sessions?|oauth|tokens?|admin)(?:$|[/._-])/.test(p)) return 0;
   if (/supabase\/functions\/|(?:^|\/)api\//.test(p)) return 1;
-  if (/\b(chat|curator|llm|prompt|upload|import|export|cron)\b/.test(p)) return 2;
+  if (/(?:^|[/._-])(chat|curator|llm|prompts?|uploads?|imports?|exports?|cron)(?:$|[/._-])/.test(p)) return 2;
   return 3;
 }
 
@@ -2014,57 +2015,70 @@ function collectSurfaceSlices(target, maxBytes, pop, walked, maxSlices = 1) {
   candidates.sort((a, b) => surfacePriority(a.rel) - surfacePriority(b.rel) || a.rel.localeCompare(b.rel));
 
   const cap = Math.max(1, Math.min(20, Number(maxSlices) || 1));
-  const slices = [{ files: [], bytes: 0 }];
+  const slices = [];
   for (const f of candidates) {
     if (f.size > 60000 || f.size > maxBytes) { exclude('size', f.rel); continue; }
-    let cur = slices[slices.length - 1];
-    if (cur.bytes + f.size > maxBytes) {
-      if (slices.length >= cap) { exclude('size', f.rel); continue; }
-      cur = { files: [], bytes: 0 };
-      slices.push(cur);
-    }
     const text = readInside(target.path, f.rel);
     if (text === null) { exclude('link', f.rel); continue; }
     if (text.length > 60000 || text.length > maxBytes) { exclude('size', f.rel); continue; }
-    if (cur.bytes + text.length > maxBytes) {
-      if (slices.length >= cap) { exclude('size', f.rel); continue; }
-      cur = { files: [], bytes: 0 };
-      slices.push(cur);
-    }
-    // Every literal is redacted. A file the lexer cannot close, or whose
-    // redacted text still shows a secret shape, is HELD: counted, never sent.
+    // Every literal is redacted before deciding slice placement, so a held or
+    // unreadable file never forces an empty rollover slice.
     const r = redactSource(f.rel, text);
     if (r.held) {
       if (pop.blockedFiles.length < PATH_CAP) pop.blockedFiles.push({ path: f.rel, held: r.held, rules: [r.reason] });
       hold(r.held, f.rel, r.reason);
       continue;
     }
+    let cur = slices.length ? slices[slices.length - 1] : null;
+    if (!cur || cur.bytes + r.text.length > maxBytes) {
+      if (slices.length >= cap) { exclude('size', f.rel); continue; }
+      cur = { files: [], bytes: 0 };
+      slices.push(cur);
+    }
     const count = r.counts.strings - r.counts.kept + r.counts.comments + r.counts.numbers + r.counts.regex + r.counts.redacted;
     if (count && pop.redactedFiles.length < PATH_CAP) pop.redactedFiles.push({ path: f.rel, count });
     cur.bytes += r.text.length;
     cur.files.push({ path: f.rel, text: r.text });
   }
-  const nonEmpty = slices.filter((sl) => sl.files.length > 0);
-  return { slices: nonEmpty, walked };
+  return { slices, walked };
 }
 
-/** Loads stack-matched attack playbooks when playbooks.json is configured or present. */
+/**
+ * Loads stack-matched attack playbooks when playbooks.json is configured or
+ * present. An explicit --playbooks file that is missing or invalid refuses.
+ * External radar lines are screened through scanPayload() so a poisoned feed
+ * headline cannot trigger OutboundBlocked and halt Red Team scans.
+ */
 function loadPlaybookBlock(run, target, walked) {
   if (run.noPlaybooks) return '';
-  const candidates = [
-    run.playbooksFile,
-    path.join(home(), 'playbooks.json'),
-    path.join(home(), '..', 'vuln-radar', 'playbooks.json'),
-  ].filter(Boolean);
   let pb = null;
-  for (const file of candidates) {
-    const parsed = readJson(file, null);
-    if (parsed && Array.isArray(parsed.items)) { pb = parsed; break; }
+  if (run.playbooksExplicit) {
+    const parsed = readJson(run.playbooksFile, null);
+    if (!parsed || !Array.isArray(parsed.items)) {
+      throw new Refused(`refused: --playbooks file "${run.playbooksFile}" could not be read or has no items array`);
+    }
+    pb = parsed;
+  } else {
+    const candidates = [
+      run.playbooksFile,
+      path.join(home(), 'playbooks.json'),
+      path.join(home(), '..', 'vuln-radar', 'playbooks.json'),
+    ].filter(Boolean);
+    for (const file of candidates) {
+      const parsed = readJson(file, null);
+      if (parsed && Array.isArray(parsed.items)) { pb = parsed; break; }
+    }
   }
   if (!pb) return '';
   const stacks = playbooksLib.detectTargetStacks(target, walked);
-  const selected = playbooksLib.selectPlaybooks(pb, stacks);
-  return playbooksLib.renderPlaybookBlock(selected, 5500);
+  const selected = playbooksLib.selectPlaybooks(pb, stacks).filter((it) => {
+    const text = `${it.title || ''}\n${it.check || ''}`;
+    return scanPayload(text).blocked.length === 0;
+  });
+  const block = playbooksLib.renderPlaybookBlock(selected, 5500);
+  if (!block) return '';
+  const sc = scanPayload(block);
+  return sc.blocked.length ? '' : sc.text;
 }
 
 // ------------------------------------------------------------ static, in process
