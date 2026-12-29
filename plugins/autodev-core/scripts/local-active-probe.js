@@ -61,7 +61,11 @@ function parseArgs(argv) {
     if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--json') out.json = true;
     else if (a === '--out') out.outFile = argv[++i];
-    else if (a === '--timeout') out.timeout = Number(argv[++i]);
+    else if (a === '--timeout') {
+      const n = Number(argv[++i]);
+      if (!Number.isFinite(n) || n < 100 || n > 300000) throw new Error('--timeout must be a number between 100 and 300000 ms');
+      out.timeout = n;
+    }
     else if (!out.file && !a.startsWith('-')) out.file = a;
     else throw new Error(`unexpected argument: ${a}`);
   }
@@ -240,18 +244,18 @@ async function probeRace(scenario, base, env, timeout) {
 async function probeHeaderBypass(scenario, base, timeout) {
   const results = [];
   const markers = Array.isArray(scenario.sensitiveMarkers) ? scenario.sensitiveMarkers : [];
-  const bypassHeaders = [
-    ['x-middleware-subrequest', 'middleware:middleware:middleware:middleware:middleware'],
-    ['x-original-url', '/'],
-    ['x-rewrite-url', '/'],
-    ['x-http-method-override', 'GET'],
+  const bypassCases = [
+    { method: 'GET', hdr: 'x-middleware-subrequest', val: 'middleware:middleware:middleware:middleware:middleware' },
+    { method: 'GET', hdr: 'x-original-url', val: '/' },
+    { method: 'GET', hdr: 'x-rewrite-url', val: '/' },
+    { method: 'POST', hdr: 'x-http-method-override', val: 'GET' },
   ];
   for (const item of scenario.headerBypass || []) {
     const p = typeof item === 'string' ? item : item.path;
     const url = resolveLocalPath(p, base.href);
     if (!url) return { refused: `refused: off-origin or malformed path "${p}" in headerBypass` };
-    for (const [hdr, val] of bypassHeaders) {
-      const r = await sendLocal(url, { method: 'GET', headers: { [hdr]: val }, timeout });
+    for (const { method, hdr, val } of bypassCases) {
+      const r = await sendLocal(url, { method, headers: { [hdr]: val }, timeout });
       if (!r.ok) {
         results.push({ kind: 'headerBypass', target: `${p} [${hdr}]`, verdict: 'UNVERIFIED', detail: r.error });
         continue;
@@ -300,14 +304,17 @@ async function probeHeadersAndCors(scenario, base, timeout) {
     if (item && item.checkSecurityHeaders !== false) {
       const csp = r.headers.get('content-security-policy') || '';
       const xcto = (r.headers.get('x-content-type-options') || '').toLowerCase();
+      const scriptElemMatch = /script-src-elem\s+([^;]+)/i.exec(csp);
       const scriptMatch = /script-src\s+([^;]+)/i.exec(csp);
       const defaultMatch = /default-src\s+([^;]+)/i.exec(csp);
-      const effectiveScript = (scriptMatch ? scriptMatch[1] : (defaultMatch ? defaultMatch[1] : ''));
+      const effectiveScript = [scriptElemMatch && scriptElemMatch[1], scriptMatch && scriptMatch[1]].filter(Boolean).join(' ') || (defaultMatch ? defaultMatch[1] : '');
       const weakInline = /'unsafe-inline'/i.test(effectiveScript) && !/'nonce-|'strict-dynamic'/i.test(effectiveScript);
-      if (weakInline) {
-        results.push({ kind: 'headersAndCors', class: 'weak-csp-unsafe-inline', severity: 'medium', target: `${p} [CSP]`, status: r.status, verdict: 'FAIL', detail: 'CSP script-src/default-src allows static unsafe-inline without nonce/strict-dynamic' });
+      if (!csp && item && item.requireCsp) {
+        results.push({ kind: 'headersAndCors', class: 'missing-csp', severity: 'medium', target: `${p} [CSP]`, status: r.status, verdict: 'FAIL', detail: 'Content-Security-Policy header is missing' });
+      } else if (weakInline) {
+        results.push({ kind: 'headersAndCors', class: 'weak-csp-unsafe-inline', severity: 'medium', target: `${p} [CSP]`, status: r.status, verdict: 'FAIL', detail: 'CSP script-src/script-src-elem/default-src allows static unsafe-inline without nonce/strict-dynamic' });
       } else {
-        results.push({ kind: 'headersAndCors', target: `${p} [CSP]`, status: r.status, verdict: 'PASS', detail: csp ? 'CSP script-src has no bare unsafe-inline' : 'no unsafe-inline script CSP detected' });
+        results.push({ kind: 'headersAndCors', target: `${p} [CSP]`, status: r.status, verdict: 'PASS', detail: csp ? 'CSP script policy has no bare unsafe-inline' : 'no unsafe-inline script CSP detected' });
       }
       if (item && item.requireNosniff && xcto !== 'nosniff') {
         results.push({ kind: 'headersAndCors', class: 'missing-nosniff', severity: 'low', target: `${p} [XCTO]`, status: r.status, verdict: 'FAIL', detail: `expected X-Content-Type-Options: nosniff, got "${xcto || 'missing'}"` });

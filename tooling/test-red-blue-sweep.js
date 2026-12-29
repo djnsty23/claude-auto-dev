@@ -1913,9 +1913,11 @@ async function main() {
     // v2 upgrades: surfacePriority, collectSurfaceSlices, blueProvider, and playbook injection
     {
       const rbMod = require(SCRIPT);
-      check('v2: surfacePriority ranks auth/RLS/billing ahead of API, chat, and general files',
+      check('v2: surfacePriority ranks auth/RLS/billing (including underscored/plural names) ahead of API, chat, and general files',
         rbMod.surfacePriority('supabase/migrations/001_rls.sql') === 0
         && rbMod.surfacePriority('app/api/webhooks/stripe/route.ts') === 0
+        && rbMod.surfacePriority('src/lib/auth_guard.ts') === 0
+        && rbMod.surfacePriority('src/lib/user_session.ts') === 0
         && rbMod.surfacePriority('supabase/functions/items/index.ts') === 1
         && rbMod.surfacePriority('src/lib/curator-chat.ts') === 2
         && rbMod.surfacePriority('src/lib/format.ts') === 3);
@@ -1924,8 +1926,9 @@ async function main() {
       const sliceRepo = path.join(tmp, 'slice-repo');
       fs.mkdirSync(path.join(sliceRepo, 'app', 'api', 'z-normal'), { recursive: true });
       fs.mkdirSync(path.join(sliceRepo, 'app', 'api', 'auth'), { recursive: true });
-      fs.writeFileSync(path.join(sliceRepo, 'app', 'api', 'z-normal', 'route.ts'), `export function GET() { const x = 1; return "${'a'.repeat(400)}"; }\n`);
-      fs.writeFileSync(path.join(sliceRepo, 'app', 'api', 'auth', 'route.ts'), `export function GET() { const y = 2; return "${'b'.repeat(400)}"; }\n`);
+      const padCode = Array.from({ length: 12 }, (_, i) => `const field_${i} = req.headers;`).join('\n');
+      fs.writeFileSync(path.join(sliceRepo, 'app', 'api', 'z-normal', 'route.ts'), `export function GET(req) {\n${padCode}\nreturn field_0;\n}\n`);
+      fs.writeFileSync(path.join(sliceRepo, 'app', 'api', 'auth', 'route.ts'), `export function GET(req) {\n${padCode}\nreturn field_0;\n}\n`);
       const spop = rbMod.emptyPopulation();
       const swalked = rbMod.walkTarget(sliceRepo, spop);
       const { slices } = rbMod.collectSurfaceSlices({ path: sliceRepo, include: ['app'] }, 500, spop, swalked, 2);
@@ -1972,13 +1975,15 @@ async function main() {
         rCli.code === 0 && led3.some((e) => e.kind === 'charge' && e.role === 'blue' && e.model === 'bluecli:cli-blue-model'),
         `code=${rCli.code} err=${rCli.err}`);
 
-      // --no-playbooks suppresses playbook injection
+      // --no-playbooks suppresses playbook injection; missing explicit --playbooks refuses (exit 3)
       reset();
       const rNoPb = run(['red', 'fx', '--no-deps', '--no-intel', '--no-playbooks', '--json'], { RED_BLUE_HOME: H2 });
       const rcNoPb = calls().find((c) => c.role === 'red');
       check('v2: --no-playbooks omits playbook checklist from Red prompt',
         rNoPb.code === 0 && rcNoPb && !rcNoPb.prompt.includes('ATTACK METHODOLOGY CHECKLIST'),
         `code=${rNoPb.code}`);
+      const rBadPb = run(['red', 'fx', '--no-deps', '--no-intel', '--playbooks', path.join(H2, 'missing-playbooks.json')], { RED_BLUE_HOME: H2 });
+      check('v2: explicit missing --playbooks file refuses with exit 3', rBadPb.code === 3 && /--playbooks/.test(rBadPb.err), `code=${rBadPb.code} err=${rBadPb.err}`);
     }
 
     // Condition 4: the key never appears in any output, ledger line or finding
