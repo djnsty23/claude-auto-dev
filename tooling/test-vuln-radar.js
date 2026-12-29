@@ -203,8 +203,14 @@ try {
     r1.status === 0 && j1 && j1.population.reposScanned === 1 && j1.population.manifestsParsed === 4 &&
     j1.population.depFindingsNew === 1 && j1.depFindings[0].severity === 'high' &&
     j1.population.leadsNew === 4 && !j1.leads.some((l) => l.id === 'nvd:CVE-2026-5556') &&
-    fs.existsSync(path.join(outDir, 'latest.md')) && fs.existsSync(path.join(outDir, 'state.json')),
+    fs.existsSync(path.join(outDir, 'latest.md')) && fs.existsSync(path.join(outDir, 'state.json')) &&
+    fs.existsSync(path.join(outDir, 'playbooks.json')),
     `exit=${r1.status} err=${r1.stderr} pop=${JSON.stringify(j1 && j1.population)} leads=${JSON.stringify(j1 && j1.leads.map((l) => l.id))}`);
+
+  const pbWritten = JSON.parse(fs.readFileSync(path.join(outDir, 'playbooks.json'), 'utf8'));
+  check('CLI run 1 emits playbooks.json with baseline and live radar leads',
+    pbWritten && pbWritten.schemaVersion === 1 && pbWritten.baselineCount > 0 && pbWritten.liveCount === 4,
+    JSON.stringify({ base: pbWritten && pbWritten.baselineCount, live: pbWritten && pbWritten.liveCount }));
 
   const allWritten = r1.stdout + r1.stderr + fs.readFileSync(path.join(outDir, 'latest.json'), 'utf8') + fs.readFileSync(path.join(outDir, 'latest.md'), 'utf8') + fs.readFileSync(path.join(outDir, 'state.json'), 'utf8');
   check('secrets never appear in stdout, stderr, reports, or state', !allWritten.includes(fakeNvd) && !allWritten.includes(fakeVc));
@@ -228,7 +234,7 @@ try {
   const dryOut = path.join(tmp, 'dry-out');
   const rDry = cli(['--repos', repo, '--out-dir', dryOut, '--dry-run']);
   check('--dry-run exits 0, prints POPULATION, and writes no state files',
-    rDry.status === 0 && /POPULATION: 1 repo\(s\), 4 manifest\(s\)/.test(rDry.stdout) && !fs.existsSync(path.join(dryOut, 'state.json')),
+    rDry.status === 0 && /POPULATION: 1 repo\(s\), 4 manifest\(s\)/.test(rDry.stdout) && !fs.existsSync(path.join(dryOut, 'state.json')) && !fs.existsSync(path.join(dryOut, 'playbooks.json')),
     rDry.stdout.slice(0, 300));
 
   const rBad = cli(['--days', '0']);

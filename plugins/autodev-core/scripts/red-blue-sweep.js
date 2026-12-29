@@ -111,23 +111,26 @@ const dns = require('dns');
 const C = require(path.join(__dirname, 'security-checks.js'));
 const gate = require(path.join(__dirname, 'security-gate.js'));
 const paths = require(path.join(__dirname, 'claude-paths.js'));
+const playbooksLib = require(path.join(__dirname, 'attack-playbooks.js'));
 
 const HELP = `red-blue-sweep.js - scheduled red team / blue team over an allowlist of owned targets
 
 Usage:
   node red-blue-sweep.js scan [--dry-run] [--budget-usd N] [--json] [--no-model] [--no-intel]
+                              [--provider name] [--blue-provider name] [--playbooks file] [--no-playbooks] [--max-slices N]
   node red-blue-sweep.js add <name> (--repo <path> | --url <https://host>) [--api /p,/q]
                                [--include dirA,dirB] [--proof dns|well-known|attested]
                                (attested covers a repo with no readable origin, never a host)
   node red-blue-sweep.js targets
   node red-blue-sweep.js red <target> [--dry-run] [--budget-usd N] [--no-model] [--no-deps] [--no-intel]
+                                      [--provider name] [--playbooks file] [--no-playbooks] [--max-slices N]
   node red-blue-sweep.js intel [--dry-run] [--json]   Hacker News exploit leads naming our stack
-  node red-blue-sweep.js blue <finding-id> [--dry-run] [--budget-usd N]
+  node red-blue-sweep.js blue <finding-id> [--dry-run] [--budget-usd N] [--blue-provider name]
   node red-blue-sweep.js score [--json]
 
 --no-deps and --no-intel both skip the OSV layer.
 State: $RED_BLUE_HOME (default <claude dir>/autodev/reports/red-blue). Private, never a repo.
-Provider: config.json "provider" names an entry in "providers" (kind anthropic or openai).
+Provider: config.json "provider" (Red) and optional "blueProvider" (Blue) name entries in "providers".
 Exit: 0 done, 2 usage or indeterminate, 3 refused, 4 budget, ceiling or output cap.`;
 
 const EXIT = { ok: 0, usage: 2, refused: 3, budget: 4 };
@@ -168,6 +171,8 @@ const netSignal = (ms) => (deadline ? AbortSignal.any([AbortSignal.timeout(ms), 
 
 const DEFAULT_CONFIG = {
   provider: 'glm',
+  blueProvider: null,
+  playbooksFile: null,
   budgetUsd: 1.0,
   weeklyCeilingUsd: 7.0,
   maxPayloadBytes: 120000,
@@ -184,11 +189,22 @@ const DEFAULT_CONFIG = {
       baseUrl: 'https://openrouter.ai/api/v1',
       model: 'z-ai/glm-5.4',
       keyEnv: 'OPENROUTER_API_KEY',
-      priceIn: 0.9,
-      priceOut: 2.4,
+      priceIn: 0.8,
+      priceOut: 2.0,
       extraBody: {
-        provider: { data_collection: 'deny', zdr: true, order: ['InferenceNet', 'Ornn'], allow_fallbacks: true },
+        provider: { data_collection: 'deny', zdr: true, sort: 'price', order: ['PrimaLabs', 'InferenceNet', 'Ornn'], allow_fallbacks: true },
         reasoning: { effort: 'low' },
+      },
+    },
+    'openrouter-qwen4-zdr': {
+      kind: 'openai',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'qwen/qwen4-35b-a3b',
+      keyEnv: 'OPENROUTER_API_KEY',
+      priceIn: 0.02,
+      priceOut: 0.15,
+      extraBody: {
+        provider: { data_collection: 'deny', zdr: true, sort: 'price', order: ['Venice', 'Wafer', 'DekaLLM'], allow_fallbacks: true },
       },
     },
     'openrouter-flash-zdr': {
@@ -198,7 +214,7 @@ const DEFAULT_CONFIG = {
       keyEnv: 'OPENROUTER_API_KEY',
       priceIn: 0.14,
       priceOut: 0.25,
-      extraBody: { provider: { data_collection: 'deny', zdr: true, order: ['Ionstream', 'Inworld'], allow_fallbacks: true } },
+      extraBody: { provider: { data_collection: 'deny', zdr: true, sort: 'price', order: ['Fireworks', 'Wafer', 'Ornn'], allow_fallbacks: true } },
     },
   },
   // Public exploit feeds, read without a key. Only public package names,
@@ -1631,12 +1647,14 @@ function weekSpentUsd(now = Date.now()) {
 async function send(run, role, system, prompt, meta = {}) {
   // The prompt is built only from redactSource() output. It is scanned once more
   // as a whole, so a shape the per-file pass missed still stops the call.
+  const p = role === 'blue' && run.blueProvider ? run.blueProvider : run.provider;
+  const modelName = role === 'blue' && run.blueModel ? run.blueModel : run.model;
   const blocked = [];
   const scan = scanPayload(`${system}\n${prompt}`);
   blocked.push(...scan.blocked);
   const scannedPrompt = scan.blocked.length ? '' : scanPayload(prompt).text;
-  const reservation = priceOf(run.provider, Buffer.byteLength(`${system}\n${prompt}`, 'utf8'), run.config.maxOutputTokens);
-  run.sends.push({ role, bytes: scannedPrompt.length, blocked, redacted: scan.redacted, reservedUsd: round(reservation), dryRun: run.dryRun });
+  const reservation = priceOf(p, Buffer.byteLength(`${system}\n${prompt}`, 'utf8'), run.config.maxOutputTokens);
+  run.sends.push({ role, model: modelName, bytes: scannedPrompt.length, blocked, redacted: scan.redacted, reservedUsd: round(reservation), dryRun: run.dryRun });
   if (blocked.length) {
     throw new OutboundBlocked(`refused: the ${role} payload holds ${blocked.map((b) => `${b.count} ${b.rule}`).join(', ')}, so nothing was sent`);
   }
@@ -1650,14 +1668,13 @@ async function send(run, role, system, prompt, meta = {}) {
   if (week + reservation > run.weeklyCeilingUsd) {
     throw new BudgetStop(`budget: the weekly ceiling of $${run.weeklyCeilingUsd} would be crossed: $${week.toFixed(4)} spent in 7 days and this ${role} call reserves $${reservation.toFixed(4)}, so the run stops`);
   }
-  const p = run.provider;
   const key = process.env[p.keyEnv];
   if (!key) throw new Error(`no key: set ${p.keyEnv} in the environment (doppler run --)`);
   // A run past its deadline would have its request aborted before it goes out.
   checkDeadline();
   if (meta.onSend) meta.onSend();
   const call = crypto.randomBytes(6).toString('hex');
-  appendLedger({ kind: 'reserve', call, run: run.id, role, target: meta.target || null, model: run.model, usd: round8(reservation) });
+  appendLedger({ kind: 'reserve', call, run: run.id, role, target: meta.target || null, model: modelName, usd: round8(reservation) });
   pop.calls += 1;
   pop.reservedUsd += reservation;
   countSent();
@@ -1674,7 +1691,7 @@ async function send(run, role, system, prompt, meta = {}) {
     run.spentUsd += charged;
     pop.chargedUsd += charged;
     if (u) { run.tokens.input += tokenCount(u.input); run.tokens.output += tokenCount(u.output); }
-    appendLedger({ kind: 'charge', call, run: run.id, role, target: meta.target || null, model: run.model, usd: round8(charged), tokens: u ? { input: tokenCount(u.input), output: tokenCount(u.output) } : null });
+    appendLedger({ kind: 'charge', call, run: run.id, role, target: meta.target || null, model: modelName, usd: round8(charged), tokens: u ? { input: tokenCount(u.input), output: tokenCount(u.output) } : null });
   }
   const outTok = out.usage && finiteAtLeastZero(out.usage.output) ? out.usage.output : 0;
   if (outTok > run.config.maxOutputTokens || charged > reservation + 1e-12) {
@@ -1692,9 +1709,7 @@ const emptyPopulation = () => ({
   calls: 0, reservedUsd: 0, chargedUsd: 0,
 });
 
-function newRun(opts) {
-  const config = loadConfig();
-  const name = opts.provider || config.provider;
+function resolveProvider(config, name) {
   const provider = config.providers[name];
   if (!provider) throw new Refused(`refused: provider "${name}" is not in config.json`);
   if (!PROVIDER_KINDS.has(provider.kind)) throw new Refused(`refused: provider "${name}" is kind ${JSON.stringify(provider.kind)}, but only anthropic and openai kinds are supported`);
@@ -1703,14 +1718,34 @@ function newRun(opts) {
   if (typeof provider.keyEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(provider.keyEnv)) throw new Refused(`refused: provider "${name}" needs keyEnv, the name of the env variable that holds its key`);
   egressUrl(provider.baseUrl, `provider "${name}" base`, Refused, 'provider');
   if (!isPriced(provider)) throw new Refused(`refused: provider "${name}" has no price: set priceIn and priceOut in dollars per million tokens`);
+  return { name, ...provider };
+}
+
+function newRun(opts) {
+  const config = loadConfig();
+  const name = opts.provider || config.provider;
+  const redProvider = resolveProvider(config, name);
+  const blueName = opts.blueProvider || config.blueProvider || null;
+  const blueProvider = blueName ? resolveProvider(config, blueName) : redProvider;
   const budgetUsd = opts.budgetUsd !== undefined ? opts.budgetUsd : config.budgetUsd;
   if (!finiteAtLeastZero(budgetUsd)) throw new Refused(`refused: the budget must be a finite number of dollars, 0 or more, not ${JSON.stringify(budgetUsd)}`);
   const weeklyCeilingUsd = config.weeklyCeilingUsd;
   if (!finiteAtLeastZero(weeklyCeilingUsd)) throw new Refused(`refused: weeklyCeilingUsd must be a finite number of dollars, 0 or more, not ${JSON.stringify(weeklyCeilingUsd)}`);
   if (!Number.isInteger(config.maxOutputTokens) || config.maxOutputTokens <= 0) throw new Refused(`refused: maxOutputTokens must be a whole number above 0, not ${JSON.stringify(config.maxOutputTokens)}`);
+  const maxSlices = opts.maxSlices !== undefined ? Number(opts.maxSlices) : null;
+  if (maxSlices !== null && (!Number.isInteger(maxSlices) || maxSlices < 1 || maxSlices > 20)) {
+    throw new Refused(`refused: --max-slices must be a whole number from 1 to 20, not ${JSON.stringify(opts.maxSlices)}`);
+  }
   return {
     id: `${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${crypto.randomBytes(3).toString('hex')}`,
-    config, provider: { name, ...provider }, model: `${name}:${provider.model || 'default'}`,
+    config,
+    provider: redProvider,
+    model: `${redProvider.name}:${redProvider.model || 'default'}`,
+    blueProvider,
+    blueModel: `${blueProvider.name}:${blueProvider.model || 'default'}`,
+    playbooksFile: opts.playbooks || config.playbooksFile || null,
+    noPlaybooks: Boolean(opts.noPlaybooks),
+    maxSlices,
     dryRun: !!opts.dryRun, budgetUsd, weeklyCeilingUsd,
     spentUsd: 0, tokens: { input: 0, output: 0 }, sends: [], lastProbeAt: 0, population: emptyPopulation(),
   };
@@ -1943,17 +1978,29 @@ function walkTarget(root, pop) {
 
 const LOCKFILE = /lock\.(json|yaml)$|\.lock$/i;
 
-/** The files a model reads: the target's surface, never secrets, capped in bytes. */
-function collectSurface(target, maxBytes, pop, walked) {
+/** Ranks higher-risk security surfaces (auth, RLS, billing, webhooks, Edge Functions) ahead of general routes. */
+function surfacePriority(rel) {
+  const p = String(rel || '').toLowerCase();
+  if (/(^|\/)(middleware|proxy)\.[cm]?[jt]s$|supabase\/migrations\/.+\.sql$|\b(auth|rls|policy|stripe|webhook|billing|payment|checkout|session|oauth|token|admin)\b/.test(p)) return 0;
+  if (/supabase\/functions\/|(?:^|\/)api\//.test(p)) return 1;
+  if (/\b(chat|curator|llm|prompt|upload|import|export|cron)\b/.test(p)) return 2;
+  return 3;
+}
+
+/**
+ * Packs eligible target surface files into up to `maxSlices` bounded slices,
+ * ordered by security priority then path so critical auth/RLS/billing code is
+ * never dropped behind lower-risk files under maxBytes.
+ */
+function collectSurfaceSlices(target, maxBytes, pop, walked, maxSlices = 1) {
   const exclude = (rule, rel) => { pop.excluded[rule] += 1; if (pop.excludedPaths[rule].length < PATH_CAP) pop.excludedPaths[rule].push(rel); };
   const include = (target.include || []).map((s) => s.replace(/\\/g, '/').replace(/\/$/, ''));
-  const out = [];
-  let bytes = 0;
   const hold = (kind, rel, type) => {
     exclude('held', rel);
     if (kind === 'type') pop.heldBy.type[type] = (pop.heldBy.type[type] || 0) + 1;
     else pop.heldBy[kind] += 1;
   };
+  const candidates = [];
   for (const f of walked) {
     if (f.neverSend) continue;
     const surface = include.length
@@ -1962,10 +2009,28 @@ function collectSurface(target, maxBytes, pop, walked) {
     if (!surface) { exclude('notSurface', f.rel); continue; }
     // Only code is lexed and sent. Config, docs, lockfiles and JSX stay here.
     if (!codeKind(f.rel) || LOCKFILE.test(f.rel)) { hold('type', f.rel, heldType(f.rel)); continue; }
-    if (f.size > 60000 || bytes + f.size > maxBytes) { exclude('size', f.rel); continue; }
+    candidates.push(f);
+  }
+  candidates.sort((a, b) => surfacePriority(a.rel) - surfacePriority(b.rel) || a.rel.localeCompare(b.rel));
+
+  const cap = Math.max(1, Math.min(20, Number(maxSlices) || 1));
+  const slices = [{ files: [], bytes: 0 }];
+  for (const f of candidates) {
+    if (f.size > 60000 || f.size > maxBytes) { exclude('size', f.rel); continue; }
+    let cur = slices[slices.length - 1];
+    if (cur.bytes + f.size > maxBytes) {
+      if (slices.length >= cap) { exclude('size', f.rel); continue; }
+      cur = { files: [], bytes: 0 };
+      slices.push(cur);
+    }
     const text = readInside(target.path, f.rel);
     if (text === null) { exclude('link', f.rel); continue; }
-    if (text.length > 60000 || bytes + text.length > maxBytes) { exclude('size', f.rel); continue; }
+    if (text.length > 60000 || text.length > maxBytes) { exclude('size', f.rel); continue; }
+    if (cur.bytes + text.length > maxBytes) {
+      if (slices.length >= cap) { exclude('size', f.rel); continue; }
+      cur = { files: [], bytes: 0 };
+      slices.push(cur);
+    }
     // Every literal is redacted. A file the lexer cannot close, or whose
     // redacted text still shows a secret shape, is HELD: counted, never sent.
     const r = redactSource(f.rel, text);
@@ -1976,10 +2041,30 @@ function collectSurface(target, maxBytes, pop, walked) {
     }
     const count = r.counts.strings - r.counts.kept + r.counts.comments + r.counts.numbers + r.counts.regex + r.counts.redacted;
     if (count && pop.redactedFiles.length < PATH_CAP) pop.redactedFiles.push({ path: f.rel, count });
-    bytes += r.text.length;
-    out.push({ path: f.rel, text: r.text });
+    cur.bytes += r.text.length;
+    cur.files.push({ path: f.rel, text: r.text });
   }
-  return { files: out, bytes, walked };
+  const nonEmpty = slices.filter((sl) => sl.files.length > 0);
+  return { slices: nonEmpty, walked };
+}
+
+/** Loads stack-matched attack playbooks when playbooks.json is configured or present. */
+function loadPlaybookBlock(run, target, walked) {
+  if (run.noPlaybooks) return '';
+  const candidates = [
+    run.playbooksFile,
+    path.join(home(), 'playbooks.json'),
+    path.join(home(), '..', 'vuln-radar', 'playbooks.json'),
+  ].filter(Boolean);
+  let pb = null;
+  for (const file of candidates) {
+    const parsed = readJson(file, null);
+    if (parsed && Array.isArray(parsed.items)) { pb = parsed; break; }
+  }
+  if (!pb) return '';
+  const stacks = playbooksLib.detectTargetStacks(target, walked);
+  const selected = playbooksLib.selectPlaybooks(pb, stacks);
+  return playbooksLib.renderPlaybookBlock(selected, 5500);
 }
 
 // ------------------------------------------------------------ static, in process
@@ -2260,35 +2345,52 @@ Answer with ONLY a JSON array. Each item: {"class": short-kebab-case, "severity"
 Report nothing you cannot point at. An empty array is a valid answer.`;
 
 async function modelFindings(run, target, walked) {
-  const s = collectSurface(target, run.config.maxPayloadBytes, run.population, walked);
-  if (!s.files.length) return { findings: [], note: 'no surface files to read' };
-  // The model sees each path through shownPath(); its answer is mapped back.
-  const shown = new Map();
-  const shownOf = new Map();
-  for (const f of s.files) {
-    let v = shownPath(f.path);
-    for (let k = 2; shown.has(v); k += 1) v = `${shownPath(f.path)}~${k}`;
-    shown.set(v, f.path);
-    shownOf.set(f.path, v);
-  }
-  const prompt = `Target: ${target.name} (${target.kind}). ${target.surface || ''}\n\n${s.files.map((f) => `=== ${shownOf.get(f.path)}\n${f.text.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n')}`).join('\n\n')}`;
-  const text = await send(run, 'red', RED_SYSTEM, prompt, { files: s.files.length, target: target.name });
-  if (text === null) return { findings: [], note: `dry run: ${s.files.length} files, ${s.bytes} bytes not sent` };
-  const items = parseJsonAnswer(text);
-
+  const maxSlices = run.maxSlices || target.maxSlices || 1;
+  const { slices } = collectSurfaceSlices(target, run.config.maxPayloadBytes, run.population, walked, maxSlices);
+  if (!slices.length) return { findings: [], note: 'no surface files to read' };
+  const playbookBlock = loadPlaybookBlock(run, target, walked);
   const out = [];
+  const sliceNotes = [];
+  for (let idx = 0; idx < slices.length; idx += 1) {
+    const s = slices[idx];
+    // The model sees each path through shownPath(); its answer is mapped back.
+    const shown = new Map();
+    const shownOf = new Map();
+    for (const f of s.files) {
+      let v = shownPath(f.path);
+      for (let k = 2; shown.has(v); k += 1) v = `${shownPath(f.path)}~${k}`;
+      shown.set(v, f.path);
+      shownOf.set(f.path, v);
+    }
+    const sliceHeader = slices.length > 1 ? ` (slice ${idx + 1} of ${slices.length})` : '';
+    const prompt = [
+      `Target: ${target.name} (${target.kind})${sliceHeader}. ${target.surface || ''}`,
+      playbookBlock,
+      s.files.map((f) => `=== ${shownOf.get(f.path)}\n${f.text.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n')}`).join('\n\n'),
+    ].filter(Boolean).join('\n\n');
+    const text = await send(run, 'red', RED_SYSTEM, prompt, { files: s.files.length, target: target.name });
+    if (text === null) {
+      sliceNotes.push(`dry run: ${s.files.length} files, ${s.bytes} bytes not sent${sliceHeader}`);
+      continue;
+    }
+    const items = parseJsonAnswer(text);
+    if (!Array.isArray(items)) {
+      sliceNotes.push(`model answer was not a JSON array${sliceHeader}`);
+      continue;
+    }
+    for (const it of items) {
+      if (!it || !shown.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
+      const real = shown.get(it.path);
+      const f = { class: String(it.class || 'unspecified').slice(0, 60), severity: String(it.severity || 'medium'), path: real, line: Number(it.line) || 0, claim: String(it.claim || '').slice(0, 400), source: `model:${run.model}`, reproduction: { kind: 'evidence', path: real, line: Number(it.line) || 0, evidence: it.evidence.slice(0, 300) } };
+      if (it.probe && target.url) f.reproduction.probe = { method: 'GET', path: String(it.probe.path || '/') };
+      out.push(f);
+    }
+  }
   const sizeCut = run.population.excluded.size;
   const held = run.population.excluded.held;
   const unread = [sizeCut ? `${sizeCut} surface file(s) not read (size cap)` : null, held ? `${held} surface file(s) held (not code, not lexable, or a secret shape), so they were not sent` : null].filter(Boolean).join(', ') || null;
-  if (!Array.isArray(items)) return { findings: [], note: ['model answer was not a JSON array', unread].filter(Boolean).join(', ') };
-  for (const it of items) {
-    if (!it || !shown.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
-    const real = shown.get(it.path);
-    const f = { class: String(it.class || 'unspecified').slice(0, 60), severity: String(it.severity || 'medium'), path: real, line: Number(it.line) || 0, claim: String(it.claim || '').slice(0, 400), source: `model:${run.model}`, reproduction: { kind: 'evidence', path: real, line: Number(it.line) || 0, evidence: it.evidence.slice(0, 300) } };
-    if (it.probe && target.url) f.reproduction.probe = { method: 'GET', path: String(it.probe.path || '/') };
-    out.push(f);
-  }
-  return { findings: out, note: unread };
+  const note = [...sliceNotes, unread].filter(Boolean).join(', ') || null;
+  return { findings: out, note };
 }
 
 async function liveFindings(run, target) {
@@ -2609,18 +2711,19 @@ async function blue(id, opts) {
     stopped = e;
   }
   const now = new Date().toISOString();
+  const activeBlueModel = run.blueModel || run.model;
   if (!run.dryRun && stopped instanceof OutboundBlocked) {
     // A finding whose payload holds a secret is not sent again until a person looks.
     writeJson(path.join(home(), 'findings', `${f.id}.json`), { ...f, status: 'blocked', blockedAt: now, blockedReason: stopped.message.slice(0, 200) });
-    appendLedger({ kind: 'blocked', id: f.id, target: f.target, model: run.model });
+    appendLedger({ kind: 'blocked', id: f.id, target: f.target, model: activeBlueModel });
   }
   if (!run.dryRun && stopped instanceof ProbeRefused) {
     // A probe the guard refused would be refused again on every scan, so the refusal is final.
     writeJson(path.join(home(), 'findings', `${f.id}.json`), { ...f, status: 'refused', refusedAt: now, refusedReason: stopped.message.slice(0, 200) });
-    appendLedger({ kind: 'refused', id: f.id, target: f.target, model: run.model });
+    appendLedger({ kind: 'refused', id: f.id, target: f.target, model: activeBlueModel });
   }
   if (!run.dryRun && !stopped) {
-    const next = { ...f, blueAt: now, blueModel: run.model };
+    const next = { ...f, blueAt: now, blueModel: activeBlueModel };
     if (unreadable) {
       // The claim already counted this attempt. The cap ends the finding as undecided.
       if (next.attempts >= BLUE_ATTEMPT_CAP) { next.status = 'undecided'; next.undecidedAt = now; next.undecidedReason = undecidedReason(next); }
@@ -2629,10 +2732,10 @@ async function blue(id, opts) {
       next.attempts = priorAttempts;
       next.attemptCauses = priorCauses;
     }
-    if (result.verdict === 'confirm') { next.status = 'confirmed'; appendLedger({ kind: 'confirmed', id: f.id, target: f.target, model: run.model }); }
-    if (result.verdict === 'reject') { next.status = 'rejected'; next.rejectedReason = result.reason; appendLedger({ kind: 'rejected', id: f.id, target: f.target, model: run.model, redModel: f.source }); }
+    if (result.verdict === 'confirm') { next.status = 'confirmed'; appendLedger({ kind: 'confirmed', id: f.id, target: f.target, model: activeBlueModel }); }
+    if (result.verdict === 'reject') { next.status = 'rejected'; next.rejectedReason = result.reason; appendLedger({ kind: 'rejected', id: f.id, target: f.target, model: activeBlueModel, redModel: f.source }); }
     writeJson(path.join(home(), 'findings', `${f.id}.json`), next);
-    appendLedger({ kind: 'run', role: 'blue', run: run.id, target: f.target, model: run.model });
+    appendLedger({ kind: 'run', role: 'blue', run: run.id, target: f.target, model: activeBlueModel });
   }
   Object.assign(result, summaryOf(run, {}));
   if (stopped) { stopped.summary = result; throw stopped; }
@@ -2787,8 +2890,12 @@ function parseArgs(argv) {
     else if (a === '--no-model') o.noModel = true;
     else if (a === '--no-deps') o.noDeps = true;
     else if (a === '--no-intel') o.noIntel = true;
+    else if (a === '--no-playbooks') o.noPlaybooks = true;
     else if (a === '--help' || a === '-h') o.help = true;
     else if (a === '--budget-usd') o.budgetUsd = Number(argv[++i]);
+    else if (a === '--blue-provider') o.blueProvider = argv[++i];
+    else if (a === '--playbooks') o.playbooks = argv[++i];
+    else if (a === '--max-slices') o.maxSlices = Number(argv[++i]);
     else if (['--repo', '--url', '--api', '--include', '--proof', '--provider', '--surface'].includes(a)) o[a.slice(2)] = argv[++i];
     else o._.push(a);
   }
@@ -2873,4 +2980,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation, clientRemoteProblem, maskedView };
+module.exports = { callHttp, scanOutbound, scanPayload, redactSource, codeKind, heldType, lexJs, lexSql, shownPath, typescript, egressUrl, osvSafe, parseJsonAnswer, probe, main, EXIT, lockPackages, takeLock, releaseLock, intelFetch, saveFinding, gateScan, readInside, walkTarget, emptyPopulation, clientRemoteProblem, maskedView, surfacePriority, collectSurfaceSlices };

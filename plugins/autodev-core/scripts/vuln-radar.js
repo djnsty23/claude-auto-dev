@@ -27,6 +27,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { buildPlaybooks } = require(path.join(__dirname, 'attack-playbooks.js'));
 
 const DEFAULT_SOURCES_PATH = path.join(__dirname, 'vuln-radar-sources.json');
 const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/i;
@@ -763,6 +764,8 @@ async function runRadar(opts = {}, env = process.env) {
     writeAtomic(stateFile, JSON.stringify({ schemaVersion: 1, updatedAt: nowIso, seen: nextSeen }, null, 2) + '\n');
     writeAtomic(path.join(outDir, 'latest.json'), JSON.stringify(report, null, 2) + '\n');
     writeAtomic(path.join(outDir, 'latest.md'), renderMarkdown(report));
+    const pb = buildPlaybooks(report);
+    writeAtomic(path.join(outDir, 'playbooks.json'), JSON.stringify(pb, null, 2) + '\n');
   }
 
   return report;
@@ -796,8 +799,8 @@ const HELP = `vuln-radar.js - daily zero-cost vulnerability and threat-intellige
 
 Usage:
   node vuln-radar.js [--repos path1,path2] [--targets targets.json] [--out-dir dir]
-                     [--config sources.json] [--days N] [--dry-run] [--json]
-                     [--fixture-dir dir] [--help]
+                     [--config sources.json] [--days N] [--git-ref ref]
+                     [--dry-run] [--json] [--fixture-dir dir] [--help]
 
 Optional env keys (read from env only, never logged):
   NVD_API_KEY, VULNCHECK_API_KEY, GITHUB_TOKEN`;
