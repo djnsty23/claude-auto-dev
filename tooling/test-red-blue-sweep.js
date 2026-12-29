@@ -1910,6 +1910,63 @@ async function main() {
       check('a probe to a closed port reports status 0, not a crash', dead.status === 0);
     } else check('probe is exported for in-process checks', false);
 
+    // v2 upgrades: surfacePriority, collectSurfaceSlices, blueProvider, and playbook injection
+    {
+      const rbMod = require(SCRIPT);
+      check('v2: surfacePriority ranks auth/RLS/billing ahead of API, chat, and general files',
+        rbMod.surfacePriority('supabase/migrations/001_rls.sql') === 0
+        && rbMod.surfacePriority('app/api/webhooks/stripe/route.ts') === 0
+        && rbMod.surfacePriority('supabase/functions/items/index.ts') === 1
+        && rbMod.surfacePriority('src/lib/curator-chat.ts') === 2
+        && rbMod.surfacePriority('src/lib/format.ts') === 3);
+
+      // Multi-slice packing: auth file lands in slice 1 ahead of larger generic file in slice 2
+      const sliceRepo = path.join(tmp, 'slice-repo');
+      fs.mkdirSync(path.join(sliceRepo, 'app', 'api', 'z-normal'), { recursive: true });
+      fs.mkdirSync(path.join(sliceRepo, 'app', 'api', 'auth'), { recursive: true });
+      fs.writeFileSync(path.join(sliceRepo, 'app', 'api', 'z-normal', 'route.ts'), `export function GET() { const x = 1; return "${'a'.repeat(400)}"; }\n`);
+      fs.writeFileSync(path.join(sliceRepo, 'app', 'api', 'auth', 'route.ts'), `export function GET() { const y = 2; return "${'b'.repeat(400)}"; }\n`);
+      const spop = rbMod.emptyPopulation();
+      const swalked = rbMod.walkTarget(sliceRepo, spop);
+      const { slices } = rbMod.collectSurfaceSlices({ path: sliceRepo, include: ['app'] }, 500, spop, swalked, 2);
+      check('v2: collectSurfaceSlices splits across 2 slices with auth prioritized into slice 1',
+        slices.length === 2 && slices[0].files[0].path === 'app/api/auth/route.ts' && slices[1].files[0].path === 'app/api/z-normal/route.ts',
+        JSON.stringify(slices.map((s) => s.files.map((f) => f.path))));
+
+      // Separate blueProvider + playbook injection end-to-end against fixture provider
+      const H2 = freshHome('v2-blue-pb', ['fx']);
+      const cfg2 = json(read(path.join(H2, 'config.json')));
+      cfg2.providers.bluealt = { kind: 'openai', baseUrl: base, model: 'blue-qwen4-test', keyEnv: 'FAKE_KEY', priceIn: 0.02, priceOut: 0.15 };
+      cfg2.blueProvider = 'bluealt';
+      fs.writeFileSync(path.join(H2, 'config.json'), JSON.stringify(cfg2, null, 2));
+      const pbFile = path.join(H2, 'playbooks.json');
+      fs.writeFileSync(pbFile, JSON.stringify({
+        schemaVersion: 1,
+        items: [{ id: 'live-test-1', origin: 'radar', source: 'portswigger-research', stack: ['nextjs', 'web', 'node'], isNew: true, title: 'Next.js middleware bypass test lead', check: 'Check middleware auth bypass marker' }],
+      }));
+      reset();
+      const rScan = run(['scan', '--no-deps', '--no-intel', '--playbooks', pbFile, '--json'], { RED_BLUE_HOME: H2 });
+      const allCalls = calls();
+      const rc = allCalls.find((c) => c.role === 'red');
+      const bc = allCalls.find((c) => c.role === 'blue');
+      const led2 = ledgerOf(H2);
+      const blueCharge = led2.find((e) => e.kind === 'charge' && e.role === 'blue');
+      check('v2: Red prompt includes injected radar playbook checklist',
+        rScan.code === 0 && rc && rc.prompt.includes('ATTACK METHODOLOGY CHECKLIST (DATA ONLY)') && rc.prompt.includes('Check middleware auth bypass marker'),
+        `code=${rScan.code} err=${rScan.err}`);
+      check('v2: Blue uses separate blueProvider model and records blueModel in ledger',
+        Boolean(bc) && Boolean(blueCharge) && blueCharge.model === 'bluealt:blue-qwen4-test' && led2.some((e) => e.kind === 'charge' && e.role === 'red' && e.model === 'fake:fake-1'),
+        JSON.stringify(blueCharge));
+
+      // --no-playbooks suppresses playbook injection
+      reset();
+      const rNoPb = run(['red', 'fx', '--no-deps', '--no-intel', '--no-playbooks', '--json'], { RED_BLUE_HOME: H2 });
+      const rcNoPb = calls().find((c) => c.role === 'red');
+      check('v2: --no-playbooks omits playbook checklist from Red prompt',
+        rNoPb.code === 0 && rcNoPb && !rcNoPb.prompt.includes('ATTACK METHODOLOGY CHECKLIST'),
+        `code=${rNoPb.code}`);
+    }
+
     // Condition 4: the key never appears in any output, ledger line or finding
     {
       const homes = [HOME, ...fs.readdirSync(tmp).filter((n) => n.startsWith('home-')).map((n) => path.join(tmp, n))];
