@@ -307,8 +307,9 @@ async function probeHeadersAndCors(scenario, base, timeout) {
       const scriptElemMatch = /script-src-elem\s+([^;]+)/i.exec(csp);
       const scriptMatch = /script-src\s+([^;]+)/i.exec(csp);
       const defaultMatch = /default-src\s+([^;]+)/i.exec(csp);
-      const effectiveScript = [scriptElemMatch && scriptElemMatch[1], scriptMatch && scriptMatch[1]].filter(Boolean).join(' ') || (defaultMatch ? defaultMatch[1] : '');
-      const weakInline = /'unsafe-inline'/i.test(effectiveScript) && !/'nonce-|'strict-dynamic'/i.test(effectiveScript);
+      const scriptDirectives = [scriptElemMatch && scriptElemMatch[1], scriptMatch && scriptMatch[1]].filter(Boolean);
+      if (!scriptDirectives.length && defaultMatch) scriptDirectives.push(defaultMatch[1]);
+      const weakInline = scriptDirectives.some((d) => /'unsafe-inline'/i.test(d) && !/'nonce-|'strict-dynamic'/i.test(d));
       if (!csp && item && item.requireCsp) {
         results.push({ kind: 'headersAndCors', class: 'missing-csp', severity: 'medium', target: `${p} [CSP]`, status: r.status, verdict: 'FAIL', detail: 'Content-Security-Policy header is missing' });
       } else if (weakInline) {
