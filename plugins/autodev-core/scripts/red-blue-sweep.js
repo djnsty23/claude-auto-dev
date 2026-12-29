@@ -2029,6 +2029,7 @@ function collectSurfaceSlices(target, maxBytes, pop, walked, maxSlices = 1) {
       hold(r.held, f.rel, r.reason);
       continue;
     }
+    if (r.text.length > maxBytes) { exclude('size', f.rel); continue; }
     let cur = slices.length ? slices[slices.length - 1] : null;
     if (!cur || cur.bytes + r.text.length > maxBytes) {
       if (slices.length >= cap) { exclude('size', f.rel); continue; }
@@ -2358,7 +2359,7 @@ const RED_SYSTEM = `You are the red team in an authorized security test of softw
 Answer with ONLY a JSON array. Each item: {"class": short-kebab-case, "severity": "critical"|"high"|"medium"|"low", "path": file path exactly as given, "line": number, "evidence": an exact substring of that line (no secrets), "claim": one sentence naming the attacker and what they get, "probe": optional {"method": "GET", "path": "/route"} that shows it without credentials}.
 Report nothing you cannot point at. An empty array is a valid answer.`;
 
-async function modelFindings(run, target, walked) {
+async function modelFindings(run, target, walked, onSliceFindings = null) {
   const maxSlices = run.maxSlices || target.maxSlices || 1;
   const { slices } = collectSurfaceSlices(target, run.config.maxPayloadBytes, run.population, walked, maxSlices);
   if (!slices.length) return { findings: [], note: 'no surface files to read' };
@@ -2392,13 +2393,16 @@ async function modelFindings(run, target, walked) {
       sliceNotes.push(`model answer was not a JSON array${sliceHeader}`);
       continue;
     }
+    const sliceOut = [];
     for (const it of items) {
       if (!it || !shown.has(it.path) || typeof it.evidence !== 'string' || !it.evidence.trim()) continue;
       const real = shown.get(it.path);
       const f = { class: String(it.class || 'unspecified').slice(0, 60), severity: String(it.severity || 'medium'), path: real, line: Number(it.line) || 0, claim: String(it.claim || '').slice(0, 400), source: `model:${run.model}`, reproduction: { kind: 'evidence', path: real, line: Number(it.line) || 0, evidence: it.evidence.slice(0, 300) } };
       if (it.probe && target.url) f.reproduction.probe = { method: 'GET', path: String(it.probe.path || '/') };
-      out.push(f);
+      sliceOut.push(f);
     }
+    if (onSliceFindings) onSliceFindings(sliceOut);
+    else out.push(...sliceOut);
   }
   const sizeCut = run.population.excluded.size;
   const held = run.population.excluded.held;
@@ -2461,16 +2465,27 @@ async function red(targetName, opts) {
   const run = opts.run || newRun(opts);
   const layers = [];
   const modelAsked = target.kind === 'repo' && !opts.noModel;
+  const opened = [];
+  const recordFindings = (list) => {
+    for (const f of list) {
+      const withId = { id: findingId(target.name, f.class, f.path, f.reproduction.evidence || f.reproduction.rule || f.reproduction.package || f.line), target: target.name, status: 'open', openedAt: new Date().toISOString(), ...f };
+      if (run.dryRun) { opened.push(withId); continue; }
+      const { finding, isNew } = saveFinding(withId);
+      if (isNew) {
+        opened.push(finding);
+        appendLedger({ kind: 'opened', id: finding.id, target: target.name, source: finding.source, model: finding.source.startsWith('model:') ? finding.source.slice(6) : finding.source });
+      }
+    }
+  };
   if (target.kind === 'repo') {
     // One walk per red: the static layer and the model layer read the same population.
     const walked = walkTarget(target.path, run.population);
     layers.push(['static', () => staticFindings(target, walked)]);
     if (!opts.noIntel && !opts.noDeps) layers.push(['intel', () => intelFindings(run, target)]);
-    if (modelAsked) layers.push(['model', () => modelFindings(run, target, walked)]);
+    if (modelAsked) layers.push(['model', () => modelFindings(run, target, walked, recordFindings)]);
   }
   if (target.url) layers.push(['live', () => liveFindings(run, target)]);
   const notes = [];
-  const opened = [];
   let stopped = null;
   let indeterminate = false;
   const sentBefore = run.population.sent;
@@ -2478,15 +2493,7 @@ async function red(targetName, opts) {
     try {
       const r = await fn();
       if (r.note) notes.push(`${name}: ${r.note}`);
-      for (const f of r.findings) {
-        const withId = { id: findingId(target.name, f.class, f.path, f.reproduction.evidence || f.reproduction.rule || f.reproduction.package || f.line), target: target.name, status: 'open', openedAt: new Date().toISOString(), ...f };
-        if (run.dryRun) { opened.push(withId); continue; }
-        const { finding, isNew } = saveFinding(withId);
-        if (isNew) {
-          opened.push(finding);
-          appendLedger({ kind: 'opened', id: finding.id, target: target.name, source: finding.source, model: finding.source.startsWith('model:') ? finding.source.slice(6) : finding.source });
-        }
-      }
+      recordFindings(r.findings);
     } catch (e) {
       if (e instanceof Refused || e instanceof BudgetStop) { stopped = e; break; }
       notes.push(`${name}: ${e.message}`);

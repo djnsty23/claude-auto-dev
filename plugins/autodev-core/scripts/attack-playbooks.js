@@ -318,13 +318,18 @@ Usage:
 
 function parseArgs(argv) {
   const out = { cmd: null, radar: null, outFile: null, playbooks: null, stacks: [], maxLive: DEFAULT_MAX_LIVE, maxBytes: DEFAULT_MAX_BYTES, help: false };
+  const needVal = (flag, idx) => {
+    const v = argv[idx];
+    if (v === undefined || v.startsWith('--')) throw new Error(`${flag} requires a value`);
+    return v;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--help' || a === '-h') out.help = true;
-    else if (a === '--radar') out.radar = argv[++i];
-    else if (a === '--out') out.outFile = argv[++i];
-    else if (a === '--playbooks') out.playbooks = argv[++i];
-    else if (a === '--stacks') out.stacks.push(...String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean));
+    else if (a === '--radar') out.radar = needVal(a, ++i);
+    else if (a === '--out') out.outFile = needVal(a, ++i);
+    else if (a === '--playbooks') out.playbooks = needVal(a, ++i);
+    else if (a === '--stacks') out.stacks.push(...String(needVal(a, ++i)).split(',').map((s) => s.trim()).filter(Boolean));
     else if (a === '--max-live') {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 0) throw new Error('--max-live must be a non-negative integer');
