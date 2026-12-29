@@ -65,7 +65,9 @@ function makeServer(defects) {
       if (!defects.noNosniff) res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', defects.weakCsp
         ? "default-src 'self'; script-src 'self' 'unsafe-inline'"
-        : "default-src 'self'; script-src 'nonce-abc123' 'strict-dynamic'");
+        : defects.weakDefaultCsp
+          ? "default-src 'self' 'unsafe-inline'"
+          : "default-src 'self'; script-src 'nonce-abc123' 'strict-dynamic'");
       const next = u.searchParams.get('next');
       if (next && defects.openRedirect) {
         res.writeHead(302, { Location: next });
@@ -182,7 +184,7 @@ async function main() {
     && probe.resolveLocalPath('/ok', 'http://127.0.0.1:3000') !== null);
 
   // 2. Boot local loopback server and test clean + every planted defect.
-  const defects = { idor: false, race: false, headerBypass: false, cors: false, weakCsp: false, noNosniff: false, openRedirect: false, webhook: false };
+  const defects = { idor: false, race: false, headerBypass: false, cors: false, weakCsp: false, weakDefaultCsp: false, noNosniff: false, openRedirect: false, webhook: false };
   const srv = makeServer(defects);
   await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
   const { port } = srv.server.address();
@@ -210,6 +212,7 @@ async function main() {
       ['headerBypass', 'header-auth-bypass'],
       ['cors', 'cors-credential-reflection'],
       ['weakCsp', 'weak-csp-unsafe-inline'],
+      ['weakDefaultCsp', 'weak-csp-unsafe-inline'],
       ['noNosniff', 'missing-nosniff'],
       ['openRedirect', 'open-redirect'],
       ['webhook', 'webhook-signature-bypass'],
@@ -223,6 +226,30 @@ async function main() {
       check(`planted defect "${flag}" triggers exit 1 and class "${expectedClass}"`, r.exitCode === 1 && found,
         `exit=${r.exitCode} classes=${(r.report && r.report.findings || []).map((f) => f.class).join(',')}`);
     }
+
+    // Upfront off-origin path refusal: later invalid path in webhooks stops BEFORE authz sends any request
+    const hitsBefore = srv.getHits();
+    const badLater = buildScenario(baseUrl);
+    badLater.webhooks.push({ path: '//evil.example/hook' });
+    const laterRes = await probe.runScenario(badLater, { env });
+    check('upfront path check refuses later off-origin path with exit 3 and 0 HTTP requests sent',
+      laterRes.exitCode === 3 && srv.getHits() === hitsBefore,
+      `exit=${laterRes.exitCode} deltaHits=${srv.getHits() - hitsBefore}`);
+
+    // Race undeclared role and 0/N successes both return UNVERIFIED (exit 2), never vacuous PASS
+    const undeclRace = await probe.runScenario({
+      baseUrl,
+      roles: { anon: {} },
+      race: [{ path: '/api/credits/redeem', method: 'POST', role: 'missingRole', concurrency: 3, maxAllowedSuccess: 1 }],
+    }, { env });
+    check('race with undeclared role yields exit 2 (UNVERIFIED)', undeclRace.exitCode === 2 && undeclRace.report.population.unverified === 1);
+    const zeroRace = await probe.runScenario({
+      baseUrl,
+      roles: { anon: {} },
+      race: [{ path: '/api/credits/redeem', method: 'POST', role: 'anon', concurrency: 3, maxAllowedSuccess: 1 }],
+    }, { env });
+    check('race where 0/N requests succeed (401) yields exit 2 (UNVERIFIED), not vacuous PASS',
+      zeroRace.exitCode === 2 && zeroRace.report.population.unverified === 1);
 
     // Missing env credential -> exit 2 (UNVERIFIED)
     srv.resetRedeem();

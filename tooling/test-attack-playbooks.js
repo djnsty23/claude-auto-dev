@@ -94,6 +94,11 @@ try {
 
   const badRes = spawnSync(process.execPath, [SCRIPT, 'bogus'], { encoding: 'utf8', windowsHide: true });
   check('CLI unknown command exits 2', badRes.status === 2);
+
+  const badBytes = spawnSync(process.execPath, [SCRIPT, 'select', '--playbooks', pbFile, '--max-bytes', 'abc'], { encoding: 'utf8', windowsHide: true });
+  check('CLI non-numeric --max-bytes exits 2 instead of bypassing cap', badBytes.status === 2);
+  const badLive = spawnSync(process.execPath, [SCRIPT, 'build', '--radar', radarFile, '--out', pbFile, '--max-live', '-1'], { encoding: 'utf8', windowsHide: true });
+  check('CLI negative --max-live exits 2', badLive.status === 2);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

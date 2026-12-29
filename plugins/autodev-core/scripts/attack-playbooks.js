@@ -325,8 +325,15 @@ function parseArgs(argv) {
     else if (a === '--out') out.outFile = argv[++i];
     else if (a === '--playbooks') out.playbooks = argv[++i];
     else if (a === '--stacks') out.stacks.push(...String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean));
-    else if (a === '--max-live') out.maxLive = Number(argv[++i]);
-    else if (a === '--max-bytes') out.maxBytes = Number(argv[++i]);
+    else if (a === '--max-live') {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n) || n < 0) throw new Error('--max-live must be a non-negative integer');
+      out.maxLive = n;
+    } else if (a === '--max-bytes') {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n) || n < 200) throw new Error('--max-bytes must be an integer >= 200');
+      out.maxBytes = n;
+    }
     else if (!out.cmd && !a.startsWith('-')) out.cmd = a;
     else throw new Error(`unknown argument: ${a}`);
   }

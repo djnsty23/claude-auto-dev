@@ -203,6 +203,10 @@ async function probeRace(scenario, base, env, timeout) {
     const url = resolveLocalPath(item.path, base.href);
     if (!url) return { refused: `refused: off-origin or malformed path "${item.path}" in race` };
     const roleName = item.role || 'anon';
+    if (!Object.prototype.hasOwnProperty.call(roles, roleName)) {
+      results.push({ kind: 'race', target: `${method} ${item.path}`, role: roleName, verdict: 'UNVERIFIED', detail: `undeclared role "${roleName}"` });
+      continue;
+    }
     const { headers, missing } = buildRoleHeaders(roles[roleName], env);
     if (missing) {
       results.push({ kind: 'race', target: `${method} ${item.path}`, role: roleName, verdict: 'UNVERIFIED', detail: `env ${missing} is unset` });
@@ -211,17 +215,17 @@ async function probeRace(scenario, base, env, timeout) {
     const n = Math.min(MAX_CONCURRENCY, Math.max(2, Number(item.concurrency) || 5));
     const maxSuccess = Number.isInteger(item.maxAllowedSuccess) ? item.maxAllowedSuccess : 1;
     const replies = await Promise.all(Array.from({ length: n }, () => sendLocal(url, { method, headers, body: item.body, timeout })));
-    if (replies.some((r) => !r.ok)) {
-      results.push({ kind: 'race', target: `${method} ${item.path}`, role: roleName, verdict: 'UNVERIFIED', detail: 'one or more concurrent requests failed to connect' });
-      continue;
-    }
-    const successes = replies.filter((r) => r.status >= 200 && r.status < 300).length;
+    const successes = replies.filter((r) => r.ok && r.status >= 200 && r.status < 300).length;
     if (successes > maxSuccess) {
       results.push({
         kind: 'race', class: 'race-condition-double-spend', severity: 'critical',
         target: `${method} ${item.path}`, role: roleName, verdict: 'FAIL',
         detail: `${successes}/${n} concurrent requests succeeded (max allowed ${maxSuccess})`,
       });
+    } else if (replies.some((r) => !r.ok)) {
+      results.push({ kind: 'race', target: `${method} ${item.path}`, role: roleName, verdict: 'UNVERIFIED', detail: 'one or more concurrent requests failed to connect' });
+    } else if (successes === 0 && !item.allowZeroSuccess) {
+      results.push({ kind: 'race', target: `${method} ${item.path}`, role: roleName, verdict: 'UNVERIFIED', detail: `0/${n} concurrent requests succeeded (endpoint not exercised)` });
     } else {
       results.push({
         kind: 'race', target: `${method} ${item.path}`, role: roleName, verdict: 'PASS',
@@ -259,6 +263,8 @@ async function probeHeaderBypass(scenario, base, timeout) {
           target: `${p} [${hdr}]`, status: r.status, verdict: 'LEAK',
           detail: `unauthenticated request with ${hdr} bypassed protection (HTTP ${r.status}${hit ? ', sensitive marker leaked' : ''})`,
         });
+      } else if (r.status >= 500) {
+        results.push({ kind: 'headerBypass', class: 'header-bypass-server-error', severity: 'medium', target: `${p} [${hdr}]`, status: r.status, verdict: 'FAIL', detail: `unexpected server error HTTP ${r.status}` });
       } else {
         results.push({ kind: 'headerBypass', target: `${p} [${hdr}]`, status: r.status, verdict: 'PASS', detail: `rejected with HTTP ${r.status}` });
       }
@@ -294,10 +300,12 @@ async function probeHeadersAndCors(scenario, base, timeout) {
     if (item && item.checkSecurityHeaders !== false) {
       const csp = r.headers.get('content-security-policy') || '';
       const xcto = (r.headers.get('x-content-type-options') || '').toLowerCase();
-      const scriptSrc = (/script-src\s+([^;]+)/i.exec(csp) || [])[1] || '';
-      const weakInline = /'unsafe-inline'/i.test(scriptSrc) && !/'nonce-|'strict-dynamic'/i.test(scriptSrc);
+      const scriptMatch = /script-src\s+([^;]+)/i.exec(csp);
+      const defaultMatch = /default-src\s+([^;]+)/i.exec(csp);
+      const effectiveScript = (scriptMatch ? scriptMatch[1] : (defaultMatch ? defaultMatch[1] : ''));
+      const weakInline = /'unsafe-inline'/i.test(effectiveScript) && !/'nonce-|'strict-dynamic'/i.test(effectiveScript);
       if (weakInline) {
-        results.push({ kind: 'headersAndCors', class: 'weak-csp-unsafe-inline', severity: 'medium', target: `${p} [CSP]`, status: r.status, verdict: 'FAIL', detail: 'CSP script-src allows static unsafe-inline without nonce/strict-dynamic' });
+        results.push({ kind: 'headersAndCors', class: 'weak-csp-unsafe-inline', severity: 'medium', target: `${p} [CSP]`, status: r.status, verdict: 'FAIL', detail: 'CSP script-src/default-src allows static unsafe-inline without nonce/strict-dynamic' });
       } else {
         results.push({ kind: 'headersAndCors', target: `${p} [CSP]`, status: r.status, verdict: 'PASS', detail: csp ? 'CSP script-src has no bare unsafe-inline' : 'no unsafe-inline script CSP detected' });
       }
@@ -365,12 +373,34 @@ async function probeWebhooks(scenario, base, timeout) {
           target: `${p} [${label}]`, status: r.status, verdict: 'FAIL',
           detail: `webhook accepted ${label} POST with HTTP ${r.status}`,
         });
+      } else if (r.status >= 500) {
+        results.push({ kind: 'webhook', class: 'webhook-server-error', severity: 'medium', target: `${p} [${label}]`, status: r.status, verdict: 'FAIL', detail: `webhook returned HTTP ${r.status} on ${label} POST` });
       } else {
         results.push({ kind: 'webhook', target: `${p} [${label}]`, status: r.status, verdict: 'PASS', detail: `rejected ${label} POST with HTTP ${r.status}` });
       }
     }
   }
   return { results };
+}
+
+/** Pre-validates every declared probe path before any HTTP request is sent. */
+function validateScenarioPaths(scenario, baseHref) {
+  const sections = [
+    ['authz', scenario.authz],
+    ['race', scenario.race],
+    ['headerBypass', scenario.headerBypass],
+    ['headersAndCors', scenario.headersAndCors],
+    ['webhooks', scenario.webhooks],
+  ];
+  for (const [name, list] of sections) {
+    for (const item of Array.isArray(list) ? list : []) {
+      const p = typeof item === 'string' ? item : (item && item.path);
+      if (!resolveLocalPath(p, baseHref)) {
+        return `refused: off-origin or malformed path "${p}" in ${name}`;
+      }
+    }
+  }
+  return null;
 }
 
 /** Runs a full local active security probe scenario object. */
@@ -381,6 +411,8 @@ async function runScenario(scenario, { env = process.env, timeout = 10000 } = {}
   const baseCheck = validateLoopbackBase(scenario.baseUrl);
   if (baseCheck.error) return { exitCode: baseCheck.code, error: baseCheck.error };
   const base = baseCheck.url;
+  const pathErr = validateScenarioPaths(scenario, base.href);
+  if (pathErr) return { exitCode: EXIT.refused, error: pathErr };
 
   const allResults = [];
   const runners = [
