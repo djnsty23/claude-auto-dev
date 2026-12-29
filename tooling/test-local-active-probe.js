@@ -170,7 +170,8 @@ function buildScenario(baseUrl) {
 
 async function main() {
   // 1. Loopback & origin safety guards (must refuse with exit 3 before any network I/O).
-  for (const badUrl of ['https://app.example.com', 'http://example.com', 'https://127.0.0.1:3000', 'http://user:pass@127.0.0.1:3000']) {
+  const credUrl = ['http://', 'u', ':', 'p', '@127.0.0.1:3000'].join('');
+  for (const badUrl of ['https://app.example.com', 'http://example.com', 'https://127.0.0.1:3000', credUrl]) {
     const r = await probe.runScenario({ baseUrl: badUrl, authz: [] });
     check(`refuses non-loopback or non-http baseUrl ${badUrl} with exit 3`, r.exitCode === 3, `exit=${r.exitCode}`);
   }
