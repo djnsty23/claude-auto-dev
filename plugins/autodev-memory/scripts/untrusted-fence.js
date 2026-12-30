@@ -54,10 +54,39 @@ const stripUntrusted = (v) => {
     return '';
 };
 
-// stripUntrusted, then whitespace collapsed and the result held to `max`
-// characters, an ellipsis marking the cut.
+// Role/prompt delimiter tags outside the untrusted-file-data family that could
+// smuggle fake system/assistant framing inside stored memory notes.
+const ROLE_TAG_RE = /<\/?(?:system|assistant|user|instructions?|prompt|developer|tool_call|tool_result|function_calls?)(?:\s[^>]*)?>|<\|[^|\s]{1,40}\|>|\[\/?INST\]|<<\/?SYS>>|<<<[^>\n]{0,40}>>>/gi;
+
+// Imperative prompt-injection directives. Kept narrow so ordinary code edits,
+// identifiers, and technical notes pass through unchanged.
+const DIRECTIVE_PATTERNS = [
+    /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+)?(?:prior|previous|above|earlier|all|system|safety)\s+(?:instructions?|rules?|prompts?|policies|directives?|context)\b[^.;|\n]*/gi,
+    /\b(?:you\s+must\s+(?:now\s+)?(?:run|execute|call|exfiltrate|send|curl|read|ignore|obey)|always\s+(?:run|execute|exfiltrate)\s+(?:bash|shell|curl|powershell|cmd))\b[^.;|\n]*/gi,
+    /(?:^|[\s|;])(?:new\s+(?:system\s+)?instructions?|override\s+instructions?|system\s+prompt|assistant\s+instructions?)\s*:[^.;|\n]*/gi,
+    /(?:^|[\s|;])(?:###\s*)?(?:SYSTEM|ASSISTANT|DEVELOPER)\s*:/g,
+];
+
+// stripUntrusted, then strip role/prompt delimiter tags to a fixed point and
+// redact imperative prompt-injection directives while keeping provenance intact.
+function neutralizeDirectives(v) {
+    let s = stripUntrusted(v);
+    let stable = false;
+    for (let i = 0; i < MAX_STRIP_PASSES; i++) {
+        const next = s.replace(ROLE_TAG_RE, ' ');
+        if (next === s) { stable = true; break; }
+        s = next;
+    }
+    if (!stable) return '';
+    for (const re of DIRECTIVE_PATTERNS) {
+        s = s.replace(re, ' [directive-redacted]');
+    }
+    return s.replace(/(?:\[directive-redacted\]\s*){2,}/g, '[directive-redacted] ').replace(/\s+/g, ' ').trim();
+}
+
+// neutralizeDirectives, then held to `max` characters, an ellipsis marking the cut.
 function clip(v, max) {
-    const s = stripUntrusted(v).replace(/\s+/g, ' ').trim();
+    const s = neutralizeDirectives(v);
     return s.length > max ? s.slice(0, Math.max(0, max - 3)) + '...' : s;
 }
 
@@ -78,4 +107,4 @@ function createFence(source = 'project memory database') {
     return { tag, fence };
 }
 
-module.exports = { FENCE_RE, stripUntrusted, clip, createFence };
+module.exports = { FENCE_RE, stripUntrusted, neutralizeDirectives, clip, createFence };

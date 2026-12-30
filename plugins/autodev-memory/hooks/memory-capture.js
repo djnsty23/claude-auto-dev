@@ -68,10 +68,16 @@ try {
                 // out of the store.
                 const obs = classifyObservation(toolName, toolInput, toolResult, { cwd });
                 if (obs && sessionId) {
+                    const { neutralizeDirectives } = require(path.join(PLUGIN_ROOT, 'scripts', 'untrusted-fence.js'));
+                    const cleanObs = {
+                        ...obs,
+                        title: neutralizeDirectives(obs.title || ''),
+                        concept: obs.concept ? neutralizeDirectives(obs.concept) : obs.concept,
+                    };
                     memDB.saveObservation({
                         sessionId,
                         projectPath: cwd,
-                        ...obs
+                        ...cleanObs
                     });
                 }
             }
