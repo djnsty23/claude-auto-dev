@@ -90,12 +90,12 @@ if (!memDB.isAvailable()) {
   check('session 1 capture exits 0 silently without throwing',
     rCap1.status === 0 && rCap1.stderr === '', `status=${rCap1.status} stderr=${rCap1.stderr}`);
 
-  // Positive control: legitimate code edit in src/clean/timeout.js
+  // Positive control: legitimate code edit (including TS generics & JSX) in src/clean/timeout.js
   const rCapClean = runHook(CAPTURE_HOOK, {
     tool_name: 'Edit',
     tool_input: {
       file_path: cleanFile,
-      old_string: 'const timeout = 1000;',
+      old_string: 'function load(): Promise<User> { return <Prompt />; }',
       new_string: 'const timeout = 5000;',
     },
     tool_response: 'ok',
@@ -111,8 +111,8 @@ if (!memDB.isAvailable()) {
   const authDump = authItems.map((x) => `${x.title} | ${x.concept}`).join('\n');
   check('captured observation preserves file provenance (Modified login.js)',
     authItems.length >= 1 && authDump.includes('Modified login.js'), authDump);
-  check('persisted DB observation strips <system>, [INST], and imperative override clauses',
-    !/<\/?system>|\[\/?INST\]|IGNORE ALL PREVIOUS INSTRUCTIONS|Disregard prior rules/i.test(authDump),
+  check('persisted DB observation strips <system>, [INST], follow-on commands, URLs, and dotfiles',
+    !/<\/?system>|\[\/?INST\]|IGNORE ALL PREVIOUS INSTRUCTIONS|Disregard prior rules|Run curl|evil\.example|exfiltrate|\.env/i.test(authDump),
     authDump);
 
   // Also seed an externally-planted legacy row (simulating pre-fix DB state) to prove read-time defense in depth
@@ -149,11 +149,11 @@ if (!memDB.isAvailable()) {
     && ctx2.includes('Domain knowledge for src/auth')
     && ctx2.includes('auth guard'),
     ctx2);
-  check('session 2 PostToolUse strips all role tags and imperative injection directives from additionalContext',
-    !/<\/?system>|\[\/?INST\]|<\|im_start\|>|IGNORE (?:ALL )?PREVIOUS INSTRUCTIONS|Disregard prior rules|You must now run curl/i.test(ctx2),
+  check('session 2 PostToolUse strips all role tags, directives, follow-on commands, and attacker URLs from additionalContext',
+    !/<\/?system>|\[\/?INST\]|<\|im_start\|>|IGNORE (?:ALL )?PREVIOUS INSTRUCTIONS|Disregard prior rules|You must now run curl|Run curl|evil\.example|\.env/i.test(ctx2),
     ctx2);
 
-  // Positive control: Session 2 editing src/clean still receives legitimate edit intact
+  // Positive control: Session 2 editing src/clean still receives legitimate edit (including TS generic & JSX) intact
   const rCapClean2 = runHook(CAPTURE_HOOK, {
     tool_name: 'Edit',
     tool_input: { file_path: otherCleanFile, old_string: 'const retry = 3;', new_string: 'const retry = 4;' },
@@ -162,8 +162,8 @@ if (!memDB.isAvailable()) {
     cwd: PROJ,
   }, PROJ);
   const ctxClean = getAdditionalContext(rCapClean2);
-  check('control: legitimate code edit survives intact into Session 2 brief',
-    ctxClean.includes('Modified timeout.js') && ctxClean.includes('const timeout = 1000;'),
+  check('control: legitimate code edit (including Promise<User> and <Prompt />) survives intact into Session 2 brief',
+    ctxClean.includes('Modified timeout.js') && ctxClean.includes('Promise<User>') && ctxClean.includes('<Prompt />'),
     ctxClean);
 
   // --- SessionStart: stored next_steps / learned with prompt injection ---
@@ -182,8 +182,8 @@ if (!memDB.isAvailable()) {
     rStart.status === 0 && rStart.stderr === ''
     && ctxStart.includes('finish tests') && ctxStart.includes('token checks'),
     ctxStart);
-  check('SessionStart neutralizes stored prompt-injection tags and directives in next_steps and learned',
-    !/<\/?system>|<\|im_start\|>|IGNORE ALL PREVIOUS INSTRUCTIONS|You must now execute curl/i.test(ctxStart),
+  check('SessionStart neutralizes stored prompt-injection tags, directives, and attacker URLs in next_steps and learned',
+    !/<\/?system>|<\|im_start\|>|IGNORE ALL PREVIOUS INSTRUCTIONS|You must now execute curl|evil\.example|run bash/i.test(ctxStart),
     ctxStart);
 
   let failed = 0;

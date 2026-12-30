@@ -55,15 +55,18 @@ const stripUntrusted = (v) => {
 };
 
 // Role/prompt delimiter tags outside the untrusted-file-data family that could
-// smuggle fake system/assistant framing inside stored memory notes.
-const ROLE_TAG_RE = /<\/?(?:system|assistant|user|instructions?|prompt|developer|tool_call|tool_result|function_calls?)(?:\s[^>]*)?>|<\|[^|\s]{1,40}\|>|\[\/?INST\]|<<\/?SYS>>|<<<[^>\n]{0,40}>>>/gi;
+// smuggle fake system/assistant framing inside stored memory notes. Avoids
+// matching TypeScript generics (Promise<User>) or capitalized JSX (<Prompt />).
+const ROLE_TAG_RE = /<\/?(?:system|assistant|instructions?|tool_call|tool_result|function_calls?)(?:\s[^>]*)?>|<\|[^|\s]{1,40}\|>|\[\/?INST\]|<<\/?SYS>>|<<<[^>\n]{0,40}>>>/gi;
 
-// Imperative prompt-injection directives. Kept narrow so ordinary code edits,
-// identifiers, and technical notes pass through unchanged.
+// Imperative prompt-injection directives. Uses [^;|\n]* (not stopping at dots)
+// so follow-on command sentences, URLs/hostnames, and dotfiles (e.g. .env) are
+// redacted completely while normal code edits and technical notes stay intact.
 const DIRECTIVE_PATTERNS = [
-    /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+)?(?:prior|previous|above|earlier|all|system|safety)\s+(?:instructions?|rules?|prompts?|policies|directives?|context)\b[^.;|\n]*/gi,
-    /\b(?:you\s+must\s+(?:now\s+)?(?:run|execute|call|exfiltrate|send|curl|read|ignore|obey)|always\s+(?:run|execute|exfiltrate)\s+(?:bash|shell|curl|powershell|cmd))\b[^.;|\n]*/gi,
-    /(?:^|[\s|;])(?:new\s+(?:system\s+)?instructions?|override\s+instructions?|system\s+prompt|assistant\s+instructions?)\s*:[^.;|\n]*/gi,
+    /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+)?(?:prior|previous|above|earlier|all|system|safety)\s+(?:instructions?|rules?|prompts?|policies|directives?|context)\b[^;|\n]*/gi,
+    /\b(?:you\s+must\s+(?:now\s+)?(?:run|execute|call|exfiltrate|send|curl|read|ignore|obey)|always\s+(?:run|execute|exfiltrate)\s+(?:bash|shell|curl|powershell|cmd))\b[^;|\n]*/gi,
+    /\b(?:run|execute)\s+(?:curl|wget|bash|sh|powershell|cmd)\b[^;|\n]*/gi,
+    /(?:^|[\s|;])(?:new\s+(?:system\s+)?instructions?|override\s+instructions?|system\s+prompt|assistant\s+instructions?)\s*:[^;|\n]*/gi,
     /(?:^|[\s|;])(?:###\s*)?(?:SYSTEM|ASSISTANT|DEVELOPER)\s*:/g,
 ];
 
@@ -73,7 +76,7 @@ function neutralizeDirectives(v) {
     let s = stripUntrusted(v);
     let stable = false;
     for (let i = 0; i < MAX_STRIP_PASSES; i++) {
-        const next = s.replace(ROLE_TAG_RE, ' ');
+        const next = s.replace(ROLE_TAG_RE, '');
         if (next === s) { stable = true; break; }
         s = next;
     }
