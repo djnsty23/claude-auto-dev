@@ -429,6 +429,24 @@
     },
     {
       "plugin": "autodev-core",
+      "name": "qa-playtest",
+      "invocable": true,
+      "status": "proposed",
+      "evidence": {
+        "fires30d": {
+          "model": 0,
+          "typed": 0,
+          "preload": 0
+        },
+        "lastFired": null,
+        "listingBytes": null
+      },
+      "disposition": "retain",
+      "drill": false,
+      "reason": "New on 2026-12-31. Interactive Playwright behavioral playtest engine covering cold-start journeys, dead clicks, click-fatigue budgets, timer stalls, orphan overlays, chaos fuzzing, and the Owner-Eyes QA rubric. Complements unslop (static DOM layout) and design-review (review ledger)."
+    },
+    {
+      "plugin": "autodev-core",
       "name": "reflect",
       "invocable": true,
       "status": "proposed",
