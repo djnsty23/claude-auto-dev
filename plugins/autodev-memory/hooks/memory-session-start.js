@@ -43,7 +43,7 @@ const context = [];
 // It is loaded inside the try below: without it nothing untrusted is printed.
 // ---------------------------------------------------------------------------
 try {
-    const { stripUntrusted: safe, createFence } = require(path.join(PLUGIN_ROOT, 'scripts', 'untrusted-fence.js'));
+    const { neutralizeDirectives: safe, createFence } = require(path.join(PLUGIN_ROOT, 'scripts', 'untrusted-fence.js'));
     const { fence } = createFence('project memory database');
     const memDbPath = path.join(PLUGIN_ROOT, 'scripts', 'memory-db.js');
     if (fs.existsSync(memDbPath)) {

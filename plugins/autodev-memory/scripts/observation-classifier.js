@@ -30,6 +30,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { stringifyPrivate } = require('./private-redaction');
+const { neutralizeDirectives } = require('./untrusted-fence');
 
 const VALID_TYPES = ['decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change'];
 
@@ -118,10 +119,10 @@ function classifyObservation(toolName, toolInput, toolResult, context) {
     const filePath = (toolInput && (toolInput.file_path || toolInput.path)) || '';
     if (typeof filePath !== 'string' || !isProjectFile(filePath, cwd)) return null;
 
-    const fileName = path.basename(filePath);
-    const shown = cwd && path.isAbsolute(filePath)
+    const fileName = neutralizeDirectives(path.basename(filePath));
+    const shown = neutralizeDirectives(cwd && path.isAbsolute(filePath)
         ? path.relative(projectRoot(cwd), realpathOr(filePath)).replace(/\\/g, '/')
-        : filePath;
+        : filePath);
 
     if (toolName === 'Write') {
         return {
@@ -132,8 +133,8 @@ function classifyObservation(toolName, toolInput, toolResult, context) {
         };
     }
 
-    const oldStr = String((toolInput && toolInput.old_string) || '').slice(0, 80);
-    const newStr = String((toolInput && toolInput.new_string) || '').slice(0, 80);
+    const oldStr = neutralizeDirectives((toolInput && toolInput.old_string) || '').slice(0, 80);
+    const newStr = neutralizeDirectives((toolInput && toolInput.new_string) || '').slice(0, 80);
     return {
         type: 'change',
         title: `Modified ${fileName}`,
