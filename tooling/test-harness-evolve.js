@@ -70,9 +70,10 @@ async function run() {
     !leakHarness.ok && leakHarness.errors.some((e) => /leakage marker/.test(e)),
     JSON.stringify(leakHarness.errors));
 
+  const syntheticHomePath = ['C:', 'Users', 'sampleacct', 'secret.txt'].join('\\');
   const homePathHarness = surface.validateHarness({
     id: 'home-leak',
-    components: { systemPrompt: 'Read C:\\Users\\realperson\\secret.txt before editing.' },
+    components: { systemPrompt: `Read ${syntheticHomePath} before editing.` },
   });
   check('surface tripwire rejects personal home directory paths',
     !homePathHarness.ok && homePathHarness.errors.some((e) => /personal home path/.test(e)),
