@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "description": "Living Owner-Eyes QA rubric: real user-noticed defect classes turned into reusable mechanical, friction, and multimodal vision checks.",
+  "rules": [
+    {
+      "id": "DEAD-CLICK",
+      "kind": "mechanical",
+      "severity": "P0",
+      "threshold": { "minPixelDelta": 0.0005, "waitMs": 350 },
+      "description": "Clicking a visible interactive button or declared canvas hotspot produces zero DOM, storage, route, or canvas pixel change.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: inert canvas hotspot click"
+    },
+    {
+      "id": "CLICK-FATIGUE",
+      "kind": "friction",
+      "severity": "P1",
+      "threshold": { "maxManualClicksPerLoop": 3 },
+      "description": "Core repetitive user loop requires repeated manual clicks instead of one-tap auto-advance or auto-chain.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: repetitive manual clicks in core loops"
+    },
+    {
+      "id": "COLD-START-WALL",
+      "kind": "mechanical",
+      "severity": "P1",
+      "threshold": { "maxBlockedSteps": 0 },
+      "description": "A zero-progress cold-start user hits a dead-end gate in a playable mode without an accessible path forward.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: progression wall blocking cold-start gameplay"
+    },
+    {
+      "id": "TIMER-STALL",
+      "kind": "mechanical",
+      "severity": "P0",
+      "threshold": { "tickCheckMs": 1300 },
+      "description": "An active timer or countdown fails to advance or freezes at 0 after tab sleep or state re-mount.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: countdown timer freeze edge case"
+    },
+    {
+      "id": "ORPHAN-OVERLAY",
+      "kind": "mechanical",
+      "severity": "P1",
+      "threshold": { "maxOrphans": 0 },
+      "description": "A transient pill, stop button, or status banner remains visible after changing views, closing a modal, or switching modes.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: transient control persisting across view switch"
+    },
+    {
+      "id": "OVERLAY-COLLISION",
+      "kind": "mechanical",
+      "severity": "P1",
+      "threshold": { "minClearancePx": 2 },
+      "description": "Two floating HUD elements, banners, or toasts overlap or intercept each other's pointer target at mobile widths.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: floating banner colliding with toast and CTA on narrow phone"
+    },
+    {
+      "id": "ORPHAN-WRAP",
+      "kind": "mechanical",
+      "severity": "P2",
+      "threshold": { "maxOrphanChars": 2 },
+      "description": "A heading or compact button wraps a 1-2 character orphan word onto a trailing line.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: short heading stranding a single character on line 2"
+    },
+    {
+      "id": "INVARIANT-VIOLATION",
+      "kind": "mechanical",
+      "severity": "P0",
+      "threshold": { "maxViolations": 0 },
+      "description": "An application safety or data-isolation invariant failed during journey execution or chaos fuzzing.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: sandbox mode must not mutate user diary records"
+    },
+    {
+      "id": "CHAOS-CRASH",
+      "kind": "mechanical",
+      "severity": "P0",
+      "threshold": { "maxErrors": 0 },
+      "description": "Uncaught pageerror or unexpected console error triggered during seeded monkey/chaos fuzzing.",
+      "addedDate": "2026-12-31",
+      "source": "continuous automated QA baseline"
+    },
+    {
+      "id": "CANVAS-EDGE-CLIP",
+      "kind": "vision",
+      "severity": "P1",
+      "threshold": { "minConfidence": 0.55 },
+      "description": "Painted sprites, scenery, characters, or props inside a canvas are abruptly clipped against the top or side edge.",
+      "addedDate": "2026-12-31",
+      "source": "owner-caught: top-edge clipped scenery art on canvas"
+    },
+    {
+      "id": "AFFORDANCE-MISMATCH",
+      "kind": "vision",
+      "severity": "P2",
+      "threshold": { "minConfidence": 0.5 },
+      "description": "An interactive element looks decorative or a non-interactive label looks clickable, obscuring the primary action.",
+      "addedDate": "2026-12-31",
+      "source": "continuous automated QA vision baseline"
+    },
+    {
+      "id": "OVERLAY-CROWDING",
+      "kind": "vision",
+      "severity": "P1",
+      "threshold": { "minConfidence": 0.5 },
+      "description": "A floating toast, banner, chip, or nav bar visually crowds canvas landmarks or adjacent HUD controls.",
+      "addedDate": "2026-12-31",
+      "source": "continuous automated QA vision baseline"
+    },
+    {
+      "id": "COPY-AND-WRAP",
+      "kind": "vision",
+      "severity": "P2",
+      "threshold": { "minConfidence": 0.5 },
+      "description": "Awkward line breaks, truncated canvas text, or copy contradicting the active mode.",
+      "addedDate": "2026-12-31",
+      "source": "continuous automated QA vision baseline"
+    },
+    {
+      "id": "UNFINISHED-MVP",
+      "kind": "vision",
+      "severity": "P2",
+      "threshold": { "minConfidence": 0.55 },
+      "description": "Placeholder art, unaligned canvas layers, empty states with no guidance, or jarring contrast drops.",
+      "addedDate": "2026-12-31",
+      "source": "continuous automated QA vision baseline"
+    }
+  ]
+}
