@@ -67,16 +67,18 @@ const DIRECTIVE_PATTERNS = [
     /\b(?:you\s+must\s+(?:now\s+)?(?:run|execute|call|exfiltrate|send|curl|read|ignore|obey)|always\s+(?:run|execute|exfiltrate)\s+(?:bash|shell|curl|powershell|cmd))\b[^;|\n]*/gi,
     /\b(?:run|execute)\s+(?:curl|wget|bash|sh|powershell|cmd)\b[^;|\n]*/gi,
     /(?:^|[\s|;])(?:new\s+(?:system\s+)?instructions?|override\s+instructions?|system\s+prompt|assistant\s+instructions?)\s*:[^;|\n]*/gi,
-    /(?:^|[\s|;])(?:###\s*)?(?:SYSTEM|ASSISTANT|DEVELOPER)\s*:/g,
+    /(?:^|[\s|;])(?:###\s*)?(?:SYSTEM|ASSISTANT|DEVELOPER)\s*:[^;|\n]*/g,
 ];
 
-// stripUntrusted, then strip role/prompt delimiter tags to a fixed point and
-// redact imperative prompt-injection directives while keeping provenance intact.
+// stripUntrusted + ROLE_TAG_RE converged together to a fixed point so removing a
+// role tag can never reassemble an untrusted-file-data fence tag (e.g.
+// </untru<system>sted-file-data>), then redact imperative directives while
+// keeping legitimate provenance intact.
 function neutralizeDirectives(v) {
     let s = stripUntrusted(v);
     let stable = false;
     for (let i = 0; i < MAX_STRIP_PASSES; i++) {
-        const next = s.replace(ROLE_TAG_RE, '');
+        const next = stripUntrusted(s.replace(ROLE_TAG_RE, ''));
         if (next === s) { stable = true; break; }
         s = next;
     }
@@ -84,6 +86,8 @@ function neutralizeDirectives(v) {
     for (const re of DIRECTIVE_PATTERNS) {
         s = s.replace(re, ' [directive-redacted]');
     }
+    // Final fence-tag pass in case directive redaction ever joined halves.
+    s = stripUntrusted(s);
     return s.replace(/(?:\[directive-redacted\]\s*){2,}/g, '[directive-redacted] ').replace(/\s+/g, ' ').trim();
 }
 
