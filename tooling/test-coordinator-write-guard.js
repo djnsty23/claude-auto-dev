@@ -1794,7 +1794,7 @@ const verdicts = {};
         'npx vitest run -c vitest.config.ts src/push.test.ts', 'cd . && npx playwright test -c playwright.config.ts tests/push.spec.ts',
         'npx eslint -c eslint.config.mjs src/lib/push.ts', 'npx prettier -c src/push.ts', 'npm test -- -c vitest.config.ts push',
         'npx webpack -c webpack.config.js --env push', 'npx -p jest jest -c jest.config.js push', 'npm exec -- jest -c a.js push', 'python script -c push',
-        'git subtree push --prefix=d origin gh-pages', 'cd "' + main + '" && npm run dev & git push', 'cd "' + main + '" && npm test || true & git push -u origin HEAD',
+        'git subtree push --prefix=d origin gh-pages', 'git subtree push -P main origin claude/x', 'git subtree push origin claude/x --prefix main', 'git subtree --prefix=d push origin main:claude/x', 'cd "' + main + '" &&\nnpm run dev &\ngit push', 'npx --loglevel silent -c "npm test"; git push origin claude/x', 'cd "' + main + '" && npm run dev & git push', 'cd "' + main + '" && npm test || true & git push -u origin HEAD',
         'npm run dev & git push origin claude/x', 'git checkout claude/w -- && git push', 'git push --repo=origin claude/x', 'echo git-push; git push origin claude/x',
         // Variables that do not reach git, or only leave a config file out.
         'git_dir=$(git rev-parse --git-dir); cat "$git_dir/HEAD"; git push -u origin claude/x',
@@ -1802,12 +1802,14 @@ const verdicts = {};
         'export GIT_CONFIG_NOSYSTEM=1; git push origin claude/x', 'export GIT_CONFIG_GLOBAL=/dev/null; git push origin claude/x',
         'GIT_CONFIG_NOSYSTEM=1 git push origin claude/x',
         // A folder that is not there, one that the command leaves again, and a block that is over.
-        'if [ -d build ]; then cd build && ls; fi; git push origin HEAD', 'for d in a b; do cd pkgs/$d; npm test; cd -; done; git push -u origin HEAD',
+        'if [ -d build ]; then cd build && ls; fi; git push origin HEAD', 'if [ -d sub ]; then cd sub; fi; mkdir -p sub; ' + 'echo x; '.repeat(3000) + 'git push origin claude/x', 'for d in a b; do cd pkgs/$d; npm test; cd -; done; git push -u origin HEAD',
         'cd "' + main + '"; git log -1; cd -; git push', 'if [ -n "$X" ]; then cd "' + feature + '"; else cd "' + feature + '"; fi; git push',
         'git config branch.claude/w.remote origin && git config branch.claude/w.merge refs/heads/claude/w && git push',
     ];
 
-    blocked['a string for a shell, behind its own options'] = ['npx -c "git push origin main"', 'npx -p foo -c "git push origin main"', 'npm exec -c "git push origin main"',
+    blocked['a subtree push, options anywhere'] = ['git subtree push origin main --prefix d', 'git subtree push --prefix=d origin HEAD:main', 'git subtree push --prefix=d origin main --squash',
+        'git subtree --prefix=d push origin +refs/heads/main', 'git subtree push -P d origin master'];
+    blocked['a string for a shell, behind its own options'] = ['npx --loglevel silent -c "git push origin main"', 'npx -p npx -p npx -c "git push origin main"', 'npx -c "git push origin main"', 'npx -p foo -c "git push origin main"', 'npm exec -c "git push origin main"',
         'npm x --package foo --call="git push origin main"', 'runuser -u bob -c "git push origin main"', 'su bob -c "git push origin main"', 'script -q -c "git push origin main" /dev/null'];
     blocked['a variable that reaches git'] = ['export GIT_DIR=/x/.git; git push origin claude/x', 'GIT_DIR=/x/.git; export GIT_DIR; git push origin claude/x',
         'declare -x GIT_WORK_TREE=/x; git push origin claude/x', 'set -a; GIT_DIR=/x/.git; git push origin claude/x', 'export GIT_CONFIG_GLOBAL=/x/cfg; git push origin claude/x'];
@@ -1815,7 +1817,7 @@ const verdicts = {};
         'git subtree push --prefix=d origin refs/heads/main', 'git-send-pack origin main', '/usr/lib/git-core/git-push origin main',
         'echo "git send-pack origin main" > p.sh; bash p.sh', 'git checkout main -- && git push', 'git switch main -- && git push'];
     blocked['a folder that a background command had'] = ['cd "' + main + '"; cd "' + feature + '" && npm run dev & git push', 'cd "' + main + '" && git push &',
-        'cd "' + main + '" && (git push) &', 'cd "' + main + '" && npm test && git push & wait'];
+        'cd "' + main + '" && (git push) &', 'cd "' + main + '" && ( (git push) ) &', 'cd "' + main + '" && ( ( (git push) ); (ls) ) &', 'cd "' + feature + '" &&\nnpm run dev & cd "' + main + '" &&\n\ngit push', 'cd "' + main + '"; cd "' + feature + '" &&\nnpm run dev &\ngit push', 'cd "' + main + '" && npm test && git push & wait'];
     blocked['a folder that is only possible'] = ['if [ -n "$X" ]; then cd "' + main + '"; fi; git push', 'for d in a; do cd "' + main + '"; done; git push',
         'if [ -n "$X" ]; then cd "' + main + '"; else cd "' + feature + '"; fi; git push', 'cd "' + main + '"; cd "' + feature + '"; cd -; git push',
         'if true; then git clone u fresh; cd fresh; fi; git push', 'for d in a; do cd $d; git push; done',
@@ -1871,6 +1873,19 @@ const verdicts = {};
         run({ payload: bash('if true; then cd "' + homeDir + '"; git commit -m x; fi', { cwd: onFeature }) }));
     expectSilentAllow('O. a folder change in a subshell stays there for the coordinator',
         run({ payload: bash('X="$(cd / && pwd)"; git commit -m x', { cwd: HOME_REPO }) }));
+    {
+        // Each block can double the folders. Past the limit a write is refused, and in time.
+        const blocks = (n, end) => Array.from({ length: n }, (_, i) => 'if a; then cd "$d' + i + '"; fi; ').join('') + end;
+        const t = Date.now();
+        const r = run({ payload: bash(blocks(400, 'git commit -m x'), { cwd: HOME_REPO }) });
+        check('O. a coordinator write in too many possible folders is refused in time', r.exit === 2 && /too many possible folders/.test(r.stderr) && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms');
+        expectSilentAllow('O. a coordinator command without a write is not', run({ payload: bash(blocks(400, 'git status'), { cwd: HOME_REPO }) }));
+        const s = drive(blocks(400, 'git push origin claude/x'));
+        check('O. a push in too many possible folders is refused', s.exit === 2 && /too many folders/.test(s.stderr), 'exit ' + s.exit);
+        const u = Date.now();
+        const v = drive(blocks(4, 'git checkout claude/w; '.repeat(2000) + 'git push origin claude/x'));
+        check('O. so are too many commands in several folders, in time', v.exit === 2 && /too many folders/.test(v.stderr) && Date.now() - u < 3000, 'exit ' + v.exit + ' in ' + (Date.now() - u) + ' ms');
+    }
     expectSilentAllow('O. a folder that is not there does not move the coordinator',
         run({ payload: bash('if [ -d ../nope ]; then cd ../nope; fi; git commit -m x', { cwd: HOME_REPO }) }));
     {
@@ -1914,6 +1929,12 @@ const verdicts = {};
         ['repeated wrappers', 'env -C a '.repeat(5000) + 'git '.repeat(5000) + 'push origin claude/x'],
         ['runner words', 'npm '.repeat(20000) + '; ' + 'su '.repeat(20000) + '; git push origin claude/x'],
         ['blocks', 'if true; then cd .; fi; '.repeat(3000) + 'git push origin claude/x'],
+        ['blocks for a missing folder', 'if true; then cd zz; fi; '.repeat(6000) + 'git push origin claude/x'],
+        ['blocks for many missing folders', Array.from({ length: 4000 }, (_, i) => 'if true; then cd zz' + i + '; fi; ').join('') + 'git push origin claude/x'],
+        ['nested blocks', 'if true; then cd zz; '.repeat(3000) + 'fi; '.repeat(3000) + 'git push origin claude/x'],
+        ['runner options', 'npx -p '.repeat(40000) + '; ' + 'npm -w '.repeat(20000) + '; git push origin claude/x'],
+        ['script words', 'echo ' + 'script '.repeat(40000) + '; git push origin claude/x'],
+        ['subshells in the background', '('.repeat(500) + 'a' + ' &)'.repeat(500) + ' & git push origin claude/x'],
         ['git words as text', 'echo ' + 'git '.repeat(30000) + '; git push origin claude/x']]) {
         const t = Date.now();
         const r = drive(c);
