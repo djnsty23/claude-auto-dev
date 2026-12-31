@@ -385,7 +385,7 @@
     "test-hooks-profile.js": {
       "isolation": "serial",
       "reason": "audit 2026-12-08: profile: runs plugin code without overriding HOME, USERPROFILE or CLAUDE_CONFIG_DIR. Ambiguous or shared side effects run alone",
-      "sha256": "98318e49c5bac28cf04677ecc4da814f6432e60cb1f00cf57bbb1b5e25f6e2ba"
+      "sha256": "bdf46c1c79f00113f480d1aa80caa8166d766e68d34c23ab63811f53a306f3cd"
     },
     "test-idle-with-queue.js": {
       "isolation": "parallel",
