@@ -1211,7 +1211,93 @@ function isGitPush(seg) {
  *  words before `push`. `list.push(x)` and "then push it" are not. */
 const writesPush = (text) => /(?:\bgit\b|[$`]|%s)\S*(?:\s+\S+){0,12}?\s+(?:push|send-pack)\b/
     .test(unescapeWord(unwrap(text)).replace(/["',\[\]()]/g, ' ').replace(/\.push\b/g, ''));
-const saysPush = (text) => PUSH_WORD.test(unescapeWord(unwrap(text)).replace(/["']/g, ''));
+/** Characters written as hex or octal, which 'printf' and $'...' turn into text. */
+const decodeEscapes = (text) => (!text.includes('\\') ? text
+    : text.replace(/\\(?:x([0-9a-f]{1,2})|0?([0-7]{3}))/gi, (_, x, o) => String.fromCharCode(parseInt(x || o, x ? 16 : 8))));
+const saysPush = (text) => {
+    const plain = unescapeWord(unwrap(text)).replace(/["']/g, '');
+    if (PUSH_WORD.test(plain)) return true;
+    // cmd drops a caret inside a word, PowerShell a backtick.
+    if (/[\^`]/.test(plain) && PUSH_WORD.test(plain.replace(/[\^`]/g, ''))) return true;
+    return text.includes('\\') && PUSH_WORD.test(decodeEscapes(unwrap(text)).replace(/["']/g, ''));
+};
+
+// ---------------------------------------------------------------------------
+// WHICH SHELLS CAN BE RUNNING A PUSH. Added 2026-12-31.
+//
+// [measured 2026-12-22] 145 of 153 refusals in 30 days were a shell, a pipe and
+// the WORD push somewhere in one command: a script's list.push(x) beside
+// pwsh -File check.ps1 | tail. A shell that reads its program from stdin is
+// still refused beside the word. One that names its script file is refused only
+// when the push is in its own words, or when this command could have written it.
+// ---------------------------------------------------------------------------
+/** Commands that only read or print the words they are given. */
+const READERS = /^(?:e?grep|fgrep|rg|findstr|select-string|sls|cat|get-content|gc|ls|wc|head|tail|echo|printf|write-output|write-host|measure-object|basename|dirname|stat|file|du|sort|uniq)$/i;
+/** Whether the text of a shell string only searches for or prints the word: nothing in it can become git. */
+function onlyMentionsPush(text) {
+    if (/git|[$`%&<>\\^{]|alias|send-pack/i.test(text)) return false;
+    const segs = scanCommand(text);
+    return !segs.open && segs.every((seg) => !seg.scope.parent && READERS.test(commandName(seg.text.split(/\s+/).filter(Boolean)[0] || '')));
+}
+
+const PWSH_FLAGS = /^-(?:nop|noprofile|nologo|noni|noninteractive|noexit|sta|mta|login)$/i;
+const PWSH_VALUES = /^-(?:executionpolicy|ep|ex|windowstyle|w|inputformat|outputformat|workingdirectory|wd|version)$/i;
+/** Where the script file is in "shell [options] file [words]", or -1 when the program may come from stdin.
+ *  An option this does not know leaves it unknown. */
+function scriptFileAt(toks, k) {
+    const name = commandName(toks[k]);
+    const file = (i) => (i < toks.length && toks[i] !== '-' && !/[$`*?]|^\/(?:dev|proc)\//.test(toks[i]) && !toks[i].includes(PROCESS_SUB) ? i : -1);
+    for (let i = k + 1; i < toks.length; i++) {
+        const t = toks[i];
+        if (/^(?:pwsh|powershell)$/.test(name)) {
+            if (/^-(?:file|f)$/i.test(t)) return file(i + 1);
+            if (PWSH_FLAGS.test(t)) continue;
+            if (PWSH_VALUES.test(t)) { i++; continue; }
+            return t.startsWith('-') ? -1 : file(i);
+        }
+        if (name === 'cmd') return -1;
+        if (/^--(?:rcfile|init-file)$/.test(t)) { i++; continue; }
+        if (/^--(?:noprofile|norc|posix|login|verbose)$/.test(t)) continue;
+        // In "-euo pipefail" the letter o takes the next word. "-s" reads stdin.
+        if (/^[-+][abefhiklmnprtuvxBCEHPT]*[oO]?$/.test(t) && t.length > 1) { if (/[oO]$/.test(t)) i++; continue; }
+        return /^[-+]/.test(t) ? -1 : file(i);
+    }
+    return -1;
+}
+/** Whether the script or a word after it names a push: "bash deploy.sh push", "pwsh -File push.ps1". */
+const namesPush = (toks, at) => saysPush(unwrap(toks[at]).split(/[/\\]/).pop())
+    || toks.slice(at + 1).some((t) => unwrap(t).split(/\s+/).some((w) => /^(?:push|send-pack)$/.test(unescapeWord(w).replace(/["']/g, '')))
+        || (saysPush(t) && /git|[$`]/.test(t)));
+
+/** Whether this command writes a file whose text could be a push: both words, or a way to spell them, among what it writes with. */
+function couldWritePush(segs) {
+    const parts = [];
+    let writes = false;
+    for (const seg of segs) {
+        const toks = seg.text.split(/\s+/).filter(Boolean);
+        const at = commandStart(toks, 0);
+        const name = commandName(toks[at] || '');
+        const kept = seg.writes.some((w) => !/^\/dev\/(?:null|stdout|stderr)$/.test(w));
+        // A push is judged where it stands, and a script's own output is its log.
+        if (isGitPush(seg) || (name === 'git' && !kept) || (SHELL.test(name) && scriptFileAt(toks, at) > 0)) continue;
+        if (kept || (toks.length && !NO_COPY.has(name) && !READERS.test(name))) writes = true;
+        if (writesPush(seg.text) || writesPush(seg.stdin)) parts.push('git push');
+        parts.push(seg.text, seg.stdin);
+    }
+    if (!writes) return false;
+    const plain = decodeEscapes(unwrap(parts.join(' '))).replace(/\.push\b/g, '');
+    return /\bgit\b/.test(plain.replace(/["'\\]/g, '')) && (saysPush(plain) || /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/.test(plain));
+}
+
+/** Where the command that xargs runs starts, or -1 when an option here is not known. */
+function xargsCommandAt(toks, k) {
+    for (let i = k + 1; i < toks.length; i++) {
+        if (!toks[i].startsWith('-')) return i;
+        if (/^-[InPLdasE]$/.test(toks[i])) i++;
+        else if (!/^-(?:[0rtx]+|[InPLdsE].+|-null|-no-run-if-empty|-verbose)$/.test(toks[i])) return -1;
+    }
+    return -1;
+}
 
 /** The commands that hold a substitution whose text can print a push: `eval "$(echo git push)"`. */
 function printedInto(segs) {
@@ -1444,6 +1530,8 @@ function subagentDefaultPush(command, cwd, depth = 0) {
         }
         return null;
     };
+    let written = null;
+    const writable = () => (written === null ? (written = couldWritePush(segs)) : written);
     // The groups in which a command other than a push itself can print or hold one.
     const feeding = new Set(segs.filter((seg) => (pushIn(seg.text) && !isGitPush(seg)) || pushIn(seg.stdin)).map((seg) => seg.group));
     for (const seg of segs) {
@@ -1453,7 +1541,8 @@ function subagentDefaultPush(command, cwd, depth = 0) {
         const toks = seg.text.split(/\s+/).filter(Boolean);
         // The string a `bash -c` runs is not read for its destination: a push inside one fails closed.
         const inner = shellCommandString(toks);
-        if (inner !== null && (pushIn(inner) || printed.all.has(seg) || (/\$|\{\}/.test(inner) && feeding.has(seg.group)))) {
+        const fromStdin = inner !== null && inner.trim() === '-';
+        if (inner !== null && ((pushIn(inner) && !onlyMentionsPush(inner)) || printed.all.has(seg) || (/\$|\{\}/.test(inner) && feeding.has(seg.group)))) {
             return unreadable('a push inside a shell -c string');
         }
         if (printed.first.has(seg)) return unreadable('a command that a substitution prints');
@@ -1498,11 +1587,24 @@ function subagentDefaultPush(command, cwd, depth = 0) {
             // `eval git status "$X"` and `trap 'git ...'` are still judged below.
             if (!names.some((n) => /^(?:eval|trap)$/.test(n))) continue;
         }
-        if (inner !== null) continue;
-        const shell = names.some((n) => SHELL.test(n));
+        if (inner !== null && !fromStdin) continue;
+        const shells = starts.filter((k) => SHELL.test(commandName(toks[k])));
+        const shell = shells.length > 0;
+        // Every shell here runs a script file it names, and this command did not write it.
+        const files = shells.map((k) => scriptFileAt(toks, k));
+        if (shell && !fromStdin && names.length === shells.length && files.every((at) => at > 0 && !namesPush(toks, at))
+            && !seg.text.includes(PROCESS_SUB) && !printed.all.has(seg) && !vars.holdsPush(seg.text) && !writable()) continue;
         const sourced = starts.some((k) => toks[k] === '.' || toks[k] === 'source');
-        const indirect = shell || names.some((n) => /^(?:eval|xargs|watch|trap)$/.test(n))
-            || (commandName(toks[0]) === 'env' && toks.some((t) => /^(?:-S|--split-string)(?:=|$)/.test(t)));
+        const runs = names[0] === 'xargs' ? xargsCommandAt(toks, starts[0]) : -1;
+        // "echo push origin main | xargs git": the words git gets come from the pipe.
+        if (runs > 0 && commandName(toks[runs]) === 'git' && !(parseGitSegment(toks.slice(runs).join(' '), '/') || {}).sub && feeding.has(seg.group)) {
+            return unreadable('a push passed to a shell or indirect command');
+        }
+        const reads = runs > 0 && READERS.test(commandName(toks[runs]));
+        const SPLIT = /^(?:-[a-zA-Z0]*S|--split-string(?:=|$))/;
+        const split = commandName(toks[0]) === 'env' ? toks.findIndex((t) => SPLIT.test(t)) : -1;
+        const indirect = shell || (names.some((n) => /^(?:eval|xargs|watch|trap)$/.test(n)) && !reads)
+            || (split > 0 && !onlyMentionsPush(unwrap(toks.slice(split).join(' ').replace(SPLIT, ''))));
         // A shell that opens the command is refused beside any pipe or heredoc. One that a keyword or a
         // launcher starts is refused only when a push is in its own pipeline or on its stdin.
         const opens = SHELL.test(commandName(toks[skipWrappers(toks)]));

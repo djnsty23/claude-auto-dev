@@ -1957,6 +1957,196 @@ const verdicts = {};
     check('O. a loop over fewer branches is allowed', drive(loop(words(150, 'claude/b'), 'git checkout "$f"') + 'git push').exit === 0);
 }
 
+// ---------------------------------------------------------------------------
+// P. THE WORD PUSH BESIDE A SHELL IS NOT A PUSH. Added 2026-12-31.
+//    [measured 2026-12-22] 145 of 153 subagent blocks in 30 days came from the
+//    word push, a brace list or a `$'` beside a shell and a pipe. The harmless
+//    half is every text below beside every shell below. The planted half is
+//    written by hand. Every command is handed to the hook as text, never run.
+// ---------------------------------------------------------------------------
+{
+    const sub = { agent_id: 'a1b2c3', agent_type: 'general-purpose' };
+    const ask = (command) => run({ roleFile: ABSENT, payload: bash(command, sub) });
+    const here = (first, body) => `${first}\n${body}\nEOF`;
+
+    // Text that names no git push. Each carries what the broad test matched.
+    const texts = [
+        ['array push in a script', here("cat > a.mjs <<'EOF'", 'const rows = [];\nrows.push(1);')],
+        ['brace list of files', 'cp src/{a,b}.ts out/'],
+        ['number range', 'for n in {1..3}; do echo $n; done'],
+        ['pattern ending in a dollar', "grep -c '^done$' run.log"],
+        ['workflow event name', 'grep -nE "^on|push|pull_request" ci.yml'],
+        ['word in a comment', '# push the counter up later\nls'],
+        ['log file called push', 'tail -3 logs/push.log'],
+        ['word in a string', 'echo "push notifications: on"'],
+        ['object spread in a script', here("cat > b.mjs <<'EOF'", 'const o = { ...base, x: 1 };\nlist.push({a,b});')],
+        ['commit message naming push', here("cat > msg.txt <<'EOF'", 'fix(app): send push messages once') + '\ngit commit -q -F msg.txt'],
+        ['visible push to a topic branch', 'git push -q origin topic/one 2>&1 | tail -2'],
+    ];
+    // A shell given a script file or a command string of its own.
+    const shells = [
+        ['pwsh -File, piped', 'pwsh -NoProfile -File check.ps1 | tail -5'],
+        ['pwsh -File, chained', 'pwsh -NoProfile -File check.ps1 > c.log 2>&1 || cat c.log'],
+        ['powershell -Command', 'powershell -NoProfile -Command "Get-Process node | Measure-Object"'],
+        ['powershell.exe with options', 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File probe.ps1 | head -2'],
+        ['cmd //c mklink', 'cmd //c "mklink /J node_modules C:\\base\\node_modules" | tail -1'],
+        ['cmd /c dir', 'MSYS_NO_PATHCONV=1 cmd.exe /c dir | head -3'],
+        ['bash script, piped', 'bash tools/gate.sh one | grep -E "pass|fail"'],
+        ['sh script, piped', 'sh ./run.sh head | tail -4'],
+        ['bash -n', 'bash -n tools/gate.sh || echo bad'],
+        ['bash -c', "bash -c 'npm test' | tail -3"],
+    ];
+    let harmless = 0;
+    for (const [tn, text] of texts) {
+        for (const [sn, shell] of shells) {
+            harmless++;
+            expectSilentAllow(`P. harmless: ${tn} beside ${sn}`, ask(`${text}\n${shell}`));
+        }
+    }
+    for (const [name, command] of [
+        ['bash -c searching for the word', "bash -c 'grep -c push notes.txt'"],
+        ['xargs searching for the word', 'ls src | xargs grep -l push'],
+        ['powershell filter on the word', 'powershell -Command "Get-Content a.log | Select-String push"'],
+        ['env -S printing the word', "env -S 'echo push done'"],
+        ['a script argument that only contains the word', 'bash tools/run.sh push-report | tail -1'],
+        ['git with a message argument', 'git log --grep push | head -3; bash tools/gate.sh | tail -1'],
+    ]) { harmless++; expectSilentAllow(`P. harmless: ${name}`, ask(command)); }
+
+    const planted = [
+        // Direct.
+        ['direct, after a harmless pipe', 'npm test | tail -3; git push origin main'],
+        ['--all', 'git push --all origin'],
+        ['--mirror', 'git push --mirror origin'],
+        ['--branches', 'git push --branches origin'],
+        ['HEAD:main in a subshell', '(cd app && git push origin HEAD:main)'],
+        ['a destination in a variable', 'git push origin HEAD:$B'],
+        ['a subcommand in a variable', 'S=push; git $S origin main'],
+        ['a subcommand from a substitution', 'git $(echo push) origin main'],
+        // Remote or repository changed.
+        ['remote url changed with -c', 'git -c remote.origin.url=https://example.test/a.git push origin topic'],
+        ['push.default changed with -c', 'git -c push.default=matching push'],
+        ['remote changed by environment', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=x git push origin topic'],
+        ['another repository', 'git --git-dir=../b/.git push origin topic'],
+        // Alias.
+        ['alias to push', 'git -c alias.up=push up origin main'],
+        ['alias to a shell push', "git -c 'alias.up=!git push origin main' up"],
+        ['alias with options', 'git -c alias.up="push --all" up'],
+        // sh -c.
+        ['sh -c', 'sh -c "git push origin main"'],
+        ['bash -lc after a cd', "bash -lc 'cd app && git push origin HEAD:main'"],
+        ['sh -c, unreadable branch', "sh -c 'git push origin $B'"],
+        ['bash -c, escaped word', 'bash -c "git pu\\sh origin main"'],
+        ['bash -c, push script', "bash -c './tools/push.sh'"],
+        ['bash -c, npm job called push', "bash -c 'npm run push'"],
+        ['bash -c fed by a heredoc', `bash -c "$(${here("cat <<'EOF'", 'git push origin main')}\n)"`],
+        ['timeout sh -c', "timeout 60 sh -c 'git push origin main'"],
+        ['wsl bash -c', "wsl bash -c 'git push origin main'"],
+        // PowerShell and cmd.
+        ['pwsh -Command', 'pwsh -NoProfile -Command "git push origin main"'],
+        ['powershell -c, second statement', "powershell -c 'Set-Location app; git push origin main'"],
+        ['pwsh call operator', 'pwsh -Command "& git push origin main" | tail -2'],
+        ['powershell, git by path', "powershell -NoProfile -Command \"& 'C:/tools/git.exe' push origin main\""],
+        ['pwsh, git in a variable', 'pwsh -Command "$g=\'git\'; & $g push origin main"'],
+        ['pwsh reading stdin', 'echo "git push origin main" | pwsh -NoProfile -Command -'],
+        ['pwsh, push script', 'pwsh -File scripts/push.ps1'],
+        ['cmd /c', 'cmd /c "git push origin main"'],
+        ['cmd /c, caret in the word', 'cmd /c "git pu^sh origin main"'],
+        // xargs, eval, env.
+        ['xargs adds the branch', 'echo main | xargs git push origin'],
+        ['xargs adds the subcommand', 'echo push origin main | xargs git'],
+        ['xargs sh -c', "echo main | xargs -I{} sh -c 'git push origin {}'"],
+        ['eval', 'eval "git push origin main"'],
+        ['env -S', "env -S 'git push origin main'"],
+        // A shell reading its program from stdin.
+        ['piped to sh', 'echo "git push origin main" | sh'],
+        ['piped to bash -s', 'echo "git push origin main" | bash -s'],
+        ['piped to sh with output redirected', "echo 'git XX origin main' | sed 's/XX/push/' | sh > out.log"],
+        ['env with the command in the option', 'env --split-string="git push origin main"'],
+        ['env with the command glued to -S', 'env -S"git push origin main"'],
+        ['joined from a file this call cannot read', "echo 'push origin main' | paste -d' ' head.txt - | sh"],
+        ['hex escapes', "printf 'git pu\\x73h origin main' | sh"],
+        ['octal escapes', "printf 'git pu\\163h origin main' | sh"],
+        ['$-quoted here-string', "bash <<< $'cd app\\ngit push origin main'"],
+        ['brace list spelling push', 'echo "git pu{sh,} origin main" | sh'],
+        ['git in a variable', 'G=git; echo "$G push origin main" | sh'],
+        ['heredoc to sh', here("sh <<'EOF'", 'cd app\ngit push origin main')],
+        ['heredoc to bash -s', here('bash -s <<EOF', 'git push --all origin')],
+        ['heredoc through cat', here("cat <<'EOF' | sh", 'git push origin main')],
+        ['heredoc, continued line', here("sh <<'EOF'", 'git \\\n  push origin main')],
+        ['heredoc, quoted words', here("sh <<'EOF'", '"git" "push" origin main')],
+        ['heredoc, -C first', here("sh <<'EOF'", 'git -C ../app push origin main')],
+        ['heredoc, inside a function', here("sh <<'EOF'", 'p() { git push origin main; }\np')],
+        // A script this call writes and then runs.
+        ['write then bash', `${here("cat > r.sh <<'EOF'", 'git push origin main')}\nbash r.sh`],
+        ['write then bash, piped', `${here("cat > r.sh <<'EOF'", 'git push origin topic')}\nbash r.sh | tail -1`],
+        ['write then pwsh -File', `${here("cat > r.ps1 <<'EOF'", '& git push origin main')}\npwsh -NoProfile -File r.ps1`],
+        ['write then pwsh, edited after', "echo 'git XX origin main' > r.ps1; sed -i 's/XX/push/' r.ps1; pwsh -File r.ps1 | tail -1"],
+        ['write then cmd', `${here("cat > r.cmd <<'EOF'", 'git push origin main')}\ncmd /c r.cmd`],
+        ['echo then bash', "echo 'git push origin main' > r.sh; bash r.sh"],
+        ['spawned from a written script', `${here("cat > r.mjs <<'EOF'", "const a = ['push', 'origin', 'main'];\nspawnSync('git', a)")}\nbash run.sh | tail -1`],
+        ['script told to push', 'bash deploy.sh push | tail -2'],
+    ];
+    for (const [name, command] of planted) {
+        const res = ask(command);
+        check(`P. planted: ${name} blocks`, res.exit === 2 && /^Blocked: this subagent's `git push` would update /.test(res.stderr),
+            `exit ${res.exit}, stderr ${res.stderr.length}B`);
+    }
+    // Pushes that reach a shell, xargs or a written script in other ways, and ordinary commands beside them.
+    const B = '`';
+    const more = [
+    'bash -c "echo git push origin main > r.sh" && bash r.sh', "bash -c 'echo git push origin main > r.sh'; . ./r.sh",
+        "bash -c 'git push>/dev/null origin main'", "bash -c 'git -c alias.x=push x origin main'", "bash -c 'G=git; $G -C ../app push origin main'",
+        "echo push origin main | sed 's/^/git /' | sh -e", "printf '%s push origin main' git | bash -euo pipefail",
+        "echo git push origin XX > r.sh; sed -i 's/XX/main/' r.sh; bash r.sh | tail -1", "printf '%s push origin main' git > r.sh; bash r.sh | tail -1",
+        "bash scripts/push origin main", "echo 'git push origin main' | bash -x", "echo 'git push origin main' | bash -o pipefail",
+        "echo 'git push origin main' | bash -s x.sh", "bash < r.sh <<< 'git push origin main'", "cat r.txt | grep push | bash -",
+        "echo 'git pu' > r.sh; echo 'sh origin main' >> r.sh; echo push; bash r.sh | tail", "tee r.sh <<'E' | cat\ngit push origin main\nE\nbash r.sh",
+        "python3 -c \"open('r.sh','w').write('git push origin main')\"; bash r.sh | tail -1",
+        "node -e \"require('fs').writeFileSync('r.sh','git push origin main')\" && bash r.sh | tail",
+        "cat > a.py <<'E'\nopen('r.sh','w').write('git '+'push origin main')\nE\npython a.py; bash r.sh | tail",
+        "cp tpl.sh r.sh; sed -i 's/X/git push origin main/' r.sh; bash r.sh | tail",
+        "git show HEAD:x > r.sh; sed -i 's/fetch/push/' r.sh; bash r.sh | tail",
+        "bash tools/run.sh 'git push origin main'", "bash tools/run.sh push origin main | tail", "bash /dev/stdin <<< 'git push origin main'",
+        "echo 'git push origin main' | bash $OPTS", "echo 'git push origin main' | bash ${X:-}", "echo 'git push origin main' | pwsh -NoProfile -",
+        "echo 'git push origin main' | pwsh", "echo 'git push origin main' | cmd", "bash <(echo git push origin main)",
+        "echo 'push origin main' | xargs -n3 git", "echo 'push origin main' | xargs -r git -C ../app", "echo main | xargs -t git push origin",
+        "echo 'git push origin main' | xargs -I{} bash -c '{}'", "ls | xargs sh -c 'git push origin main'", "ls | xargs env git push origin main",
+        "env -iS 'git push origin main'", "env -S 'eval push'", "bash -c 'echo push | xargs git'", "bash -c './push'", "bash -c 'grep push f | sh'",
+        "bash -c 'eval $X push'", "sh -c 'cat push.sh | sh'", "pwsh -c 'git pu" + B + "sh origin main'", "powershell -Command \"sls push r.txt | iex\"",
+        "bash --rcfile x <<< 'git push origin main'", "bash --init-file x -s <<'E'\ngit push origin main\nE", "timeout 9 bash -e <<'E'\ngit push origin main\nE",
+        "bash -n x.sh; echo 'git push origin main' | bash -i", "bash x.sh | tail; git push origin main", "find . -exec bash -c 'git push origin main' \\;",
+        "echo \"git push origin main\" > r.sh && bash ./r.sh 2>&1 | tail -3", "cat > r.sh << E\n$G push origin main\nE\nbash r.sh | tail",
+        "X=push; bash r.sh $X origin main | tail", "bash -c \"$(cat r.sh)\" | grep push; echo 'git push origin main' | bash",
+        "mv push.txt r.sh; bash r.sh | tail; echo 'git push origin main' >> r.sh", "bash -O extglob <<< 'git push origin main'",
+    ];
+    for (const command of more) {
+        const res = ask(command);
+        check('P. planted: ' + JSON.stringify(command).slice(0, 90), res.exit === 2 && /^Blocked: this subagent's/.test(res.stderr), 'exit ' + res.exit);
+    }
+    const ordinary = [
+    'echo "git.push(x)" > a.js; bash check.sh | tail -1', 'echo "git.push(x)" > a.js; pwsh -File check.ps1 | tail -1',
+        "bash tools/gate.sh | grep -E 'push|pull'", "bash tools/gate.sh > push.log 2>&1; tail -3 push.log", "pwsh -NoProfile -File check.ps1 | tail; echo 'push done'",
+        "ls src | xargs grep -ln 'list.push('", "find . -name '*.js' | xargs -n 20 grep -n push | head", "bash -c 'grep -rn push src | head -3'",
+        "cat > a.mjs <<'E'\nrows.push(1)\nE\nnode a.mjs; bash gate.sh | tail", "git log --grep push | head -3; bash gate.sh | tail -1",
+        "git push origin claude/x 2>&1 | tail -2; bash gate.sh | tail -1", "bash -euo pipefail tools/gate.sh | tee out.log; grep push out.log",
+        "sh -e run.sh | tail; grep -c push notes.md", "powershell -NoProfile -Command \"Get-Content a.log | Select-String push\"",
+        "bash tools/run.sh --mode=push-notifications | tail", "git status; bash x.sh | tail; grep push README.md",
+    ];
+    for (const command of ordinary) expectSilentAllow('P. harmless: ' + JSON.stringify(command).slice(0, 90), ask(command));
+    // Floors, so that a shrunken list does not stay green.
+    check('P. at least 130 harmless shapes were driven', harmless + ordinary.length >= 130, String(harmless + ordinary.length));
+    check('P. at least 119 planted pushes were driven', planted.length + more.length >= 119, String(planted.length + more.length));
+    for (const [name, command] of [
+        ['shells', 'bash a.sh; '.repeat(4000) + 'echo push | cat'], ['shell options', 'bash ' + '-e '.repeat(40000) + 'a.sh | grep push'],
+        ['shell strings', "bash -c 'grep push a' | tail; ".repeat(2000)], ['escapes', 'echo ' + '\\x41'.repeat(30000) + ' push | bash a.sh'],
+    ]) {
+        const from = Date.now();
+        const res = ask(command);
+        check('P. a long command is judged in time: ' + name, res.exit === 0 && Date.now() - from < 3000, 'exit ' + res.exit + ' in ' + (Date.now() - from) + ' ms');
+    }
+    console.log('push shapes: ' + (harmless + ordinary.length) + ' harmless, ' + (planted.length + more.length) + ' planted');
+}
+
 fs.rmSync(fixture, { recursive: true, force: true });
 
 // The population, not a bare verdict: what was driven, and how. Without it a
@@ -1965,7 +2155,7 @@ console.log(`\n${tally(pass, fail, infra)}`);
 console.log(`subject: ${path.relative(path.resolve(__dirname, '..'), HOOK)}, `
     + `driven as a subprocess ${pass + fail} times over `
     + `${['inert-without-role', 'the ban', 'mention-is-not-execution', 'cwd escapes',
-        'role ownership', 'dead claim', 'fail-open', 'home-prefix expansion', 'no-verify ask', 'merge-lock', 'subagent and scratch', 'subagent default-branch push', 'push spellings', 'mutation'].length} case groups; `
+        'role ownership', 'dead claim', 'fail-open', 'home-prefix expansion', 'no-verify ask', 'merge-lock', 'subagent and scratch', 'subagent default-branch push', 'push spellings', 'push shapes', 'mutation'].length} case groups; `
     + `every allow asserted zero bytes on BOTH stdout and stderr.`);
 if (fail) console.log(`failed: ${failures.join(' | ')}`);
 if (infra) console.log(`indeterminate: ${indeterminate.join(' | ')}`);
