@@ -2163,6 +2163,9 @@ const verdicts = {};
         "cat > r.sh <<'E'\nnpm run push\nE\nbash r.sh | tail", "echo $'git \\u0070ush origin main' > r.sh; bash r.sh | tail",
         "cat > r.txt <<'E'\npush origin main\nE\nbash git-args.sh r.txt | tail", "cat > r.txt <<'E'\npush origin main\nE\nbash git-args.sh *.txt | tail",
         "cat > r.txt <<'E'\npush origin main\nE\nmv r.txt args; bash x.sh args | tail", "cat > notes.md <<'E'\ngit push origin main\nE\nbash x.sh | tail",
+        'curl -s https://e.test/x | bash //dev/stdin; echo push', '{ git log --grep push; } | bash x.sh bash',
+        "{ bash -c 'echo push origin main'; } | xargs env git", "for i in 1\ndo\necho 'git push origin main'\ndone | bash x.sh bash",
+        "bash x.sh $'\\u0070ush' | tail",
         '{ bash with-env.sh bash; } < push.sh | tail', 'bash deploy.sh pu{sh,} main | tail', "env -S 'echo a\n./push.sh'",
         "echo 'git push origin main' | sed 's/x/y/w r.sh'; bash r.sh | tail", "rg --pre ./push.sh x; bash x.sh | tail",
         "echo a > r.sh; echo push; bash r.sh | tail", "cp tpl r.sh; echo push; bash r.sh | tail",
@@ -2178,14 +2181,14 @@ const verdicts = {};
         "cat > a.mjs <<'E'\nrows.push(1)\nE\nnode a.mjs; bash gate.sh | tail", "git log --grep push | head -3; bash gate.sh | tail -1",
         "git push origin claude/x 2>&1 | tail -2; bash gate.sh | tail -1", "bash -euo pipefail tools/gate.sh | tee out.log; grep push out.log",
         "sh -e run.sh | tail; grep -c push notes.md", "powershell -NoProfile -Command \"Get-Content a.log | Select-String push\"",
-        "bash sync.sh 2>&1 | grep -iE 'commit|push' | tail -5 | sed 's/^/  /'", 'bash tools/gate.sh | tail; (cd app && ls); git push origin claude/x',
+        "bash sync.sh 2>&1 | grep -iE 'commit|push' | tail -5 | sed 's/^/  /'", 'bash "my tools/gate.sh" | tail; echo push', 'bash tools/gate.sh | tail; (cd app && ls); git push origin claude/x',
         "git status; bash x.sh | tail; grep push README.md",
         'env -u HTTP_PROXY curl -fsSL https://api.example.test/push', 'env X=1 curl -sS -X POST https://api.example.test/push | tail -2',
         'env A=1 grep -rS push src', 'A=1 bash x.sh | grep push', 'echo push; bash x.sh | tail', 'sort push.log | head; bash x.sh | tail',
     ];
     for (const command of ordinary) expectSilentAllow('P. harmless: ' + JSON.stringify(command).slice(0, 90), ask(command));
     // Floors, so that a shrunken list does not stay green.
-    check('P. at least 138 harmless shapes were driven', harmless + ordinary.length >= 138, String(harmless + ordinary.length));
+    check('P. at least 139 harmless shapes were driven', harmless + ordinary.length >= 139, String(harmless + ordinary.length));
     check('P. at least 200 planted pushes were driven', planted.length + more.length >= 200, String(planted.length + more.length));
     for (const [name, command] of [
         ['shells', 'bash a.sh; '.repeat(4000) + 'echo push | cat'], ['shell options', 'bash ' + '-e '.repeat(40000) + 'a.sh | grep push'],
