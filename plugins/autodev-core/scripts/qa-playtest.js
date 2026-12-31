@@ -381,9 +381,12 @@ function compareReports(beforeReport, afterReport) {
     const planKeys = ['checksRun', 'viewports', 'journeys', 'deadClicksTested', 'timersChecked', 'invariantsChecked', 'chaosActions', 'screenshotsCaptured'];
     const coverageDropped = planKeys.filter((k) => (ap[k] || 0) < (bp[k] || 0))
         .concat(SCANNED_KEYS.filter((k) => (ap[k] || 0) * 2 < (bp[k] || 0)));
+    // A small link that now has text beside it is no longer judged. That is not a fix.
+    const moreSkipped = Math.max(0, (ap.inlineLinksSkipped || 0) - (bp.inlineLinksSkipped || 0));
+    const onlySkipped = Math.min(moreSkipped, resolved.filter((k) => k.split('|')[2] === 'TAP-TARGET').length);
     let verdict = 'UNCHANGED';
     if (coverageDropped.length > 0 || introduced.length > 0) verdict = 'REGRESSED';
-    else if (resolved.length > 0) verdict = 'IMPROVED';
+    else if (resolved.length > onlySkipped) verdict = 'IMPROVED';
     return {
         verdict,
         withVision,
@@ -392,6 +395,7 @@ function compareReports(beforeReport, afterReport) {
         beforeChecks: bp.checksRun,
         afterChecks: ap.checksRun,
         coverageDropped,
+        moreSkipped,
         resolved,
         introduced,
     };
@@ -586,17 +590,26 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         }
         return false;
     };
+    // An inline link's own box is one line of text, however large the image or the padded box inside it is.
+    const withContent = (el, s) => {
+        if (s.st.display !== 'inline') return s.r;
+        const inner = [...el.querySelectorAll('*')].map(shown).filter((c) => c && c.st.pointerEvents !== 'none').map((c) => c.r).concat(s.r);
+        const left = Math.min(...inner.map((r) => r.left));
+        const top = Math.min(...inner.map((r) => r.top));
+        return { width: Math.max(...inner.map((r) => r.right)) - left, height: Math.max(...inner.map((r) => r.bottom)) - top };
+    };
     // What a finger can hit: the control, or its label where that is larger. Null where size says nothing.
     const tapBox = (el, s) => {
-        const boxes = [...(el.labels || [])].map(shown).filter(Boolean).map((l) => l.r).concat(s.r);
+        const own = withContent(el, s);
+        const boxes = [...(el.labels || [])].map(shown).filter(Boolean).map((l) => l.r).concat(own);
         const best = boxes.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height))[0];
         const drawn = s.r.width > 1 && s.r.height > 1 && Number(s.st.opacity) > 0 && !/inset\(50%|rect\((?:0|1)px/.test(`${s.st.clipPath} ${s.st.clip}`);
-        if (!drawn && best === s.r) return null;
+        if (!drawn && best === own) return null;
         return best;
     };
     const smallTaps = [];
     let buttonsScanned = 0;
-    let inlineLinksSkipped = 0;
+    const linksSkipped = [];
     for (const el of root.querySelectorAll('button, a[href], [role="button"], input, select')) {
         const s = !el.disabled && shown(el);
         if (!s || s.st.pointerEvents === 'none') continue;
@@ -604,9 +617,8 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         buttonsScanned++;
         const box = vw <= 767 ? tapBox(el, s) : null;
         if (box && (box.width < minTapPx || box.height < minTapPx)) {
-            if (el.tagName === 'A' && s.st.display === 'inline' && inText(el)) { inlineLinksSkipped++; continue; }
             const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.') : '';
-            smallTaps.push({
+            (el.tagName === 'A' && s.st.display === 'inline' && inText(el) ? linksSkipped : smallTaps).push({
                 sel: el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}${cls ? `.${cls}` : ''}`,
                 text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40),
                 w: Math.round(box.width),
@@ -657,7 +669,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     }
     const canvasesScanned = [...root.querySelectorAll('canvas')].filter(shown).length;
     const overflow = (document.documentElement || { scrollWidth: 0 }).scrollWidth > window.innerWidth + 1;
-    return { overflow, smallTaps, inlineLinksSkipped, overlays, wrapSamples, buttonsScanned, overlaysScanned: overlays.length, headingsScanned, canvasesScanned };
+    return { overflow, smallTaps, linksSkipped, overlays, wrapSamples, buttonsScanned, overlaysScanned: overlays.length, headingsScanned, canvasesScanned };
 }
 
 const tapLimit = (probeCfg) => (Number.isFinite(probeCfg.minTapPx) ? probeCfg.minTapPx : 44);
@@ -907,7 +919,8 @@ async function runStep(run, j, step) {
     } else if (step.action === 'probeDom') {
         const dom = await runDomQualityProbes(page, vp, plan.probes || {});
         for (const k of SCANNED_KEYS) population[k] += dom[k];
-        population.inlineLinksSkipped += dom.inlineLinksSkipped || 0;
+        for (const l of dom.linksSkipped || []) run.linksSkipped.push({ viewport: vp.key, journey: j.name, target: pageText(l.sel, 60), text: pageText(l.text, 40), size: `${l.w}x${l.h}` });
+        population.inlineLinksSkipped = run.linksSkipped.length;
         if (!SCANNED_KEYS.some((k) => dom[k] > 0)) unsure('document', 'no control, heading, overlay or canvas on the page, so nothing was checked');
         if (dom.overflow) add('OVERFLOW', 'P1', 'document', `Horizontal overflow detected at ${vp.key}.`);
         for (const st of dom.smallTaps) add('TAP-TARGET', 'P1', pageText(st.sel, 60), `Control with page text "${pageText(st.text, 40)}" is ${st.w}x${st.h}px (<${tapLimit(plan.probes || {})}px).`);
@@ -1041,7 +1054,7 @@ async function runPlaytest(args) {
 
     const pw = resolvePlaywright(args.playwright, process.cwd());
     const population = { viewports: viewports.length, journeys: 0, checksRun: 0, deadClicksTested: 0, timersChecked: 0, invariantsChecked: 0, buttonsScanned: 0, inlineLinksSkipped: 0, overlaysScanned: 0, headingsScanned: 0, canvasesScanned: 0, chaosActions: 0, screenshotsCaptured: 0, navigationsBlocked: 0 };
-    const shared = { plan, targetUrl, chaosSteps, outDir, population, findings: [], undecided: [], screenshots: [], journeyTelemetry: [], ignoreErrorPatterns: (plan.ignoreConsoleErrors || []).map((p) => new RegExp(p, 'i')) };
+    const shared = { plan, targetUrl, chaosSteps, outDir, population, findings: [], undecided: [], linksSkipped: [], screenshots: [], journeyTelemetry: [], ignoreErrorPatterns: (plan.ignoreConsoleErrors || []).map((p) => new RegExp(p, 'i')) };
     const { findings, undecided, screenshots, journeyTelemetry } = shared;
 
     const browser = await pw.chromium.launch({ headless: true });
@@ -1071,6 +1084,7 @@ async function runPlaytest(args) {
         journeyTelemetry,
         screenshots,
         undecided,
+        linksSkipped: shared.linksSkipped,
         findings,
         summary: summarizeFindings(findings),
     };
@@ -1125,6 +1139,7 @@ function renderSummaryMd(report) {
         for (const u of report.undecided) lines.push(`- ${u.action} (${u.viewport} / ${u.journey}) \`${u.target}\`: ${u.why}`);
         lines.push('');
     }
+    if (p.inlineLinksSkipped) lines.push(`${p.inlineLinksSkipped} small link(s) beside other text were not judged. Look at \`linksSkipped\` in \`report.json\`.`, '');
     if (!report.findings.length) {
         lines.push(`No defects detected across ${p.checksRun} executed checks.`);
     } else {
@@ -1300,7 +1315,7 @@ async function main(argv = process.argv.slice(2)) {
         const bRep = JSON.parse(fs.readFileSync(path.join(path.resolve(bDir), 'report.json'), 'utf8'));
         const aRep = JSON.parse(fs.readFileSync(path.join(path.resolve(aDir), 'report.json'), 'utf8'));
         const cmp = compareReports(bRep, aRep);
-        console.log(`compare: ${cmp.verdict} | mechanical ${cmp.beforeMechanical} -> ${cmp.afterMechanical} | checks ${cmp.beforeChecks} -> ${cmp.afterChecks} | resolved=${cmp.resolved.length} introduced=${cmp.introduced.length} | vision ${cmp.withVision ? 'compared' : 'not compared'}${cmp.coverageDropped.length ? ` | coverage dropped: ${cmp.coverageDropped.join(', ')}` : ''}`);
+        console.log(`compare: ${cmp.verdict} | mechanical ${cmp.beforeMechanical} -> ${cmp.afterMechanical} | checks ${cmp.beforeChecks} -> ${cmp.afterChecks} | resolved=${cmp.resolved.length} introduced=${cmp.introduced.length} | vision ${cmp.withVision ? 'compared' : 'not compared'}${cmp.coverageDropped.length ? ` | coverage dropped: ${cmp.coverageDropped.join(', ')}` : ''}${cmp.moreSkipped ? ` | ${cmp.moreSkipped} more small link(s) not judged` : ''}`);
         if (cmp.verdict === 'REGRESSED') process.exitCode = 1;
         return;
     }

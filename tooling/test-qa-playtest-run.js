@@ -74,6 +74,7 @@ const scenes = {
   '/moves-on': { els: { '#go': { click: (s) => { s.lost = /./; s.parts.BODY = 'b2'; } } } },
   '/moves-on-dom': { els: { '#go': { click: (s) => { s.lost = /readPageLayout/; } } } },
   '/moves-on-count': { els: { '#go': { click: (s) => { s.lost = /count/; } } } },
+  '/moves-on-canvas': { els: { '#go': { box: true, click: (s) => { s.lost = /count/; } } } },
   '/moves-on-invariant': { els: { '#go': { click: (s) => { s.lost = /^\\(async/; } } } },
   '/freezes-late': { els: { '#go': { click: (s) => { s.frozen = true; } } } },
   '/freezes-chaos': { els: {}, mouse: (s) => { s.left = (s.left || 3) - 1; if (s.left === 1) s.frozen = true; } },
@@ -102,7 +103,7 @@ function newPage(guards) {
     async click() { await this.hover(); if (s.els[sel].click) await s.els[sel].click(s, page); },
     async elementHandle() { const e = s.els[sel]; return { evaluate: async (fn, arg) => answer(e, fn, arg) }; },
     async evaluate(fn, arg) { return answer(s.els[sel].renamed ? null : s.els[sel], fn, arg); },
-    async boundingBox() { return s.els[sel] && s.els[sel].fail ? { x: 0, y: 0, width: 60, height: 60 } : null; },
+    async boundingBox() { return s.els[sel] && (s.els[sel].fail || s.els[sel].box) ? { x: 0, y: 0, width: 60, height: 60 } : null; },
     async scrollIntoViewIfNeeded() {},
     async screenshot() { return Buffer.from('x'); },
   });
@@ -259,6 +260,14 @@ describe('qa-playtest run, scripted browser', () => {
         assert.match(better.out, /IMPROVED/);
         edit(good, (r) => { r.findings = [finding('took 77ms')]; });
         assert.match((await compare(dead, good)).out, /UNCHANGED/, 'detail is not identity');
+        // A small link that got text beside it is not fixed. Another finding that went away is.
+        const small = { ...finding('small'), rule: 'TAP-TARGET' };
+        edit(dead, (r) => { r.findings = [small]; });
+        edit(good, (r) => { r.findings = []; r.population.inlineLinksSkipped = 1; });
+        assert.match((await compare(dead, good)).out, /UNCHANGED.*1 more small link\(s\) not judged/);
+        edit(dead, (r) => { r.findings = [small, finding('x')]; });
+        assert.match((await compare(dead, good)).out, /IMPROVED/);
+        edit(dead, (r) => { r.findings = [finding('took 31ms')]; });
         edit(blank, (r) => { r.population.buttonsScanned = 0; r.population.headingsScanned = 0; });
         const emptied = await compare(dead, blank);
         assert.equal(emptied.code, 1, emptied.out);
@@ -308,6 +317,7 @@ describe('qa-playtest run, scripted browser', () => {
             go('/moves-on', [{ ...plain, checkDeadClick: true }]),
             go('/moves-on-count', [plain, { action: 'assertVisible', selector: '#go' }]),
             go('/moves-on-count', [plain, plain]),
+            go('/moves-on-canvas', [plain, { action: 'canvasClick', selector: '#go' }]),
             go('/moves-on-dom', [plain, { action: 'probeDom' }]),
             go('/moves-on-invariant', [plain], { invariants: [{ name: 'n', expr: 'true' }] }),
         ]);
@@ -486,7 +496,10 @@ const PAGES = {
     '/roles': '<div role=navigation>All <a href="/a">A</a></div><div role=menu>All <a href="/b">B</a></div><div role=menubar>All <a href="/c">C</a></div><div role=tablist>All <a href="/d">D</a></div>',
     '/rebuilt': '<form id=fm><input id=mail required autofocus><button id=go type=button>go</button></form><script>const html=fm.innerHTML;fm.onclick=(e)=>{if(e.target.id==="go"){fm.innerHTML=html;mail.focus();fm.reportValidity()}}</script>',
     '/soon': '<a id=go style="display:block;height:60px" href="/later">go</a>',
-    '/later': '<canvas id=c hidden width=100 height=100 onclick="this.title=1"></canvas><p id=t></p><script>let n=0;setTimeout(()=>{c.hidden=false;setInterval(()=>{t.textContent=++n},100)},500)</script>',
+    '/later': '<p id=t></p><script>let n=0;setTimeout(()=>{const c=document.createElement("canvas");c.id="c";c.width=c.height=100;c.onclick=()=>{c.title=1};document.body.append(c);setInterval(()=>{t.textContent=++n},100)},500)</script>',
+    '/apart': '<div><a href="/a">Shop</a><p>Some words</p></div><div>Words <a style="display:block" href="/b">Cart</a></div>',
+    '/filled': `<header><a href="/a"><img alt=Acme width=120 height=60 src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'/>"></a></header><a href="/b"><span style="display:inline-block;padding:16px 24px">Buy now</span></a><a href="/c" aria-label=Home><svg width=48 height=48></svg></a>`,
+    '/through': '<a href="/a" aria-label=Home><svg width=48 height=48 style="pointer-events:none"></svg></a>',
     '/pager': '<div><span>1</span> <a href="/a">2</a> <a href="/b">Next</a></div>',
     '/shop': '<nav><span>Browse all our things</span> <a href="/a">Home</a> <a href="/b">Cart</a></nav>',
     '/footer': '<footer><span>© 2026 Acme</span> <a href="/a">Privacy</a> <a href="/b">Terms</a></footer>',
@@ -580,18 +593,23 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/prose', [{ action: 'probeDom' }], 0, []);
         await expect('/shop', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET']);
         await expect('/roles', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET']);
+        await expect('/apart', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET']);
         // Beside other text, a row of links reads like a sentence: left out, and counted.
         for (const [route, skipped] of [['/pager', 2], ['/footer', 2], ['/language', 1]]) {
             const r = await expect(route, [{ action: 'probeDom' }], 0, []);
             assert.equal(r.report.population.inlineLinksSkipped, skipped, r.said);
+            assert.equal(r.report.linksSkipped.length, skipped);
+            assert.match(fs.readFileSync(path.join(r.dir, 'summary.md'), 'utf8'), new RegExp(`^${skipped} small link`, 'm'));
         }
     });
     it('a canvas and a timer that show up late are waited for', async () => {
         await expect('/later', [{ action: 'canvasClick', selector: '#c', checkDeadClick: true, watch: '#c' }], 0, []);
-        await expect('/soon', [{ action: 'click', selector: '#go' }, { action: 'checkTimer', selector: '#t' }], 0, []);
+        await expect('/soon', [{ action: 'click', selector: '#go' }, { action: 'checkTimer', selector: '#t', waitMs: 250 }], 0, []);
     });
     it('small targets are reported, except inline links, skip links and what a label enlarges', async () => {
         await expect('/taps', [{ action: 'probeDom' }], 0, []);
+        await expect('/filled', [{ action: 'probeDom' }], 0, []);
+        await expect('/through', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
         await expect('/small', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
         await expect('/small', [{ action: 'probeDom' }], 0, [], { probes: { minTapPx: 20 } });
     });
