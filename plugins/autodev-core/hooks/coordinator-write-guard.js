@@ -83,11 +83,19 @@
 //
 // WHAT IT CANNOT SEE, collected here so a quiet run is not over-read. cwd is
 // not where a write lands, so `-C`, `--work-tree` and `--git-dir` are followed,
-// and `cd` is tracked across command segments — but `cd -` and `pushd`/`popd`
-// are not, and a path built from a variable is not. Each of those leaves the
-// guard at its last known-good directory rather than at a guess, which is the
-// fail-open direction. Silence from this hook is NOT evidence that a write was
-// checked; only a block is a positive signal.
+// and `cd` is tracked across command segments, inside its own subshell only.
+// `cd -` and `pushd`/`popd` are not, and a path built from a variable is not.
+// Each of those leaves the guard at its last known-good directory rather than at
+// a guess, which is the fail-open direction. Silence from this hook is NOT
+// evidence that a write was checked; only a block is a positive signal.
+//
+// The subagent push check reads quotes, substitutions, heredocs, variables,
+// branch switches and files the same call writes. A push it finds but cannot
+// follow is refused, so a few harmless commands are refused too. It reads one
+// command text and no more: a program in another language that starts git, an
+// encoded command, a command sent to another machine, an alias or script made
+// by an earlier call are out of its reach. Branch rules on the server and the
+// pre-push hook are the checks for those.
 
 'use strict';
 
@@ -177,56 +185,95 @@ const PROCESS_SUB = '\u0001';
  * - A heredoc body is not a command. It is in `stdin`, with here-strings.
  * - A comment is not a command, and a quote inside one opens nothing.
  *
- * Commands joined by a pipe share a `group`.
+ * Commands joined by a pipe share a `group`. A subshell or a substitution is a `scope` with
+ * the scope around it (`parent`) and the command that holds it (`owner`). `first` says that it
+ * opens that command. The result's `open` is true when the text ended inside a quote, a
+ * substitution or a bracket: the split is then a guess, and a caller that blocks must refuse.
  */
 function scanCommand(command) {
     let s = String(command);
     let i = 0;
     let groups = 0;
     const out = [];
+    out.open = false;
     let heredocs = [];
+    let scope = { parent: null, owner: null, first: false };
+    let current = null;
+    const lineStarts = new Map();
     const opaque = (text) => text.replace(/\s/g, ESCAPED_SPACE);
 
     /** Scan `text` with `read`, then carry on where this one stopped. */
     const inside = (text, read) => {
-        const saved = [s, i];
-        s = text; i = 0;
+        const saved = [s, i, heredocs];
+        s = text; i = 0; heredocs = [];
         while (i < s.length) read();
-        [s, i] = saved;
+        [s, i, heredocs] = saved;
+    };
+    /** Run `read` in a scope of its own: a `cd` in there ends with it. */
+    const subshell = (read) => {
+        const saved = [scope, current];
+        scope = { parent: scope, owner: current, first: !!current && startsCommand(current) };
+        read();
+        [scope, current] = saved;
     };
 
+    /** `${...}` at i, to its own `}`. A `{` in there opens nothing. In double quotes a `'` is text, except in a pattern. */
+    const parameter = (quoted) => {
+        const from = i;
+        i += 2;
+        const pattern = /[#!]?(?:\w+|[@*?$!-])(?:\[[^\]]*\])?[#%/^,]/y;
+        pattern.lastIndex = i;
+        const quotes = !quoted || pattern.test(s);
+        while (i < s.length && s[i] !== '}') {
+            const c = s[i];
+            if (c === '\\') i += 2;
+            else if (c === '"') { i++; doubleQuoted(false); }
+            else if (c === "'" && quotes) {
+                const end = s.indexOf("'", i + 1);
+                if (end < 0) out.open = true;
+                i = end < 0 ? s.length : end + 1;
+            } else if (c === '$') dollar(quoted);
+            else if (c === '`') backtick(quoted);
+            else i++;
+        }
+        if (i >= s.length) out.open = true;
+        i++;
+        // The words after `:-` can be the command itself.
+        if (/\bgit\b[\s\S]*\bpush\b/.test(s.slice(from, i)) && !/\$\(|`/.test(s.slice(from, i))) out.open = true;
+        return '$';
+    };
     /** `$...` at i, in a word or in double quotes. */
-    const dollar = () => {
-        if (s[i + 1] === '(') { i += 2; list(')'); return '$'; }
+    const dollar = (quoted) => {
+        if (s[i + 1] === '(') { i += 2; subshell(() => list(')')); return '$'; }
         if (s[i + 1] !== '{') { i++; return '$'; }
         const name = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/y;
         name.lastIndex = i;
         const m = name.exec(s);
         if (m) { i += m[0].length; return '$' + m[1]; }
-        let depth = 0;
-        let j = i + 1;
-        for (; j < s.length; j++) {
-            if (s[j] === '\\') j++;
-            else if (s[j] === '{') depth++;
-            else if (s[j] === '}' && --depth === 0) break;
-        }
-        const body = s.slice(i + 2, j);
-        i = j + 1;
-        if (/\$\(|`/.test(body)) inside(body, () => list(null));
+        return parameter(quoted);
+    };
+    /** A backtick at i. The shell finds the closing one first and reads the text between after that. */
+    const backtick = (quoted) => {
+        let end = i + 1;
+        while (end < s.length && s[end] !== '`') end += s[end] === '\\' ? 2 : 1;
+        if (end >= s.length) out.open = true;
+        const body = s.slice(i + 1, end).replace(quoted ? /\\([\\$`"])/g : /\\([\\$`])/g, '$1');
+        i = end + 1;
+        subshell(() => inside(body, () => list(null)));
         return '$';
     };
-    const backtick = () => { i++; list('`'); return '$'; };
 
     /** Text up to an unescaped `"`, or to the end when `open` (a heredoc body). */
     const doubleQuoted = (open) => {
         let text = '';
-        while (i < s.length) {
+        for (;;) {
+            if (i >= s.length) { if (!open) out.open = true; break; }
             const c = s[i];
             if (c === '"' && !open) { i++; break; }
             if (c === '\\' && s[i + 1] === '\n') i += 2;
             else if (c === '\\' && /["\\$`]/.test(s[i + 1] || '')) { text += s[i + 1]; i += 2; }
-            else if (c === '$') text += dollar();
-            else if (c === '`') text += backtick();
+            else if (c === '$') text += dollar(true);
+            else if (c === '`') text += backtick(true);
             else { text += c; i++; }
         }
         return text;
@@ -247,6 +294,7 @@ function scanCommand(command) {
             let j = i + (ansi ? 2 : 1);
             const from = j;
             while (j < s.length && s[j] !== "'") j += ansi && s[j] === '\\' ? 2 : 1;
+            if (j >= s.length) out.open = true;
             i = j + 1;
             return (ansi ? '$' : '') + opaque(s.slice(from, j));
         }
@@ -256,9 +304,9 @@ function scanCommand(command) {
             separator.lastIndex = i;
             const m = separator.exec(s);
             if (m) { i += m[0].length; return ' '; }
-            return dollar();
+            return dollar(false);
         }
-        if (c === '`') return backtick();
+        if (c === '`') return backtick(false);
         if (c === '\\') {
             i += 2;
             if (next === undefined || next === '\n') return '';
@@ -288,25 +336,41 @@ function scanCommand(command) {
         return text;
     };
 
+    /** Where the first line that is exactly `text` starts, at or after `at`, or -1. `<<-` drops leading tabs. */
+    const lineFrom = (text, tabs, at) => {
+        const key = (tabs ? '-' : '=') + s;
+        let lines = lineStarts.get(key);
+        if (!lines) {
+            lineStarts.set(key, lines = new Map());
+            let from = 0;
+            for (const line of s.split('\n')) {
+                const name = tabs ? line.replace(/^\t+/, '') : line;
+                if (!lines.has(name)) lines.set(name, []);
+                lines.get(name).push(from);
+                from += line.length + 1;
+            }
+        }
+        const starts = lines.get(text) || [];
+        let low = 0;
+        for (let high = starts.length; low < high;) {
+            const mid = (low + high) >> 1;
+            if (starts[mid] < at) low = mid + 1; else high = mid;
+        }
+        return low < starts.length ? starts[low] : -1;
+    };
     /** The bodies of the heredocs opened on the line that ends at i. */
     const readHeredocs = () => {
         const open = heredocs;
         heredocs = [];
         for (const h of open) {
-            let at = i;
-            let end = -1;
-            while (at < s.length) {
-                let eol = s.indexOf('\n', at);
-                if (eol < 0) eol = s.length;
-                if (s.slice(at, eol).trim() === h.delimiter) { end = at; at = eol; break; }
-                at = eol + 1;
-            }
+            const end = lineFrom(h.delimiter, h.tabs, i);
             // No end line: read on, so what follows is judged as commands.
             if (end < 0) continue;
             const body = s.slice(i, end);
             h.segment.stdin += body;
-            i = at;
-            if (!h.quoted && /\$\(|`/.test(body)) inside(body, () => doubleQuoted(true));
+            const eol = s.indexOf('\n', end);
+            i = eol < 0 ? s.length : eol + 1;
+            if (!h.quoted && /\$[({]|`/.test(body)) inside(body, () => doubleQuoted(true));
         }
     };
 
@@ -314,9 +378,12 @@ function scanCommand(command) {
     function list(end) {
         let group = ++groups;
         let cur;
-        let wordAt;
-        const fresh = () => { cur = { text: '', group, writes: [], reads: [], stdin: '' }; wordAt = 0; };
+        // In a substitution, the `)` after a `case` pattern does not close it.
+        let cases = 0;
+        const caseStep = () => (/^\s*(?:(?:do|then|else|if|while|until|!)\s+)*case\s/.test(cur.text) ? 1 : /^\s*esac\b/.test(cur.text) ? -1 : 0);
+        const fresh = () => { current = cur = { text: '', wordAt: 0, group, scope, writes: [], reads: [], stdin: '' }; };
         const flush = () => {
+            if (end) cases += caseStep();
             cur.text = cur.text.trim();
             if (cur.text || cur.writes.length || cur.stdin) out.push(cur);
             fresh();
@@ -325,17 +392,17 @@ function scanCommand(command) {
         while (i < s.length) {
             const c = s[i];
             const next = s[i + 1];
-            const atStart = wordAt === cur.text.length;
-            if (c === end) { i++; break; }
+            const atStart = cur.wordAt === cur.text.length;
+            if (c === end && cases + caseStep() <= 0) { i++; flush(); return; }
             if (c === '\n') { i++; const { length } = heredocs; if (length) readHeredocs(); group = ++groups; flush(); cur.group = group; continue; }
-            if (/\s/.test(c)) { i++; cur.text += ' '; wordAt = cur.text.length; continue; }
+            if (/\s/.test(c)) { i++; cur.text += ' '; cur.wordAt = cur.text.length; continue; }
             if (c === '#' && atStart) { while (i < s.length && s[i] !== '\n') i++; continue; }
             if (c === '<' || c === '>' || (c === '&' && next === '>')) {
-                if (c !== '&' && next === '(') { i += 2; list(')'); cur.text += PROCESS_SUB; continue; }
+                if (c !== '&' && next === '(') { i += 2; subshell(() => list(')')); cur.text += PROCESS_SUB; continue; }
                 // A number, or {name}, touching the operator is a file descriptor.
-                if (/^(?:\d+|\{\w+\})$/.test(cur.text.slice(wordAt))) cur.text = cur.text.slice(0, wordAt);
+                if (/^(?:\d+|\{\w+\})$/.test(cur.text.slice(cur.wordAt))) cur.text = cur.text.slice(0, cur.wordAt);
                 cur.text += ' ';
-                wordAt = cur.text.length;
+                cur.wordAt = cur.text.length;
                 const operator = /&>>?|<<<|<<-?|>>|>\||>&|<&|<>|>|</y;
                 operator.lastIndex = i;
                 const op = operator.exec(s)[0];
@@ -343,8 +410,10 @@ function scanCommand(command) {
                 if (op === '<<' || op === '<<-') {
                     while (s[i] === ' ' || s[i] === '\t') i++;
                     const from = i;
-                    const delimiter = unwrap(word());
-                    heredocs.push({ delimiter, quoted: /["'\\]/.test(s.slice(from, i)), segment: cur });
+                    const name = unwrap(word());
+                    const raw = s.slice(from, i);
+                    // `<<\EOF` ends at EOF.
+                    heredocs.push({ delimiter: /["']/.test(raw) ? name : unescapeWord(name), tabs: op === '<<-', quoted: /["'\\]/.test(raw), segment: cur });
                     continue;
                 }
                 const target = word();
@@ -359,19 +428,40 @@ function scanCommand(command) {
                 flush();
                 continue;
             }
-            if (c === '(') { i++; flush(); list(')'); continue; }
+            if (c === '(') { i++; flush(); subshell(() => list(')')); continue; }
             // `{` and `}` group commands only as words of their own.
             if (atStart && ((c === '{' && /\s/.test(next || ' ')) || c === '}')) { i++; group = ++groups; flush(); continue; }
             cur.text += piece();
         }
+        if (end) out.open = true;
         flush();
     }
     while (i < s.length) list(null);
     return out;
 }
 
-/** The words of each simple command, as one string each. */
-const commandSegments = (command) => scanCommand(command).map((seg) => seg.text).filter(Boolean);
+/** The folder each command of a scan runs in. A `cd` counts for the rest of its own scope, and not from inside a pipe. */
+function folders(segs, cwd) {
+    const dirs = new Map();
+    const sizes = new Map();
+    for (const seg of segs) sizes.set(seg.group, (sizes.get(seg.group) || 0) + 1);
+    const of = (scope) => {
+        const chain = [];
+        while (scope && !dirs.has(scope)) { chain.push(scope); scope = scope.parent; }
+        const dir = scope ? dirs.get(scope) : cwd;
+        for (const s of chain) dirs.set(s, dir);
+        return dir;
+    };
+    return {
+        at: (seg) => of(seg.scope),
+        /** Follow `seg` if it is a `cd`, and say whether it was. */
+        move: (seg) => {
+            const to = cdTarget(seg.text, of(seg.scope));
+            if (to && sizes.get(seg.group) === 1) dirs.set(seg.scope, to);
+            return !!to;
+        },
+    };
+}
 
 const unwrap = (tok) => tok.split(ESCAPED_SPACE).join(' ');
 
@@ -462,8 +552,7 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const commandName = (tok) => ((tok || '').match(/^(?:.*[/\\])?([^/\\]+?)(?:\.(?:exe|cmd|bat))?$/) || [])[1]?.toLowerCase() || '';
 
 /** The index of the first word that is neither an assignment nor a wrapper or its options. */
-function skipWrappers(toks) {
-    let i = 0;
+function skipWrappers(toks, i = 0) {
     for (;;) {
         // Leading environment assignments: FOO=bar git commit
         while (i < toks.length && ASSIGNMENT.test(toks[i])) i++;
@@ -485,10 +574,17 @@ const unescapeWord = (tok) => tok.replace(/\\(.)/g, '$1');
  *  another command, as in `find -exec sh -c` or `timeout 60 bash -c`, so any word counts. */
 function shellCommandString(toks) {
     for (let k = 0; k < toks.length; k++) {
-        if (!/^(?:ba|z|da|k)?sh$/.test(commandName(toks[k]))) continue;
-        for (let i = k + 1; i < toks.length && toks[i].startsWith('-'); i++) {
-            if (/^-[A-Za-z]*c[A-Za-z]*$/.test(toks[i])) return unescapeWord(toks.slice(i + 1).map(unwrap).join(' '));
+        const name = commandName(toks[k]);
+        const flag = /^(?:ba|z|da|k)?sh$/.test(name) ? /^-[A-Za-z]*c[A-Za-z]*$/
+            : /^(?:pwsh|powershell)$/.test(name) ? /^[-/]c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i
+                : name === 'cmd' ? /^\/{1,2}[ck]$/i : null;
+        if (!flag) continue;
+        // PowerShell's own options take values, so its flag may come after a plain word.
+        const plainWords = /^(?:pwsh|powershell)$/.test(name);
+        for (let i = k + 1; i < toks.length && (plainWords || /^[-/]/.test(toks[i])); i++) {
+            if (flag.test(toks[i])) return unescapeWord(toks.slice(i + 1).map(unwrap).join(' '));
         }
+        if (plainWords) return null;
     }
     return null;
 }
@@ -499,18 +595,34 @@ function parseGitSegment(segment, cwd) {
     // remain opaque, so an echo of a quoted command is still one argument.
     let i = toks.findIndex((t) => commandName(t) === 'git' || commandName(unescapeWord(t)) === 'git');
     if (i < 0) return null;
-    const envCount = i;
+    let envCount = i;
     i++;
 
-    let dir = cwd;
+    /** Where `env -C` starts it. */
+    const start = () => {
+        let at = cwd;
+        for (let j = 0; j < envCount; j++) {
+            if (commandName(toks[j]) !== 'env') continue;
+            for (j++; j < envCount && (toks[j].startsWith('-') || ASSIGNMENT.test(toks[j])); j++) {
+                const glued = toks[j].match(/^--chdir=(.+)$/);
+                if (glued) at = resolveArg(at, glued[1]);
+                else if (/^(?:-C|--chdir)$/.test(toks[j]) && toks[j + 1]) at = resolveArg(at, toks[++j]);
+                else if (/^(?:-u|--unset)$/.test(toks[j])) j++;
+            }
+        }
+        return at;
+    };
+    let dir = start();
     let gitDir = null;
     // Global options other than -C, kept so closedRunPush can refuse any that
     // could send a push somewhere its arguments do not name (-c url.*.insteadOf).
-    const globals = [];
+    let globals = [];
     // The -c values, so an alias defined on the command line can be expanded.
-    const configs = [];
+    let configs = [];
     for (; i < toks.length; i++) {
         const t = toks[i];
+        // `sudo -u git git push`: the first git was a value, not the command.
+        if (commandName(t) === 'git') { envCount = i; dir = start(); gitDir = null; globals = []; configs = []; continue; }
         if (t === '-C') { const v = toks[++i]; if (v) dir = resolveArg(dir, v); continue; }
         if (t.startsWith('--work-tree=')) { globals.push(t); dir = resolveArg(dir, t.slice(12)); continue; }
         if (t === '--work-tree') { globals.push(t); const v = toks[++i]; if (v) dir = resolveArg(dir, v); continue; }
@@ -645,17 +757,8 @@ const API_VALUE_OPTS = new Set(['-X', '--method', '-H', '--header', '-f', '--raw
 function rawMergeSegment(segments) {
     for (const seg of segments) {
         const toks = seg.split(/\s+/).filter(Boolean).map((t) => unwrap(t).replace(/["']/g, ''));
-        let i = 0;
-        let viaEnv = false;
-        for (; i < toks.length; i++) {
-            const t = toks[i];
-            if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t === 'command' || t === 'exec') continue;
-            if (path.basename(t.replace(/\\/g, '/')) === 'env') { viaEnv = true; continue; }
-            if (viaEnv && t.startsWith('-')) continue;
-            break;
-        }
-        const bin = path.basename(String(toks[i] || '').replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
-        if (bin !== 'gh') continue;
+        const i = commandStarts(toks).find((k) => commandName(toks[k]) === 'gh');
+        if (i === undefined) continue;
         const rest = toks.slice(i + 1);
         // The subcommand words, skipping gh's own options and their values.
         const words = [];
@@ -713,20 +816,106 @@ const DEFAULT_BRANCHES = new Set(['main', 'master']);
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 
 /** The branch `dir` has checked out, or null. Never throws. */
-function currentBranch(dir) {
-    try {
-        // trusted-git.js, never `git` by bare name: this hook's cwd is the
-        // session's folder, which is untrusted.
-        const r = require(path.join(__dirname, '..', 'scripts', 'trusted-git.js'))
-            .spawnGit(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { encoding: 'utf8', timeout: 3000 });
-        return r.status === 0 ? r.stdout.trim() : null;
-    } catch {
-        return null;
+const currentBranch = (dir) => askGit(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+
+const answers = new Map();
+/** What git prints for `args` in `dir`, or null. One process per question. */
+function askGit(dir, args) {
+    const key = [dir, ...args].join('\n');
+    if (!answers.has(key)) {
+        let answer = null;
+        try {
+            // trusted-git.js, never `git` by bare name: this hook's cwd is the
+            // session's folder, which is untrusted.
+            const r = require(path.join(__dirname, '..', 'scripts', 'trusted-git.js'))
+                .spawnGit(dir, args, { encoding: 'utf8', timeout: 3000 });
+            if (r.status === 0) answer = r.stdout.trim() || null;
+        } catch { /* unknown */ }
+        answers.set(key, answer);
+    }
+    return answers.get(key);
+}
+
+/** The work tree `dir` belongs to, by its .git entry, or `dir`. */
+function workTree(dir) {
+    for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+        if (fs.existsSync(path.join(d, '.git'))) return process.platform === 'win32' ? d.toLowerCase() : d;
+        if (d === path.dirname(d)) return path.resolve(dir);
     }
 }
 
+/**
+ * The branches HEAD can name after the git commands seen so far. `git checkout main && git push`
+ * pushes main, whatever is checked out when the hook runs. `names` holds every possible branch,
+ * and null for one that cannot be read. Nothing is asked of git until a push needs the answer.
+ */
+function headTracker(valuesOf) {
+    const trees = new Map();
+    const once = (f) => { let v; return () => (v === undefined ? (v = f()) : v); };
+    const stateOf = (dir) => {
+        const root = workTree(dir);
+        if (!trees.has(root)) {
+            trees.set(root, { names: once(() => [currentBranch(dir)]), before: once(() => [askGit(dir, ['rev-parse', '--abbrev-ref', '@{-1}'])]) });
+        }
+        return [root, trees.get(root)];
+    };
+    const short = (name) => name.replace(/^refs\/heads\//, '');
+    const VALUED = { checkout: /^--(?:conflict|pathspec-from-file)$/, switch: /^--conflict$/, rebase: /^(?:--onto|-s|--strategy|-X|--strategy-option|-x|--exec|--whitespace|-C)$/ };
+    return {
+        names: (dir) => stateOf(dir)[1].names(),
+        see: (g) => {
+            if (!/^(?:checkout|switch|branch|symbolic-ref|rebase)$/.test(g.sub)) return;
+            const plain = [];
+            let made = null;       // the value of -b, -B, -c, -C or --orphan
+            let forced = false;
+            let track = false;
+            let rename = false;
+            let paths = false;
+            for (let i = 0; i < g.args.length; i++) {
+                const a = g.args[i];
+                if (a === '--') { paths = true; break; }
+                if (VALUED[g.sub] && VALUED[g.sub].test(a)) { i++; continue; }
+                if (/^(?:checkout|switch)$/.test(g.sub) && /^(?:-[a-zA-Z]*[bBcC]|--orphan|--create|--force-create)$/.test(a)) {
+                    forced = /[BC]$|^--force/.test(a);
+                    made = g.args[++i] || null;
+                    continue;
+                }
+                if (/^(?:-t|--track(?:=.*)?)$/.test(a)) track = true;
+                if (g.sub === 'branch' && /^(?:-[a-zA-Z]*[mM]|--move)$/.test(a)) rename = true;
+                if (a.startsWith('-') && a !== '-') continue;
+                plain.push(a);
+            }
+            const [root, state] = stateOf(g.dir);
+            const go = (names) => trees.set(root, { names: once(names), before: state.names });
+            /** Every value a branch word can have. An expansion with no known value is null. */
+            const read = (word) => valuesOf(word).map((v) => (/[$`*?]/.test(v) ? null : short(unescapeWord(v))));
+            // `-b` fails on a branch that exists, so a name it cannot read is still not main.
+            if (made !== null) return go(() => read(made).map((n) => (n === null && !forced ? '(new branch)' : n)));
+            if (g.sub === 'symbolic-ref') { if (plain[0] === 'HEAD' && plain[1]) go(() => read(plain[1])); return; }
+            if (g.sub === 'branch') {
+                if (!rename || !plain.length) return;
+                const to = plain[plain.length - 1];
+                return go(() => (plain.length === 1 || state.names().includes(short(plain[0])) ? read(to) : state.names()));
+            }
+            if (g.sub === 'rebase') { if (plain.length === 2) go(() => read(plain[1])); return; }
+            // `git checkout <tree> <path>` restores files.
+            if (paths || plain.length !== 1) return;
+            const [name] = plain;
+            if (name === '-' || name === '@{-1}') return go(state.before);
+            if (track) return go(() => read(name.replace(/^[^/]*\//, '')));
+            if (g.sub === 'switch') return go(() => read(name));
+            // One word after checkout is a branch or a file. When git knows no such branch, HEAD may not have moved.
+            go(() => read(name).flatMap((n) => {
+                if (n === null || DEFAULT_BRANCHES.has(n)) return [n];
+                const known = askGit(g.dir, ['for-each-ref', '--count=1', '--format=%(refname)', `refs/heads/${n}`, `refs/remotes/*/${n}`]);
+                return known ? [n] : [n, ...state.names()];
+            }));
+        },
+    };
+}
+
 /** What a parsed `git push` sends to a default branch, as a short label, or null. */
-function defaultBranchPush(g) {
+function defaultBranchPush(g, heads) {
     const positional = [];
     let repoOption = false;
     let options = true;
@@ -750,8 +939,12 @@ function defaultBranchPush(g) {
     }
     // --repo already supplied the remote: the first positional is a refspec.
     const refspecs = positional.slice(repoOption ? 0 : 1);
-    let cur;
-    const branchOf = (name) => (name === 'HEAD' || name === '@' ? (cur === undefined ? (cur = currentBranch(g.dir)) : cur) : name);
+    // Of the branches HEAD can name, the one that decides: a default branch, then an unknown one.
+    const branchOf = (name) => {
+        if (name !== 'HEAD' && name !== '@') return name;
+        const names = heads.names(g.dir);
+        return names.find((n) => DEFAULT_BRANCHES.has(n)) || (names.includes(null) ? null : names[0]);
+    };
     for (const r of refspecs) {
         const dst = branchOf((r.includes(':') ? r.slice(r.indexOf(':') + 1) : r).replace(/^\+/, '').replace(/^(?:refs\/)?heads\//, ''));
         if (!dst) return 'an unknown destination (matching refspec or unresolved HEAD)';
@@ -780,6 +973,10 @@ const LAUNCHERS = new Map([
     ['setsid', []], ['stdbuf', ['-i', '-o', '-e']], ['ionice', ['-c', '-n', '-p']], ['doas', ['-u', '-C']],
     ['winpty', []], ['unbuffer', []], ['caffeinate', ['-t', '-w']], ['chronic', []],
 ]);
+// Variables named after a tool whose own `push` is not git's.
+const OTHER_PUSHERS = /docker|podman|adb|helm|oras|skopeo|crane|npm|yarn|dotnet|nuget|fly|heroku|firebase/i;
+// Commands whose `--` only ends their own options. After any other, a command may follow.
+const PLAIN_DASHES = /^(?:git|gh|printf|echo|e?grep|fgrep|rg|sed|awk|cat|ls|cp|mv|rm|mkdir|rmdir|touch|head|tail|sort|test|cd|set|node|basename|dirname)$/;
 const FIND_RUNS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
 // Commands that read or label a file and leave no copy of it under another name.
 const NO_COPY = new Set(['cat', 'chmod', 'rm', 'ls', 'wc', 'head', 'tail', 'grep', 'gh', 'git', 'test', '[', '[[', 'echo', 'printf']);
@@ -787,7 +984,7 @@ const NO_COPY = new Set(['cat', 'chmod', 'rm', 'ls', 'wc', 'head', 'tail', 'grep
 /** Where the command word is, from `i` on, past keywords, wrappers and launchers. */
 function commandStart(toks, i) {
     for (;;) {
-        i += skipWrappers(toks.slice(i));
+        i = skipWrappers(toks, i);
         if (SHELL_KEYWORDS.has(toks[i])) { i++; continue; }
         const valued = LAUNCHERS.get(commandName(toks[i]));
         if (!valued) return i;
@@ -800,31 +997,92 @@ function commandStart(toks, i) {
 /** Every place in these words where a command starts: the first, and each one `find` runs. */
 function commandStarts(toks) {
     const starts = [commandStart(toks, 0)];
-    if (commandName(toks[starts[0]]) === 'find') {
+    const name = commandName(toks[starts[0]]);
+    if (name === 'find') {
         toks.forEach((t, k) => { if (FIND_RUNS.has(t)) starts.push(commandStart(toks, k + 1)); });
+    } else if (!PLAIN_DASHES.test(name) && toks.indexOf('--') > starts[0]) {
+        // `doppler run -- <command>`
+        starts.push(commandStart(toks, toks.indexOf('--') + 1));
     }
     return starts.filter((k) => k < toks.length);
 }
 
+/** Whether the next word of `seg` is the command: only assignments, keywords and wrappers come before it. */
+function startsCommand(seg) {
+    // A command that has its word keeps it, so a long text is split only until then.
+    if (seg.named || /\S/.test(seg.text.slice(-1))) return false;
+    const toks = seg.text.split(/\s+/).filter(Boolean);
+    seg.named = commandStart(toks, 0) < toks.length;
+    return !seg.named;
+}
+
+/** Whether this command is itself a git push. It is judged where it stands, and what it prints is no script. */
+function isGitPush(seg) {
+    const toks = seg.text.split(/\s+/).filter(Boolean);
+    const at = commandStart(toks, 0);
+    if (commandName(toks[at]) !== 'git') return false;
+    const g = parseGitSegment(toks.slice(at).join(' '), '/');
+    return !!g && g.sub === 'push';
+}
+
+/** Whether `text` can be a git push that is read later: git, or an expansion or '%s' that may be git, a few
+ *  words before `push`. `list.push(x)` and "then push it" are not. */
+const writesPush = (text) => /(?:\bgit\b|[$`]|%s)\S*(?:\s+\S+){0,12}?\s+push\b/
+    .test(unescapeWord(unwrap(text)).replace(/["',\[\]()]/g, ' ').replace(/\.push\b/g, ''));
+const saysPush = (text) => PUSH_WORD.test(unescapeWord(unwrap(text)).replace(/["']/g, ''));
+
+/** The commands that hold a substitution whose text can print a push: `eval "$(echo git push)"`. */
+function printedInto(segs) {
+    const all = new Set();
+    const first = new Set();
+    const seen = new Set();
+    for (const seg of segs) {
+        if (!seg.scope.parent || !(saysPush(seg.text) || saysPush(seg.stdin)) || isGitPush(seg)) continue;
+        for (let s = seg.scope; s && !seen.has(s); s = s.parent) {
+            seen.add(s);
+            if (s.owner) { all.add(s.owner); if (s.first) first.add(s.owner); }
+        }
+    }
+    return { all, first };
+}
+
 /** Every value this command gives each variable, and the variables whose value can hold a push. */
-function assignedValues(segs) {
+function assignedValues(segs, printed) {
     const values = new Map();
     const usedBy = new Map();
     const queue = [];
-    for (const { text } of segs) {
-        const toks = text.split(/\s+/);
-        let i = /^(?:export|declare|local|readonly|typeset)$/.test(toks[0]) ? 1 : 0;
+    const give = (name, value) => {
+        if (!values.has(name)) values.set(name, []);
+        values.get(name).push(value);
+        if (saysPush(value)) queue.push(name);
+        for (const [, used] of value.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+            if (!usedBy.has(used)) usedBy.set(used, []);
+            usedBy.get(used).push(name);
+        }
+    };
+    // `read` takes its value from text that another command prints.
+    const fromInput = segs.some((seg) => /\bgit\b[\s\S]*\bpush\b/.test(seg.text + seg.stdin) && !isGitPush(seg));
+    for (const seg of segs) {
+        const toks = seg.text.split(/\s+/);
+        let i = 0;
+        while (SHELL_KEYWORDS.has(toks[i])) i++;
+        if (toks[i] === 'for' && toks[i + 2] === 'in') { toks.slice(i + 3).forEach((v) => give(toks[i + 1], v)); continue; }
+        const reader = skipWrappers(toks, i);
+        if (/^(?:read|mapfile|readarray)$/.test(toks[reader])) {
+            for (const name of toks.slice(reader + 1).filter((t) => /^[A-Za-z_]\w*$/.test(t)).concat('REPLY', 'MAPFILE')) {
+                give(name, '$');
+                if (fromInput) queue.push(name);
+            }
+            continue;
+        }
+        if (/^(?:export|declare|local|readonly|typeset)$/.test(toks[i])) i++;
         for (; i < toks.length; i++) {
             const m = toks[i].match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/);
             if (!m) { if (toks[i].startsWith('-')) continue; break; }
             const [, name, appended, value] = m;
-            if (!values.has(name)) values.set(name, []);
-            values.get(name).push(appended ? '$' : value);
-            if (PUSH_WORD.test(unescapeWord(unwrap(value)))) queue.push(name);
-            for (const [, used] of value.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
-                if (!usedBy.has(used)) usedBy.set(used, []);
-                usedBy.get(used).push(name);
-            }
+            give(name, value);
+            if (appended) values.get(name).push('$');
+            if (printed.all.has(seg)) queue.push(name);
         }
     }
     const pushes = new Set();
@@ -842,16 +1100,16 @@ function assignedValues(segs) {
  * from what is written, not from the whole command: `bash build.sh > log; git push origin
  * claude/x` writes no push. A run of a different file counts only when a copy is possible.
  */
-function runsWrittenPush(segs, cwd, depth) {
+function runsWrittenPush(segs, cwd, depth, vars) {
     const files = new Set();
     const wordsOf = (seg) => seg.text.split(/\s+/).filter(Boolean);
     const commandOf = (toks) => commandName(toks[commandStart(toks, 0)]);
     const base = (file) => unwrap(file).split(/[/\\]/).pop();
     // `{ ...; } > file` and `done > file` hold their text in the commands before them.
     const block = (seg) => /^(?:done|fi|esac)?$/.test(seg.text);
-    const saysPush = (seg) => PUSH_WORD.test(unescapeWord(unwrap(seg.text)).replace(/\.push\b/g, ''))
+    const holds = (seg) => ((writesPush(seg.text) || vars.holdsPush(seg.text)) && !isGitPush(seg))
         || (PUSH_WORD.test(unescapeWord(seg.stdin)) && !!subagentDefaultPush(seg.stdin, cwd, depth + 1));
-    const pushGroups = new Set(segs.filter(saysPush).map((seg) => seg.group));
+    const pushGroups = new Set(segs.filter(holds).map((seg) => seg.group));
     if (!pushGroups.size) return false;
     for (const seg of segs) {
         if (!pushGroups.has(seg.group) && !block(seg)) continue;
@@ -867,7 +1125,8 @@ function runsWrittenPush(segs, cwd, depth) {
         return (seg.writes.length > 0 || !NO_COPY.has(commandOf(toks))) && toks.length > 1 && named(toks)
             && !/^(?:tee|sponge|\.|source)$/.test(commandOf(toks)) && !SHELL.test(commandOf(toks));
     });
-    const isRun = (file) => copied || unknown(base(file)) || files.has(base(file)) || [...files].some(unknown);
+    const anywhere = copied || [...files].some(unknown);
+    const isRun = (file) => anywhere || unknown(base(file)) || files.has(base(file));
     const runs = (list) => list.some((seg) => {
         const toks = wordsOf(seg);
         const inner = shellCommandString(toks);
@@ -886,7 +1145,7 @@ function runsWrittenPush(segs, cwd, depth) {
 
 /** What one git command in `text` sends to a default branch, or null. `guess`: its command word
  *  is an expansion with an unknown value, so only a push written beside it is judged. */
-function judgeGit(text, here, mentionsPush, vars, guess) {
+function judgeGit(text, here, mentionsPush, vars, heads, guess) {
     let g = parseGitSegment(text, here);
     if (!g) return null;
     if (guess && g.sub !== 'push') {
@@ -924,6 +1183,11 @@ function judgeGit(text, here, mentionsPush, vars, guess) {
         || configEnv || gitEnv || unsafeConfig)) {
         return { target: 'an unknown destination (repository or push configuration override)', dir: g.dir };
     }
+    // These run a command of their own, in places and on branches that are not worked out here.
+    if (/^(?:submodule|rebase|bisect|for-each-repo|filter-branch)$/.test(g.sub)
+        && (/\bgit(?:\s+-[cC]\s+\S+|\s+(?!-[cC]\s)-\S+)*\s+push\b/.test(unescapeWord(g.args.join(' '))) || (g.sub === 'for-each-repo' && g.args.includes('push')))) {
+        return { target: `an unknown destination (a push that git ${g.sub} runs)`, dir: g.dir };
+    }
     if (g.sub !== 'push') {
         // `git -c alias.p=push p ...` runs push. The last definition wins, as in git.
         const def = g.configs.filter((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`)).pop();
@@ -934,7 +1198,7 @@ function judgeGit(text, here, mentionsPush, vars, guess) {
         else if (PUSH_WORD.test(body)) return { target: `an unknown destination (alias ${g.sub} runs ${body})`, dir: g.dir };
         else return null;
     }
-    const hit = defaultBranchPush(g);
+    const hit = defaultBranchPush(g, heads);
     return hit ? { target: hit, dir: g.dir } : null;
 }
 
@@ -944,57 +1208,81 @@ function subagentDefaultPush(command, cwd, depth = 0) {
     if (!/\s(?:-C|--git-dir|--work-tree)\b/.test(command)) command = command.replace(CURRENT_BRANCH, 'HEAD');
     let here = cwd;
     const unreadable = (why) => ({ target: `an unknown destination (${why})`, dir: here });
+    const joined = command.replace(/\\\r?\n/g, '');
     if (depth > 3) return unreadable('a push written several scripts deep');
-    const mentionsPush = PUSH_WORD.test(unescapeWord(command).replace(/["']/g, ''))
-        || command.includes("$'") || /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/.test(command);
+    const mentionsPush = saysPush(joined) || command.includes("$'") || /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/.test(command);
+    // Every refusal below needs the word, an expansion that can spell it, or an alias read from the environment.
+    if (!mentionsPush && !/push|--config-env/.test(unescapeWord(joined).replace(/["']/g, ''))) return null;
     const segs = scanCommand(command);
-    const vars = assignedValues(segs);
-    const pushIn = (text) => PUSH_WORD.test(unescapeWord(unwrap(text)).replace(/["']/g, '')) || vars.holdsPush(text);
+    if (segs.open && writesPush(joined)) return unreadable('a command whose quotes or brackets do not close');
+    const printed = printedInto(segs);
+    const vars = assignedValues(segs, printed);
+    const heads = headTracker((word) => {
+        const name = (word.match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/) || [])[1];
+        return (name && vars.values.get(name)) || [word];
+    });
+    const dirs = folders(segs, cwd);
+    const pushIn = (text) => saysPush(text) || vars.holdsPush(text);
+    // The groups in which a command other than a push itself can print or hold one.
+    const feeding = new Set(segs.filter((seg) => (pushIn(seg.text) && !isGitPush(seg)) || pushIn(seg.stdin)).map((seg) => seg.group));
     for (const seg of segs) {
-        const moved = cdTarget(seg.text, here);
-        if (moved) { here = moved; continue; }
+        here = dirs.at(seg);
+        if (dirs.move(seg)) continue;
         const toks = seg.text.split(/\s+/).filter(Boolean);
         // The string a `bash -c` runs is not read for its destination: a push inside one fails closed.
         const inner = shellCommandString(toks);
-        if (inner !== null && pushIn(inner)) return unreadable('a push inside a shell -c string');
+        if (inner !== null && (pushIn(inner) || printed.all.has(seg) || (/\$|\{\}/.test(inner) && feeding.has(seg.group)))) {
+            return unreadable('a push inside a shell -c string');
+        }
+        if (printed.first.has(seg)) return unreadable('a command that a substitution prints');
 
         const starts = commandStarts(toks);
+        if (starts.length > 200) return unreadable('too many commands in one');
         for (const k of starts) {
             const name = commandName(toks[k]);
+            if (name !== 'git-push' && !/[$`*?]/.test(name) && !/^.*\[.+\]/.test(name)) continue;
             const rest = toks.slice(k + 1).join(' ');
             const before = toks.slice(0, k).join(' ');
             // git also runs `push` from a program of its own.
             if (name === 'git-push') {
-                const hit = judgeGit(`${before} git push ${rest}`, here, mentionsPush, vars, false);
+                const hit = judgeGit(`${before} git push ${rest}`, here, mentionsPush, vars, heads, false);
                 if (hit) return hit;
+                continue;
             }
             // A command word the shell fills in: judge each value this command gives it, or git when there is none.
-            if (!/[$`*?]/.test(name) && !/^.*\[.+\]/.test(name)) continue;
-            const known = vars.values.get((toks[k].match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/) || [])[1]) || ['$'];
+            const variable = (toks[k].match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/) || [])[1];
+            const known = vars.values.get(variable) || ['$'];
+            // `$DOCKER push "$IMAGE"`: with no value to judge, the name says which tool it is.
+            if (!vars.values.has(variable) && OTHER_PUSHERS.test(variable || '')) continue;
             if (vars.holdsPush(toks[k]) && known.some((v) => v.includes('$'))) return unreadable('shell expansion in a push');
             for (const value of new Set(known)) {
-                const guess = /[$`]/.test(value);
-                const hit = judgeGit(`${before} ${guess ? 'git' : unwrap(value)} ${rest}`, here, mentionsPush, vars, guess);
+                // `$TOOLS/adb` is adb, wherever it is.
+                const program = commandName(unwrap(value));
+                const guess = /[$`]/.test(value) && (!program || /[$`*?]/.test(program));
+                const hit = judgeGit(`${before} ${guess ? 'git' : /[$`]/.test(value) ? program : unwrap(value)} ${rest}`, here, mentionsPush, vars, heads, guess);
                 if (hit) return hit;
             }
         }
 
-        if (parseGitSegment(seg.text, here)) {
-            const hit = judgeGit(seg.text, here, mentionsPush, vars, false);
+        const names = starts.map((k) => commandName(toks[k]));
+        const g = parseGitSegment(seg.text, here);
+        if (g) {
+            const hit = judgeGit(seg.text, here, mentionsPush, vars, heads, false);
             if (hit) return hit;
-            continue;
+            heads.see(g);
+            // `eval git status "$X"` and `trap 'git ...'` are still judged below.
+            if (!names.some((n) => /^(?:eval|trap)$/.test(n))) continue;
         }
         if (inner !== null) continue;
-        const names = starts.map((k) => commandName(toks[k]));
         const shell = names.some((n) => SHELL.test(n));
         const sourced = starts.some((k) => toks[k] === '.' || toks[k] === 'source');
-        const indirect = shell || names.some((n) => /^(?:eval|xargs|watch)$/.test(n))
+        const indirect = shell || names.some((n) => /^(?:eval|xargs|watch|trap)$/.test(n))
             || (commandName(toks[0]) === 'env' && toks.some((t) => /^(?:-S|--split-string)(?:=|$)/.test(t)));
         // A shell that opens the command is refused beside any pipe or heredoc. One that a keyword or a
         // launcher starts is refused only when a push is in its own pipeline or on its stdin.
         const opens = SHELL.test(commandName(toks[skipWrappers(toks)]));
-        const fed = () => segs.some((other) => other.group === seg.group && (pushIn(other.text) || pushIn(other.stdin)));
-        if (indirect && (pushIn(seg.text) || (opens && mentionsPush && /<<|\|/.test(command)) || (shell && fed()))) {
+        const fed = () => feeding.has(seg.group);
+        if (indirect && (pushIn(seg.text) || printed.all.has(seg) || (opens && mentionsPush && /<<|\|/.test(command)) || (shell && fed()))) {
             return unreadable('a push passed to a shell or indirect command');
         }
         if (((shell || sourced) && seg.text.includes(PROCESS_SUB) && pushIn(command))
@@ -1002,7 +1290,7 @@ function subagentDefaultPush(command, cwd, depth = 0) {
             return unreadable('a push passed to a shell or indirect command');
         }
     }
-    if (mentionsPush && runsWrittenPush(segs, here, depth)) return unreadable('a push written to a file that this command runs');
+    if (mentionsPush && runsWrittenPush(segs, here, depth, vars)) return unreadable('a push written to a file that this command runs');
     return null;
 }
 
@@ -1053,7 +1341,10 @@ try {
         const marker = path.join(os.homedir(), ...MERGE_MARKER_PARTS);
         if (fs.existsSync(marker)) {
             // gh expands {owner}, {repo} and {branch} itself; the splitter reads braces as groups.
-            const hit = rawMergeSegment(commandSegments(command.replace(/\{(owner|repo|branch)\}/g, '$1')));
+            const segs = scanCommand(command.replace(/\{(owner|repo|branch)\}/g, '$1'));
+            const hit = rawMergeSegment(segs.map((seg) => seg.text))
+                // The split is a guess when the text ended early, so the words alone decide.
+                || (segs.open && /\bgh\b[\s\S]*\bpr\b[\s\S]*\bmerge\b/.test(unquoted) ? 'gh pr merge' : null);
             if (hit) {
                 const tool = path.join(__dirname, '..', 'scripts', 'merge-lock.js');
                 process.stderr.write(`Blocked: merge-lock enforcement is on (${marker}), and \`${hit}\` merges a PR `
@@ -1185,7 +1476,8 @@ try {
         ? role.session_id : null;
     const mine = data.session_id || null;
 
-    const segments = commandSegments(command);
+    const scanned = scanCommand(command).filter((seg) => seg.text);
+    const segments = scanned.map((seg) => seg.text);
 
     // A role file with no session_id is a machine-wide claim and applies here.
     // One that names a DIFFERENT session is somebody else's role: exit quiet,
@@ -1265,11 +1557,11 @@ try {
 
     const scratch = scratchRoots();
     const hits = [];
-    let here = cwd;                       // moves with each `cd` segment
-    for (const seg of segments) {
-        const moved = cdTarget(seg, here);
-        if (moved) { here = moved; continue; }
-        const g = parseGitSegment(seg, here);
+    const dirs = folders(scanned, cwd);   // moves with each `cd` segment
+    for (const seg of scanned) {
+        const here = dirs.at(seg);
+        if (dirs.move(seg)) continue;
+        const g = parseGitSegment(seg.text, here);
         if (!g || !BLOCKED_SUBCOMMANDS.has(g.sub)) continue;
         // A git write touches the working tree AND the object store, and
         // --git-dir can point them at different repos. Either one landing

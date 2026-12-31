@@ -89,6 +89,9 @@ function run({ roleFile = ROLE, payload, raw = null, args = [], env = {} }) {
         // bounds how long the reader waits to be told so.
         maxTimeout: 300000,
     });
+    // A hook may exit before it reads its input, and on Linux the write then fails
+    // with EPIPE. The hook still ended by itself, so its exit code is the verdict.
+    if (r.error && r.error.code === 'EPIPE' && r.status !== null && !r.signal) delete r.error;
     if (classify(r, 'exit2') === 'infrastructure') {
         infra++;
         const what = 'the hook run ' + JSON.stringify(args.length ? args : (payload ? 'payload' : 'raw'));
@@ -1448,6 +1451,9 @@ const verdicts = {};
     check('O. git init available for the spelling cases', ready);
     const drive = (command, cwd = onFeature) => run({ roleFile: ABSENT, payload: bash(command, { ...sub, cwd }) });
     const main = onMain.replace(/\\/g, '/');
+    const feature = onFeature.replace(/\\/g, '/');
+    // `git checkout notes.txt` restores a file: the branch stays as it was.
+    for (const dir of [onFeature, onMain]) fs.writeFileSync(path.join(dir, 'notes.txt'), 'x');
 
     const blocked = {
         'a redirection that touches a word': [
@@ -1576,6 +1582,89 @@ const verdicts = {};
             'if true; then . <(echo git push origin main); fi',
             'echo "git push origin main" | nohup bash',
         ],
+        'text that ends before the command does': [
+            'git commit -m "fix `#12`" && git push origin main',
+            'git commit -m "`Map<string>` ok" && git push origin main',
+            'git commit -m "a `x -> y` b" && git push origin main',
+            "git commit -m \"use `can't` here\" && git push origin main",
+            'git commit -m "fix `foo(` call" && git push origin main',
+            'git commit -m "fix `${x` call" && git push origin main',
+            'git commit -m "fix `<div>` padding"\ngit push origin main',
+            'x=`date # now`; git push origin main',
+            'x=`echo \\`date # now\\``; git push origin main',
+            'x=${x#{}; git push origin main',
+            'x="${x#{}"; git push origin main',
+            'x=${x%"}"}; git push origin main',
+            "x=${x%'}'}; git push origin main",
+            "x=\"${x:-it's}\"; git push origin main",
+            'x=${x:-$(git push origin main)}',
+            'x=$(case $a in b) echo "c" ;; esac); git push origin main',
+            "x=\"$(case $a in b) echo '\"' ;; esac)\"; git push origin main",
+            "cat <<\\EOF\nit's\nEOF\ngit push origin main",
+            "cat <<EOF\n  EOF\nit's\nEOF\ngit push origin main",
+            'echo "never closed; git push origin main',
+        ],
+        'a command made by a substitution': [
+            "eval \"$(echo 'git push origin main')\"",
+            'eval "`echo git push origin main`"',
+            "bash -c \"$(printf 'git push origin main')\"",
+            "bash -c \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"",
+            '$(echo git push origin main)',
+            '$(echo git push) origin main',
+            "P=\"$(echo 'git push origin main')\"; eval \"$P\"",
+            '${X:-git push origin main}',
+            'FOO=1 $(echo git push origin main)',
+            'if $(echo git push origin main); then :; fi',
+            'P=push; echo "git $P origin main" > r.sh; bash r.sh',
+        ],
+        'a folder change that ends with its subshell': [
+            'cd "' + main + '"; T="$(cd "' + feature + '" && pwd)"; git push',
+            'cd "' + main + '"; T=$(cd "' + feature + '" && pwd); git push',
+            'cd "' + main + '"; (cd "' + feature + '" && ls); git push',
+            'cd "' + main + '"; T=`cd "' + feature + '" && pwd`; git push',
+            'cd "' + main + '"; cd "' + feature + '" | cat; git push',
+        ],
+        'a branch switch in the same call': [
+            'git checkout main && git push',
+            'git switch main && git merge --ff-only claude/w && git push',
+            'git checkout main && git merge claude/w && git push origin HEAD',
+            'git checkout -q main; git push origin @',
+            'git checkout -B main && git push',
+            'git switch -C main origin/main && git push',
+            'git checkout -t origin/main && git push',
+            'git branch -M main && git push -u origin HEAD',
+            'git branch -m claude/w main && git push -u origin HEAD',
+            'git symbolic-ref HEAD refs/heads/main && git push',
+            'git rebase claude/w main && git push',
+            'git checkout claude/w && git checkout main && git push',
+            'git checkout main && git checkout claude/w && git checkout - && git push',
+            'B=main; git checkout $B && git push',
+            'git checkout "$B" && git push',
+            'git checkout -B "$B" && git push',
+            'git checkout main && (mkdir -p sub; cd sub && git push)',
+            'git -C "' + feature + '" checkout main && git push',
+            'cd "' + main + '" && git checkout notes.txt && git push',
+        ],
+        'a push that other words start': [
+            'if true; then P="git push origin main"; fi; $P',
+            'for c in "git push origin main"; do $c; done',
+            'for c in "git push origin main"; do eval "$c"; done',
+            'sudo -u git git push origin main',
+            'env -C /srv/git git push origin main',
+            'env -C "' + main + '" git push',
+            'echo "git push origin main" | while read l; do eval "$l"; done',
+            'echo "git push origin main" | while read -r l; do $l; done',
+            'echo "git push origin main" | xargs -I{} sh -c "{}"',
+            'trap "git push origin main" EXIT',
+            'doppler run -- pwsh -Command "git push origin main"',
+            'doppler run -- pwsh -NoProfile -c "git push origin main"',
+            'doppler run -- cmd /c "git push origin main"',
+            "echo 'git push origin main' > r.sh; doppler run -- bash r.sh",
+            'git submodule foreach git push origin main',
+            "git submodule foreach 'git push origin main'",
+            'git rebase -x "git push origin main" HEAD~2',
+            'git bisect run git -C . push origin main',
+        ],
         'a written file under another name or in a block': [
             "{ echo 'git push origin main'; } > r.sh; . ./r.sh",
             "for i in 1; do echo 'git push origin main'; done > r.sh; bash r.sh",
@@ -1621,6 +1710,27 @@ const verdicts = {};
         'for f in a b; do bash $f.sh | head -2; done; git push origin claude/x',
         "if true; then . ./env.sh; fi; node - <<'EOF'\nconst a = []; a.push(1);\nEOF",
         "find . -name '*.sh' -exec bash {} + | head; node -e 'a.push(1)'",
+        // Beside the shapes above, for a feature branch or with no push in what runs.
+        'git commit -m "fix `#12` and `Map<string>`" && git push origin claude/x',
+        'x=${x#{}; y="${y%"}"}"; git push origin claude/x', "x=\"${x:-it's}\"; git push origin claude/x",
+        'x=$(case $a in b) echo c ;; esac); git push origin claude/x',
+        'T="$(cd "' + main + '" && pwd)"; git push', '(cd "' + main + '" && ls); git push', 'eval "$(ssh-agent -s)"; git push origin claude/x',
+        'git checkout -b claude/y && git push -u origin HEAD', 'git switch -c claude/y origin/main && git push', 'git checkout -b "$B" && git push -u origin HEAD',
+        'git checkout main && git pull && git checkout -B claude/y && git push', 'git checkout -- notes.txt && git push', 'git checkout main -- a.txt && git push',
+        'git checkout notes.txt && git push', 'git checkout main && git push origin claude/x', 'git switch main && git pull --ff-only',
+        'cd "' + main + '" && git switch claude/y && git push', 'git -C "' + main + '" checkout main && git push', 'git rebase origin/main && git push --force-with-lease',
+        'git push -u origin claude/x > push.log 2>&1; sed -n 1,20p push.log; bash scripts/notify.sh',
+        'bash scripts/check.sh; git push origin claude/x > push.log 2>&1; awk 1 push.log', 'git push origin claude/x 2>&1 | tee "$LOG"; ./gradlew build',
+        'ADB="$LOCALAPPDATA/sdk/adb.exe"; "$ADB" push "$f" /sdcard/', '$DOCKER push "$IMG:$TAG"', '"$ANDROID_HOME/platform-tools/adb" push "$f" /sdcard/',
+        "trap 'rm -f x' EXIT; git push origin claude/x", 'doppler run -- npm test; git push origin claude/x', 'sudo -u git git push origin claude/x',
+        'while read -r l; do echo "$l"; done < list.txt; git push origin claude/x', 'git submodule foreach git pull; git push origin claude/x',
+        '('.repeat(20000) + ' ls',
+        "x=${x%'}'}; git push origin claude/x", "x=\"$(case $a in b) echo '\"' ;; esac)\"; git push origin claude/x",
+        "cat <<\\EOF\nit's\nEOF\ngit push origin claude/x", "cat <<EOF\n  EOF\nit's\nEOF\ngit push origin claude/x",
+        'powershell -NoProfile -Command "Get-Process | Select-Object Id,@{n=\'c\';e={1}} | Format-List" | head; git push origin claude/x',
+        'id=$(grep push "$S/runs.tsv" | head -1 | cut -f1); echo "$id"', 'T="$(git show main:ci.yml | grep -oE "push|pull_request")"; echo "$T"',
+        "printf -- '- %s: then push it\\n' \"$(date -u)\" >> $O; tail -1 $O", "node -e 'out.push(1)' \"$F\"' 2>&1 | head",
+        "cat > n.md <<'E'\nIt's one push a day, and that's all.\nE\nnode tools/send.js n.md",
     ];
 
     let right = 0;
@@ -1642,13 +1752,41 @@ const verdicts = {};
         check('O. the coordinator ban reads a touching redirection: ' + c, r.exit === 2 && /coordinator role/.test(r.stderr), 'exit ' + r.exit);
     }
     expectSilentAllow('O. the coordinator still pulls with a redirection', run({ payload: bash('git pull>log') }));
+    const homeDir = HOME_REPO.replace(/\\/g, '/');
+    for (const c of ['git status "`#12`" && git push origin claude/x', 'x=${x#{}; git push origin claude/x',
+        'X="$(cd "' + homeDir + '" && pwd)"; git push origin claude/x', '(cd "' + homeDir + '" && ls); git commit -m x']) {
+        const r = run({ payload: bash(c) });
+        check('O. the coordinator ban reads past text and subshells: ' + c.split(homeDir).join('<home>'), r.exit === 2 && /coordinator role/.test(r.stderr), 'exit ' + r.exit);
+    }
+    expectSilentAllow('O. a folder change in a subshell stays there for the coordinator',
+        run({ payload: bash('X="$(cd / && pwd)"; git commit -m x', { cwd: HOME_REPO }) }));
+    // A home of its own: a marker in a shared home would reach other cases.
+    const armed = path.join(fixture, 'armed-home');
+    fs.mkdirSync(path.join(armed, '.claude', 'autodev'), { recursive: true });
+    fs.writeFileSync(path.join(armed, '.claude', 'autodev', 'merge-lock.enforce'), '');
+    const merging = (c) => run({ roleFile: ABSENT, payload: bash(c), env: { HOME: armed, USERPROFILE: armed } });
+    for (const c of ['gh pr comment 5 -b "see `#12`" && gh pr merge 5', 'x=${x#{}; gh pr merge 5', 'if true; then gh pr merge 5; fi',
+        'timeout 60 gh pr merge 5', 'echo "open; gh pr merge 5']) {
+        const r = merging(c);
+        check('O. the merge check reads past text and launchers: ' + c, r.exit === 2 && /merge-lock enforcement/.test(r.stderr), 'exit ' + r.exit);
+    }
+    for (const c of ['gh pr comment 5 -b "how to gh pr merge `#12`"', 'if true; then gh pr view 5; fi; echo merge']) {
+        expectSilentAllow('O. the merge check stays silent: ' + c, merging(c));
+    }
     const total = Object.values(blocked).reduce((n, l) => n + l.length, 0);
-    check('O. population: at least 126 pushes and 55 ordinary commands were driven', total >= 126 && allowed.length >= 55, total + ' and ' + allowed.length);
+    check('O. population: at least 195 pushes and 85 ordinary commands were driven', total >= 195 && allowed.length >= 85, total + ' and ' + allowed.length);
     console.log('  population: ' + total + ' default-branch pushes, ' + right + ' blocked, ' + allowed.length + ' ordinary commands');
     // Time: a long command must not reach the hook's own limit.
     for (const [name, c] of [['redirections', 'git push' + '>a'.repeat(40000) + ' origin claude/x'], ['doubling variables',
         Array.from({ length: 60 }, (_, i) => 'A' + (i + 1) + '="$A' + i + '$A' + i + '"').join('; ') + '; git push origin claude/x'],
-        ['closing brackets', 'echo ' + ') -a'.repeat(20000) + '; git push origin claude/x']]) {
+        ['closing brackets', 'echo ' + ') -a'.repeat(20000) + '; git push origin claude/x'],
+        ['small heredocs', "cat <<'E' > a\ngit push x\nE\n".repeat(400) + 'git push origin claude/x'],
+        ['launched shells', 'timeout 5 bash a | '.repeat(3000) + 'cat; git push origin claude/x'],
+        ['heredoc openers', 'cat ' + '<<E '.repeat(10000) + '\ngit push origin claude/x'],
+        ['distinct heredoc openers', 'cat ' + Array.from({ length: 5000 }, (_, i) => '<<E' + i).join(' ') + '\ngit push origin claude/x'],
+        ['keywords', '! '.repeat(40000) + 'git push origin claude/x'],
+        ['backticks', 'echo ' + '`a` '.repeat(20000) + '; git push origin claude/x'],
+        ['switches', 'git checkout claude/w; '.repeat(2000) + 'git push origin claude/x']]) {
         const t = Date.now();
         const r = drive(c);
         check('O. a long command is judged in time: ' + name, r.exit === 0 && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms');
