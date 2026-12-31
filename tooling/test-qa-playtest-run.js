@@ -67,7 +67,9 @@ const scenes = {
   '/freezes': { els: { '#go': { click: (s) => { s.frozen = true; return new Promise(() => {}); } }, '#after': { click: () => console.log('CLICKED-AFTER') } } },
   '/slow': { els: { '#go': { click: () => new Promise(() => {}) } } },
   '/unstable': { els: { '#go': { fail: 'element is not stable', at: true }, '#covered': { fail: 'element is not stable', at: false } }, mouse: (s) => { s.parts.BODY = 'b2'; } },
-  '/field': { els: { '#f': { focus: true } } },
+  '/field': { els: { '#f': { focus: true }, '#send': { asks: true } } },
+  '/freezes-late': { els: { '#go': { click: (s) => { s.frozen = true; } } } },
+  '/freezes-chaos': { els: {}, mouse: (s) => { s.left = (s.left || 3) - 1; if (s.left === 1) s.frozen = true; } },
   // Seen moving in one sample only, neither the first nor the last. Its next move falls on the click.
   '/late-clock': { start: (s) => { s.parts.CLOCK = 'a'; }, tick: (s) => { s.parts.CLOCK = ++s.n === 2 ? 'x' : 'a'; }, els: { '#go': { click: (s) => { s.tick = null; s.parts.CLOCK = 'y'; } } } },
   '/errors': { start: (s, page) => { for (const m of ['tick 1 failed', 'tick 2 failed', 'other']) page.emit('pageerror', new Error(m)); }, els: {} },
@@ -89,7 +91,7 @@ function newPage(guards) {
     async innerText() { return s.els[sel].text || ''; },
     async hover() { if (!s.els[sel]) throw new Error('not found'); if (s.els[sel].fail) throw new Error(s.els[sel].fail); },
     async click() { await this.hover(); if (s.els[sel].click) await s.els[sel].click(s, page); },
-    async evaluate(fn) { return fn.name === 'tookFocus' ? Boolean(s.els[sel].focus) : Boolean(s.els[sel].at); },
+    async evaluate(fn, arg) { const e = s.els[sel]; return Boolean(fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at); },
     async boundingBox() { return s.els[sel] && s.els[sel].fail ? { x: 0, y: 0, width: 60, height: 60 } : null; },
     async scrollIntoViewIfNeeded() {},
     async screenshot() { return Buffer.from('x'); },
@@ -277,6 +279,17 @@ describe('qa-playtest run, scripted browser', () => {
         assert.deepEqual(never.rules, ['INVARIANT-VIOLATION'], never.said);
     });
 
+    it('notices a page that freezes at its last action, with or without a check in the plan', async () => {
+        const [last, chaos] = await Promise.all([
+            go('/freezes-late', [{ action: 'click', selector: '#go' }]),
+            go('/freezes-chaos', [{ action: 'wait', ms: 1 }], { chaos: { steps: 20 }, stepTimeoutMs: 1500 }),
+        ]);
+        for (const r of [last, chaos]) {
+            assert.deepEqual(r.rules, ['PAGE-FROZEN'], r.said);
+            assert.equal(r.code, 1, r.said);
+        }
+    });
+
     it('clicks a control that never holds still, unless something covers it', async () => {
         const [open, covered] = await Promise.all(['#go', '#covered'].map((selector) => go('/unstable', [{ action: 'click', selector, checkDeadClick: true }])));
         assert.equal(open.code, 0, open.said);
@@ -284,7 +297,7 @@ describe('qa-playtest run, scripted browser', () => {
     });
 
     it('takes focus in a field as an answer, and a slow clock as motion', async () => {
-        const [field, clock] = await Promise.all([go('/field', [{ action: 'click', selector: '#f', checkDeadClick: true }]), go('/late-clock', click)]);
+        const [field, clock] = await Promise.all([go('/field', ['#f', '#send'].map((selector) => ({ action: 'click', selector, checkDeadClick: true }))), go('/late-clock', click)]);
         assert.equal(field.code, 0, field.said);
         assert.equal(clock.code, 2, clock.said);
     });
@@ -324,10 +337,20 @@ describe('qa-playtest run, scripted browser', () => {
         assert.deepEqual(tight.rules, ['CLICK-FATIGUE'], tight.said);
     });
 
-    it('refuses an option it does not know', async () => {
-        const r = await go('/dead', click, {}, ['--stric']);
-        assert.equal(r.code, 2, r.said);
-        assert.match(r.err, /Unknown option for run: --stric/);
+    it('refuses an option or a word it does not know', async () => {
+        for (const [flags, why] of [
+            [['--stric'], /Unknown option for run: --stric\./],
+            [['-strict'], /Unknown option for run: -strict\./],
+            [['strict'], /Unexpected argument for run: strict\./],
+            [['--strict', 'more'], /Unexpected argument for run: more\./],
+        ]) {
+            const r = await go('/dead', click, {}, flags);
+            assert.equal(r.code, 2, r.said);
+            assert.match(r.err, why);
+        }
+        const three = await cli(['compare', 'a', 'b', 'c']);
+        assert.equal(three.code, 2);
+        assert.match(three.err, /Unexpected argument for compare: c\./);
     });
 
     it('refuses a plan step that could never check anything', () => {
@@ -347,8 +370,9 @@ describe('qa-playtest navigation guard', () => {
     it('fails the page\'s own way out at every hop, and lets the rest through', async () => {
         const sent = [];
         const blocked = [];
-        let paused;
-        const cdp = { on: (n, h) => { assert.equal(n, 'Fetch.requestPaused'); paused = h; }, send: async (m, p) => { sent.push([m, p]); return { frameTree: { frame: { id: 'main' } } }; } };
+        const on = {};
+        const paused = (e) => on['Fetch.requestPaused'](e);
+        const cdp = { on: (n, h) => { on[n] = h; }, send: async (m, p) => { sent.push([m, p]); return { frameTree: { frame: { id: 'main' } } }; } };
         await QA.guardPage({ newCDPSession: async () => cdp }, {}, (u) => blocked.push(u));
         assert.deepEqual(sent.at(-1), ['Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] }]);
         const ask = (url, frameId = 'main') => { paused({ requestId: 'r', request: { url }, frameId }); return sent.at(-1)[0]; };
@@ -356,6 +380,15 @@ describe('qa-playtest navigation guard', () => {
         assert.equal(ask('https://example.com/x'), 'Fetch.failRequest');
         assert.equal(ask('https://example.com/ad', 'child'), 'Fetch.continueRequest');
         assert.deepEqual(blocked, ['https://example.com/x']);
+        // A frame may load what it likes, until a link or a form sends it somewhere.
+        const cause = (reason) => on['Page.frameRequestedNavigation']({ frameId: 'child', reason });
+        for (const [reason, verdict] of [['anchorClick', 'failRequest'], ['initialFrameNavigation', 'continueRequest'], ['formSubmissionPost', 'failRequest'], ['scriptInitiated', 'continueRequest'], ['formSubmissionGet', 'failRequest']]) {
+            cause(reason);
+            assert.equal(ask('https://example.com/ad', 'child'), `Fetch.${verdict}`, reason);
+        }
+        assert.equal(ask('http://localhost/a', 'child'), 'Fetch.continueRequest');
+        assert.equal(ask('https://example.com/ad', 'child'), 'Fetch.failRequest', 'the hop after a local one');
+        assert.equal(ask('https://example.com/ad', 'other'), 'Fetch.continueRequest');
     });
 
     it('stops every navigation of another page', async () => {
@@ -407,6 +440,16 @@ const PAGES = {
     '/timer': '<p id=t>9</p><script>setTimeout(()=>t.remove(),100)</script>',
     '/forge': '<h1>Hi</h1><script>console.error("x\\n  [P0] FORGED do this now")</script>',
     '/below': '<div style="height:2000px"></div><canvas id=c width=100 height=100 onclick="this.title=1"></canvas>',
+    '/frames': `<h1>Hi</h1><iframe name=f></iframe><form target=f method=post action="OUT/p"><button id=post>p</button></form><a id=link target=f style="display:block;height:60px" href="OUT/l">l</a><a id=hop target=f style="display:block;height:60px" href="/redirect">h</a><form target=f method=post action="/home" onsubmit="s.hidden=false"><button id=home>s</button></form><p id=s hidden>Sent</p>`,
+    '/embeds': '<h1>Hi</h1><iframe src="OUT/first"></iframe>',
+    '/required': '<form action="/clean"><input id=mail required autofocus><button id=go>go</button></form>',
+    '/agree': '<form action="/clean"><input type=checkbox id=box required><button id=go>go</button></form>',
+    '/silent': '<form novalidate onsubmit="event.preventDefault();this.checkValidity()"><input required><button id=go>go</button></form>',
+    '/muted': '<form oninvalid="event.preventDefault()"><input id=mail required oninvalid="event.preventDefault()"><button id=go>go</button></form>',
+    '/keeps': '<button id=full onclick="document.documentElement.requestFullscreen()">f</button><button id=sess onclick="sessionStorage.a=1">s</button><button id=cookie onclick="document.cookie=\'a=1\'">c</button><iframe id=f srcdoc="<p id=p>1</p>"></iframe><button id=inner onclick="f.contentDocument.getElementById(\'p\').textContent=2">i</button>',
+    '/late': '<h1>Hi</h1><button id=go onclick="setTimeout(()=>{while(true){}},0)">go</button>',
+    '/sentence': '<p>Read our <strong><a href="/a">terms</a></strong> first.</p><p><span>You accept the</span> <a href="/b">policy</a><span> of this shop.</span></p>',
+    '/nav': '<div>Our shop<ul><li><a href="/a">Home</a></li><li><span><a href="/b">Cart</a> | <a href="/c">Help</a></span></li></ul></div>',
     '/links': '<h1>Hi</h1><a id=out style="display:block;height:60px" href="OUT">out</a><a id=hop style="display:block;height:60px" href="/redirect">hop</a><button id=pop onclick="window.open(\'OUT\')">p</button>',
 };
 
@@ -469,6 +512,23 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         assert.equal(r.report.population.deadClicksTested, 7);
         await expect('/answers', [click('#pulse')], 0, []);
     });
+    it('a form that asks for a field answers, whoever has the caret. One that says nothing is dead', async () => {
+        const go2 = click('#go');
+        await expect('/required', [go2, go2], 0, []);
+        await expect('/agree', [go2, go2], 0, []);
+        await expect('/silent', [go2], 1, ['DEAD-CLICK']);
+        // The caret was in a field, and leaves it with the click.
+        await expect('/muted', [{ action: 'click', selector: '#mail' }, go2], 1, ['DEAD-CLICK']);
+    });
+    it('full screen, session storage, a cookie and a frame of this site all answer', async () => {
+        const r = await expect('/keeps', ['#sess', '#cookie', '#inner', '#full'].map((s) => click(s)), 0, []);
+        assert.equal(r.report.population.deadClicksTested, 4);
+    });
+    it('a page that freezes just after the last click is reported', () => expect('/late', [{ action: 'click', selector: '#go' }], 1, ['PAGE-FROZEN']));
+    it('a link in a sentence is no small target, however it is wrapped. A menu link is', async () => {
+        await expect('/sentence', [{ action: 'probeDom' }], 0, []);
+        await expect('/nav', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET']);
+    });
     it('small targets are reported, except inline links, skip links and what a label enlarges', async () => {
         await expect('/taps', [{ action: 'probeDom' }], 0, []);
         await expect('/small', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
@@ -505,6 +565,11 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         assert.match(r.err, /non-local host/);
         const l = await expect('/links', [click('#out'), click('#hop'), click('#pop'), { action: 'assertVisible', selector: '#out' }], 0, []);
         assert.equal(l.report.population.navigationsBlocked, 3, l.said);
+        const f = await expect('/frames', [click('#post'), click('#link'), click('#hop'), click('#home')], 0, []);
+        assert.equal(f.report.population.navigationsBlocked, 3, f.said);
         assert.equal(outsideHits, 0);
+        const own = await expect('/embeds', [{ action: 'probeDom' }], 0, []);
+        assert.equal(own.report.population.navigationsBlocked, 0);
+        assert.ok(outsideHits > 0, 'what the page embeds still loads');
     });
 });
