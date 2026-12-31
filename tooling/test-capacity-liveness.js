@@ -92,9 +92,17 @@ function stopShell(sh) {
         sh.child.stdin.end();
     });
 }
+/**
+ * Does `ps -p` list this pid? A Git bash started from PowerShell inherits a PATH
+ * without Git's usr/bin, and there "ps: command not found" once read as "no": L4
+ * failed on a live shell. No ps, or no answer, is therefore an error and never a no.
+ */
 function psSees(shellExe, pid) {
-    const r = spawnSync(shellExe, ['-c', `ps -p ${pid} >/dev/null 2>&1 && echo yes || echo no`], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
-    return (r.stdout || '').trim() === 'yes';
+    const script = `PATH="/usr/bin:$PATH"; command -v ps >/dev/null || { echo no-ps; exit; }; ps -p ${pid} >/dev/null 2>&1 && echo yes || echo no`;
+    const r = spawnSync(shellExe, ['-c', script], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    const answer = (r.stdout || '').trim();
+    if (answer !== 'yes' && answer !== 'no') throw new Error(`ps -p ${pid} gave no answer (${answer || (r.error && r.error.code) || `exit ${r.status}`})`);
+    return answer === 'yes';
 }
 
 function shellExe() {
