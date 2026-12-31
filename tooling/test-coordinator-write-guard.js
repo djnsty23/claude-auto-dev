@@ -2118,6 +2118,27 @@ const verdicts = {};
         "echo \"git push origin main\" > r.sh && bash ./r.sh 2>&1 | tail -3", "cat > r.sh << E\n$G push origin main\nE\nbash r.sh | tail",
         "X=push; bash r.sh $X origin main | tail", "bash -c \"$(cat r.sh)\" | grep push; echo 'git push origin main' | bash",
         "mv push.txt r.sh; bash r.sh | tail; echo 'git push origin main' >> r.sh", "bash -O extglob <<< 'git push origin main'",
+        // Windows PowerShell runs a bare string.
+        'powershell "git push origin HEAD:refs/heads/main"', 'powershell -NoProfile "git push origin main 2>&1 | Out-File C:/tmp/l.txt"',
+        'powershell.exe "cd C:/work/app; git push origin main > C:/tmp/out.txt"', 'powershell -NoProfile "git push origin feature/x:main"',
+        // A variable set for the script.
+        "CMD='git push origin main' bash scripts/with-env.sh", "env CMD='git push origin main' bash run.sh",
+        "cat > r.sh <<'E'\ngit $A origin main\nE\nA=push bash r.sh", "export CMD='git push origin main'; bash scripts/with-env.sh | tail",
+        "CMD='git push origin main'; export CMD; bash scripts/with-env.sh | tail",
+        // The stdin of a named script.
+        "bash scripts/with-env.sh bash <<'E'\ngit push origin main\nE", "echo 'git push origin main' | bash scripts/with-env.sh bash -s",
+        "echo 'git push origin main' | bash //dev/stdin", "timeout 60 bash scripts/with-env.sh bash <<'E'\ngit push origin main\nE",
+        "{ bash scripts/with-env.sh bash; } <<'E'\ngit push origin main\nE", "echo 'git push origin main' | while read -r c; do bash run.sh \"$c\"; done",
+        "(bash with-env.sh bash) <<'E'\ngit push origin main\nE", "{ bash with-env.sh bash; } <<< 'git push origin main'",
+        "echo 'git push origin main' | { bash with-env.sh bash; }", "echo 'git push origin main' | (cd app; bash with-env.sh bash)",
+        "echo 'git push origin main' | tee log.txt | bash scripts/with-env.sh bash",
+        // Other ways to write the script.
+        "git apply <<'E'\n+++ b/r.sh\n+git push origin main\nE\nbash r.sh", "git am <<'E'\n+git push origin main\nE\nbash r.sh",
+        "sed 's/pull/push/' sync.sh > r.sh; bash r.sh | tail -3", "printf 'git push origin main' | sort -o r.sh; bash r.sh | tail",
+        "printf 'git push origin main' | uniq - r.sh; bash r.sh | tail", 'cat push.sh > r.sh; bash r.sh | tail',
+        'cp push.sh r.sh; bash r.sh | tail', 'ln -s push.sh r.sh; bash r.sh | tail', 'powershell iex | tail; echo push', "pwsh 'git push origin main > C:/tmp/a.ps1'",
+        // A script told to push.
+        'bash scripts/release.sh --push', 'bash scripts/release.sh --action=push', 'bash scripts/release.sh push:main',
     ];
     for (const command of more) {
         const res = ask(command);
@@ -2131,14 +2152,17 @@ const verdicts = {};
         "git push origin claude/x 2>&1 | tail -2; bash gate.sh | tail -1", "bash -euo pipefail tools/gate.sh | tee out.log; grep push out.log",
         "sh -e run.sh | tail; grep -c push notes.md", "powershell -NoProfile -Command \"Get-Content a.log | Select-String push\"",
         "bash tools/run.sh --mode=push-notifications | tail", "git status; bash x.sh | tail; grep push README.md",
+        'env -u HTTP_PROXY curl -fsSL https://api.example.test/push', 'env X=1 curl -sS -X POST https://api.example.test/push | tail -2',
+        'env A=1 grep -rS push src', 'A=1 bash x.sh | grep push', 'echo push; bash x.sh | tail', 'sort push.log | head; bash x.sh | tail',
     ];
     for (const command of ordinary) expectSilentAllow('P. harmless: ' + JSON.stringify(command).slice(0, 90), ask(command));
     // Floors, so that a shrunken list does not stay green.
-    check('P. at least 130 harmless shapes were driven', harmless + ordinary.length >= 130, String(harmless + ordinary.length));
-    check('P. at least 119 planted pushes were driven', planted.length + more.length >= 119, String(planted.length + more.length));
+    check('P. at least 136 harmless shapes were driven', harmless + ordinary.length >= 136, String(harmless + ordinary.length));
+    check('P. at least 145 planted pushes were driven', planted.length + more.length >= 145, String(planted.length + more.length));
     for (const [name, command] of [
         ['shells', 'bash a.sh; '.repeat(4000) + 'echo push | cat'], ['shell options', 'bash ' + '-e '.repeat(40000) + 'a.sh | grep push'],
-        ['shell strings', "bash -c 'grep push a' | tail; ".repeat(2000)], ['escapes', 'echo ' + '\\x41'.repeat(30000) + ' push | bash a.sh'],
+        ['shell strings', "bash -c 'grep push a' | tail; ".repeat(2000)], ['escapes', 'echo ' + '\\x41'.repeat(30000) + ' push; bash a.sh | tail'],
+        ['dollars', 'echo ' + '$'.repeat(40000) + ' x.push git > a; bash r.sh'],
     ]) {
         const from = Date.now();
         const res = ask(command);

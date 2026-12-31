@@ -172,12 +172,13 @@
     },
     "test-coordinator-write-guard.js": {
       "isolation": "parallel",
-      "reason": "re-reviewed 2026-12-31: every real git call (init, config, checkout) targets hooked/, bare-push/ or spelled-push*/ under its own mkdtemp fixture; every other git and npm command is a string inside a hook payload, never run; each child gets CLAUDE_CONFIG_DIR, TEMP and TMP inside the fixture and its own role file; the hook writes nothing",
+      "reason": "re-reviewed 2026-12-31: every real git call (init, config, checkout) targets hooked/, bare-push/ or spelled-push*/ under its own mkdtemp fixture; every other git and npm command is a string inside a hook payload, never run; each child gets CLAUDE_CONFIG_DIR, TEMP and TMP inside the fixture and its own role file; the hook writes nothing; the one writeFileSync to a relative path is text inside a payload, never run",
       "accepted": [
-        "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am, config, switch, branch (a fixture repo is initialised; every call must target it)",
-        "npm: spawns npm"
+        "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am, config, switch, branch, apply (a fixture repo is initialised; every call must target it)",
+        "npm: spawns npm",
+        "repo-write: writeFileSync on a path built from the repo root"
       ],
-      "sha256": "795864ee60a92efa1b2bbd4c1d1c20335bdb7ba2eed515c9f2f2f9293b43b081"
+      "sha256": "6544c0290ae7d56ae28be8c7ac4679514a3fb0972e4a724a9e048feb532029c7"
     },
     "test-cpu-telemetry.js": {
       "isolation": "parallel",
