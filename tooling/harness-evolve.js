@@ -70,6 +70,14 @@ function parseArgs(argv) {
   return out;
 }
 
+function parsePositiveNumber(raw, flagName) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`flag ${flagName} must be a finite positive number, got "${raw}"`);
+  }
+  return n;
+}
+
 function buildExecutor(args) {
   const kind = args.executor || 'mock';
   if (kind === 'mock') return executors.createMockExecutor();
@@ -81,24 +89,33 @@ function buildExecutor(args) {
     });
   }
   if (kind === 'cloud') {
+    const maxTotalTokens = args['max-tokens'] !== undefined ? parsePositiveNumber(args['max-tokens'], '--max-tokens') : 50000;
+    const maxCostUsd = args['max-cost-usd'] !== undefined ? parsePositiveNumber(args['max-cost-usd'], '--max-cost-usd') : 0.25;
     return executors.createCloudExecutor({
       allowCloud: !!args['allow-cloud'],
       endpoint: args['cloud-url'],
       model: args['cloud-model'],
-      maxTotalTokens: args['max-tokens'] ? Number(args['max-tokens']) : 50000,
-      maxCostUsd: args['max-cost-usd'] ? Number(args['max-cost-usd']) : 0.25,
+      maxTotalTokens,
+      maxCostUsd,
     });
   }
   throw new Error(`unknown --executor "${kind}"; expected mock | local | cloud`);
 }
 
-function writeReportArtifacts(outDir, report, markdown) {
+function assertSafeOutDir(outDir) {
   const abs = path.resolve(outDir);
-  // Safety guard: never write directly into plugins/ so live skills cannot be auto-mutated.
   const pluginsDir = path.join(ROOT, 'plugins');
-  if (abs === pluginsDir || abs.startsWith(pluginsDir + path.sep)) {
+  const norm = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+  const nAbs = norm(abs);
+  const nPlugins = norm(pluginsDir);
+  if (nAbs === nPlugins || nAbs.startsWith(nPlugins + path.sep)) {
     throw new Error('refusing to write harness-evolve outputs into plugins/; live skills require PR review');
   }
+  return abs;
+}
+
+function writeReportArtifacts(outDir, report, markdown) {
+  const abs = assertSafeOutDir(outDir);
   fs.mkdirSync(abs, { recursive: true });
   const jsonPath = path.join(abs, 'report.json');
   const mdPath = path.join(abs, 'report.md');
@@ -173,7 +190,7 @@ async function main(argv = process.argv.slice(2)) {
     return 1;
   }
 
-  if (args.help || (args._.length === 0 && !args.selftest)) {
+  if (args.help || args.h || (args._.length === 0 && !args.selftest)) {
     process.stdout.write(USAGE);
     return 0;
   }
@@ -188,6 +205,7 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (args['out-dir']) assertSafeOutDir(args['out-dir']);
     const tasksPath = path.resolve(args.tasks || DEFAULT_TASKS);
     const candPath = path.resolve(args.candidates || DEFAULT_CANDIDATES);
     const taskPack = JSON.parse(fs.readFileSync(tasksPath, 'utf8'));
@@ -210,7 +228,7 @@ async function main(argv = process.argv.slice(2)) {
     if (args.json) {
       process.stdout.write(engine.scrubHomePaths(JSON.stringify(report, null, 2) + '\n'));
     } else {
-      process.stdout.write(markdown);
+      process.stdout.write(engine.scrubHomePaths(markdown));
     }
     return report.exitCode;
   } catch (e) {
@@ -228,6 +246,8 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
+  parsePositiveNumber,
+  assertSafeOutDir,
   buildExecutor,
   writeReportArtifacts,
   runSelftest,

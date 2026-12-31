@@ -17,6 +17,8 @@ const CANDS_FIXTURE = path.join(ROOT, 'tooling', 'fixtures', 'harness-evolve', '
 
 const {
   parseArgs,
+  parsePositiveNumber,
+  assertSafeOutDir,
   writeReportArtifacts,
   surface,
   executors,
@@ -292,11 +294,19 @@ async function run() {
     evalRes.status === 0 && parsedEval && parsedEval.status === 'ok' && parsedEval.composedId === 'composed-top2',
     evalRes.stderr.slice(-200));
 
-  // 15. parseArgs edge check
+  // 15. parseArgs, numeric budget validation, and case-insensitive plugins/ guard
   const parsed = parseArgs(['evaluate', '--executor', 'local', '--compose', '--json', '--max-tokens', '12000']);
   check('parseArgs parses positional command, boolean flags, and valued options',
     parsed._[0] === 'evaluate' && parsed.executor === 'local' && parsed.compose === true && parsed['max-tokens'] === '12000',
     JSON.stringify(parsed));
+
+  let badBudgetThrew = false;
+  try { parsePositiveNumber('$0.10', '--max-cost-usd'); } catch { badBudgetThrew = true; }
+  check('parsePositiveNumber rejects NaN/non-positive budget values like "$0.10"', badBudgetThrew);
+
+  let badOutBlocked = false;
+  try { assertSafeOutDir(path.join(ROOT, process.platform === 'win32' || process.platform === 'darwin' ? 'Plugins' : 'plugins', 'foo')); } catch { badOutBlocked = true; }
+  check('assertSafeOutDir rejects writes inside plugins/ (case-insensitive on win32/darwin)', badOutBlocked);
 
   console.log(`\npopulation: ${pass + fail} assertions run, ${pass} passed, ${fail} failed`);
   process.exitCode = fail ? 1 : 0;
