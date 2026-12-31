@@ -19,7 +19,7 @@
  *                pass on clean controls.
  *
  * LOCAL ONLY. `run` refuses any non-local `--base` or resolved route URL (exits 2), stops a
- * top-level navigation that would leave the local host, and checks the address after each step.
+ * navigation that would leave the local host, and checks the address after each step.
  * Text that comes from the page is data: it is cleaned, cut and quoted before it is printed.
  * Exit codes: 0 pass/done, 1 finding under `--strict` or `REGRESSED` or failed selftest,
  *             2 refused, invalid args, nothing to check, a check that could not decide, or
@@ -76,15 +76,18 @@ function writeAtomic(fp, text) {
     }
 }
 
+/** Options that take no value, so the word after one is never swallowed by it. */
+const SWITCHES = new Set(['strict', 'help', 'selftest']);
+
 function parseArgs(argv) {
     const out = { _: [] };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '-h') { out.h = true; continue; }
-        if (!a.startsWith('--')) { out._.push(a); continue; }
-        const key = a.slice(2);
+        if (!a.startsWith('-')) { out._.push(a); continue; }
+        const key = a.startsWith('--') ? a.slice(2) : a;
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith('--') || next === '-h') out[key] = true;
+        if (next === undefined || next.startsWith('-') || SWITCHES.has(key)) out[key] = true;
         else { out[key] = next; i++; }
     }
     return out;
@@ -208,6 +211,8 @@ function detectDeadClick(before, after, earlier = before) {
     if (!before || !after) return { dead: false, undecided: true, reason: 'missing-snapshot' };
     const flat = (s) => Object.assign({}, s, { parts: undefined }, Object.fromEntries(Object.entries(s.parts || {}).map(([k, v]) => [`part:${k}`, v])));
     const [b, a] = [before, after].map(flat);
+    // Every click takes the caret out of a field. Only a caret that arrives in one is an answer.
+    a.typing = a.typing || b.typing;
     const differs = (x, y) => new Set([...Object.keys(x), ...Object.keys(y)].filter((k) => x[k] !== y[k]));
     const moving = new Set([].concat(earlier).flatMap((e) => [...differs(flat(e), b)]));
     const changed = [...differs(b, a)];
@@ -461,24 +466,29 @@ function readPageState(watch) {
         const attrs = [...el.attributes].map((a) => `${a.name}=${a.value}`).join(' ');
         const text = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join('');
         const live = [el.checked, el.selected, el.tagName === 'INPUT' && el.type === 'password' ? String(el.value).length : el.value, el.open, el.disabled, el.paused, el.scrollTop, el.scrollLeft,
-            is(el, ':popover-open'), el.checkVisibility({ visibilityProperty: true, opacityProperty: true })].join(',');
+            is(el, ':popover-open'), is(el, ':fullscreen'), document.pointerLockElement === el, el.checkVisibility({ visibilityProperty: true, opacityProperty: true })].join(',');
         parts[key] = hash(`${attrs}|${text}|${live}`);
         // A WebGL canvas reads as blank here. The screenshots in captureStateSnapshot cover it.
         if (el.tagName === 'CANVAS') { try { parts[`${key}:pixels`] = hash(el.toDataURL()); } catch (e) { /* holds a picture from another site */ } }
         [...el.children].forEach((c, i) => { if (!/^(?:SCRIPT|STYLE)$/.test(c.tagName)) visit(c, `${key}/${c.tagName}${i}`); });
         if (el.shadowRoot) [...el.shadowRoot.children].forEach((c, i) => visit(c, `${key}/#${c.tagName}${i}`));
+        // Null for a frame of another site.
+        if (el.contentDocument && el.contentDocument.documentElement) visit(el.contentDocument.documentElement, `${key}/#doc`);
     };
     let root = document.documentElement;
     if (watch) { try { root = document.querySelector(watch); } catch (e) { return { badWatch: true }; } }
     if (root) visit(root, root.tagName);
     // Focus in a field is an answer. Focus on a button is not: a dead one takes it too.
     let at = document.activeElement;
-    while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+    for (let inner = at; inner; inner = (at.shadowRoot || at.contentDocument || {}).activeElement) at = inner;
     const field = at && (at.isContentEditable || is(at, 'select, textarea, input:not([type=button], [type=submit], [type=reset], [type=image], [type=file], [type=checkbox], [type=radio])'));
     const typing = field ? [...document.querySelectorAll('*')].indexOf(at) : '';
-    const ls = [];
-    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); ls.push(`${k}=${localStorage.getItem(k)}`); } } catch (e) { /* storage is off */ }
-    return { url: location.href, parts, typing, storage: ls.sort().join('\n') };
+    const kept = [];
+    for (const name of ['localStorage', 'sessionStorage']) {
+        try { for (const [k, v] of Object.entries(window[name])) kept.push(`${name} ${k}=${v}`); } catch (e) { /* storage is off */ }
+    }
+    try { kept.push(`cookie ${document.cookie}`); } catch (e) { /* cookies are off */ }
+    return { url: location.href, parts, typing, storage: kept.sort().join('\n') };
 }
 
 /** In the page: did the click put the caret in `el`? True again for a field that already had it. */
@@ -486,6 +496,24 @@ function tookFocus(el) {
     const at = el.getRootNode().activeElement;
     const field = at && (at.isContentEditable || at.matches('select, textarea, input:not([type=button], [type=submit], [type=reset], [type=image], [type=file], [type=checkbox], [type=radio])'));
     return Boolean(field && (at === el || el.contains(at) || el.control === at));
+}
+
+/**
+ * In the page: did the browser itself ask for a field before it sends the form?
+ * Its bubble is not in the page, and the field it points at may have had the
+ * caret already. A page that only calls `checkValidity()` shows nothing, and
+ * leaves the caret where it was.
+ */
+function askedForField(el, start) {
+    const root = el.getRootNode();
+    const key = Symbol.for('qa-playtest.invalid');
+    if (start) {
+        if (!root[key]) root.addEventListener('invalid', (e) => root[key].push([e, e.target]), true);
+        root[key] = [];
+        return false;
+    }
+    const first = (root[key] || []).find(([e]) => !e.defaultPrevented);
+    return Boolean(first && root.activeElement === first[1]);
 }
 
 /** One hash over what every canvas in view looks like, in `selectors` order. */
@@ -529,14 +557,28 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0 ? { st, r } : null;
     };
+    // The block a node's text flows in. A link in a sentence shares its block with words that are no control.
+    const flowsIn = (n) => {
+        let at = n.parentElement;
+        while (at && /^(?:inline|contents)$/.test(getComputedStyle(at).display)) at = at.parentElement;
+        return at;
+    };
+    const inSentence = (a) => {
+        const block = flowsIn(a);
+        const words = block && document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        while (words && words.nextNode()) {
+            const n = words.currentNode;
+            if (/[\p{L}\p{N}]/u.test(n.nodeValue) && !n.parentElement.closest('a, button, [role="button"], script, style') && flowsIn(n) === block) return true;
+        }
+        return false;
+    };
     // What a finger can hit: the control, or its label where that is larger. Null where size says nothing.
     const tapBox = (el, s) => {
         const boxes = [...(el.labels || [])].map(shown).filter(Boolean).map((l) => l.r).concat(s.r);
         const best = boxes.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height))[0];
         const drawn = s.r.width > 1 && s.r.height > 1 && Number(s.st.opacity) > 0 && !/inset\(50%|rect\((?:0|1)px/.test(`${s.st.clipPath} ${s.st.clip}`);
         if (!drawn && best === s.r) return null;
-        const beside = el.parentElement ? [...el.parentElement.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join('') : '';
-        if (el.tagName === 'A' && s.st.display === 'inline' && /[\p{L}\p{N}]/u.test(beside)) return null;
+        if (el.tagName === 'A' && s.st.display === 'inline' && inSentence(el)) return null;
         return best;
     };
     const smallTaps = [];
@@ -622,8 +664,9 @@ function assertLocalPage(page) {
 }
 
 /**
- * Stop every top-level navigation that would leave the local host, before the
- * request is sent. Playwright does not offer a redirect to a route handler, so
+ * Stop every navigation that would leave the local host, before the request is
+ * sent: any one of the page itself, and in a frame the ones a link or a form
+ * starts. What a frame loads otherwise is part of the page. Playwright does not offer a redirect to a route handler, so
  * the page is guarded through the browser's own protocol, which pauses at every
  * hop. Nothing is requested twice.
  */
@@ -632,8 +675,15 @@ async function guardPage(ctx, page, onBlocked) {
     const { frameTree } = await cdp.send('Page.getFrameTree');
     // A prerendered page is another target, out of reach of this session.
     await cdp.send('Page.setPrerenderingAllowed', { isAllowed: false });
+    // The browser names the cause just before it asks for the request. A redirect keeps the cause.
+    const sentThere = new Set();
+    cdp.on('Page.frameRequestedNavigation', ({ frameId, reason }) => {
+        if (/^(?:anchorClick|formSubmission)/.test(reason)) sentThere.add(frameId);
+        else sentThere.delete(frameId);
+    });
+    await cdp.send('Page.enable');
     cdp.on('Fetch.requestPaused', ({ requestId, request, frameId }) => {
-        const leaves = frameId === frameTree.frame.id && !isLocalBase(request.url);
+        const leaves = (frameId === frameTree.frame.id || sentThere.has(frameId)) && !isLocalBase(request.url);
         if (leaves) onBlocked(request.url);
         cdp.send(...(leaves ? ['Fetch.failRequest', { requestId, errorReason: 'Aborted' }] : ['Fetch.continueRequest', { requestId }])).catch(() => {});
     });
@@ -766,8 +816,10 @@ async function runStep(run, j, step) {
             }
         };
         const press = async () => {
+            const ask = (fn, arg) => loc.evaluate(fn, arg, { timeout: 1000 }).catch(() => false);
+            await ask(askedForField, true);
             await point('click');
-            if (await loc.evaluate(tookFocus, null, { timeout: 1000 }).catch(() => false)) run.activity++;
+            if (await ask(tookFocus) || await ask(askedForField, false)) run.activity++;
         };
         try {
             if (step.checkDeadClick) {
@@ -921,12 +973,16 @@ async function runViewport(browser, vp, shared) {
                 }
                 shared.journeyTelemetry.push({ name: `${vp.key}:${j.name}`, manualClicks: run.manualClicks, budgetMaxClicks: j.budgetMaxClicks });
             }
+            // The last action can freeze the page too, a moment after it returned.
+            const settled = async (what) => { await within(page.waitForTimeout(350), 3000).catch(() => {}); await run.assertAnswers(what); };
+            await settled('end of the last journey');
             run.journey = 'invariants';
             await invariants('invariants');
             if (chaosSteps > 0) {
                 run.journey = 'chaos';
                 const chaosRes = await runChaosPass(page, vp, Object.assign({ canvasSelector: plan.canvasSelector }, plan.chaos, { steps: chaosSteps }), findings, ignoreErrorPatterns, guarded);
                 population.chaosActions += chaosRes.actions;
+                await settled('end of the chaos steps');
                 await invariants('chaos-invariants');
             }
         } catch (e) {
@@ -977,7 +1033,7 @@ async function runPlaytest(args) {
         const [viewport, ...name] = fat.journey.split(':');
         findings.push({ rule: 'CLICK-FATIGUE', kind: 'friction', severity: 'P1', viewport, journey: name.join(':'), target: 'click-budget', detail: fat.detail });
     }
-    if (population.checksRun === 0) throw new Bail(2, 'Zero checks executed; refusing empty pass.');
+    if (population.checksRun === 0 && !findings.length) throw new Bail(2, 'Zero checks executed; refusing empty pass.');
 
     findings.sort((a, b) => (SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0));
     const report = {
@@ -1159,13 +1215,17 @@ const FLAGS = {
     'rubric-add': ['id', 'kind', 'severity', 'description', 'source', 'rubric'],
     compare: [],
 };
+/** How many folders a command takes after its name. */
+const FOLDERS = { 'vision-pack': 1, 'vision-merge': 1, compare: 2 };
 
 async function main(argv = process.argv.slice(2)) {
     const args = parseArgs(argv);
     const cmd = args._[0];
     // A misspelled --strict must not turn into a pass.
     const unknown = Object.keys(args).filter((k) => !['_', 'h', 'help', 'selftest'].includes(k) && !(FLAGS[cmd] || [k]).includes(k));
-    if (unknown.length) throw new Bail(2, `Unknown option for ${cmd}: --${unknown.join(', --')}. Run --help for usage.`);
+    if (unknown.length) throw new Bail(2, `Unknown option for ${cmd}: ${unknown.map((k) => (k.startsWith('-') ? k : `--${k}`)).join(', ')}. Run --help for usage.`);
+    const spare = args._.slice(1 + (FOLDERS[cmd] || 0));
+    if (FLAGS[cmd] && spare.length) throw new Bail(2, `Unexpected argument for ${cmd}: ${spare.join(' ')}. Run --help for usage.`);
     if (args.help || args.h || (!cmd && !args.selftest)) {
         printHelp();
         return;
