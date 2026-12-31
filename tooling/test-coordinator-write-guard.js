@@ -1676,6 +1676,53 @@ const verdicts = {};
             "echo 'git push origin main' > r.sh; nohup ./r.sh &",
             "echo 'git push origin main' | . /dev/stdin",
         ],
+        'a git option whose value ends in git': [
+            'git --git-dir=/srv/x/git push',
+            'git --work-tree=/srv/git push origin HEAD',
+            'git -C "' + main + '" --exec-path=/usr/lib/git push',
+            'git -c alias.p=push --exec-path=/usr/lib/git p origin main',
+            'git --attr-source HEAD push origin main',
+        ],
+        'a folder change after a keyword': [
+            'if [ -d x ]; then cd "' + main + '" && git push; fi',
+            'for r in "' + main + '"; do cd $r; git push; done',
+            'if cd "' + main + '"; then git push; fi',
+            'while cd "' + main + '"; do git push; done',
+            'builtin cd "' + main + '"; git push',
+            'command cd "' + main + '" && git push',
+            'time cd "' + main + '" && git push',
+            'cd "' + main + '"; cd "' + feature + '" & git push',
+        ],
+        'a branch or a target set in another spelling': [
+            'git checkout -Bmain && git push',
+            'git checkout -fBmain && git push',
+            'git switch -Cmain && git push',
+            'git switch -cmain && git push',
+            'git switch --force-create=main && git push',
+            'git switch --force-c main && git push',
+            'git checkout --orphan=main && git push',
+            'export GIT_DIR=../other/.git; git push',
+            'GIT_DIR=../other/.git; export GIT_DIR; git push',
+            'if true; then export GIT_WORK_TREE=../other; fi; git push',
+            'git config remote.origin.push HEAD:main && git push',
+            'git config --add remote.origin.push HEAD:main; git push origin',
+            'git config branch.claude/w.merge refs/heads/main; git config push.default upstream; git push',
+            'git config remote.origin.mirror true && git push',
+        ],
+        'a push that another program or name runs': [
+            'flock /tmp/l -c "git push origin main"',
+            'script -qc "git push origin main" /dev/null',
+            'npm exec -c "git push origin main"',
+            'npx --call="git push origin main"',
+            'su dev -c "git push origin main"',
+            'su dev --command "git push origin main"',
+            'git send-pack origin main',
+            'git send-pack --all origin',
+            'bash -c "git send-pack origin main"',
+            'git push --al',
+            'git push --mir origin',
+            'git push --bra origin',
+        ],
     };
     // Ordinary work, most of it beside a real feature push.
     const allowed = [
@@ -1731,6 +1778,18 @@ const verdicts = {};
         'id=$(grep push "$S/runs.tsv" | head -1 | cut -f1); echo "$id"', 'T="$(git show main:ci.yml | grep -oE "push|pull_request")"; echo "$T"',
         "printf -- '- %s: then push it\\n' \"$(date -u)\" >> $O; tail -1 $O", "node -e 'out.push(1)' \"$F\"' 2>&1 | head",
         "cat > n.md <<'E'\nIt's one push a day, and that's all.\nE\nnode tools/send.js n.md",
+        // Beside the second round of shapes.
+        'git -c core.editor=/usr/bin/git push origin claude/x', 'git --exec-path=/usr/lib/git push origin claude/x',
+        'if [ -d x ]; then cd "' + feature + '" && git push; fi', 'if cd "' + feature + '"; then git push; fi',
+        'command cd "' + feature + '" && git push -u origin HEAD', 'cd "' + main + '" & git push',
+        'env cd "' + main + '"; git push', 'echo cd "' + main + '"; git push',
+        'git checkout -bclaude/y && git push', 'git switch -cclaude/y && git push', 'git switch --create=claude/y && git push -u origin HEAD',
+        'export GIT_PAGER=cat; git push origin claude/x', 'echo "export GIT_DIR=x"; git push', 'GIT_DIR=x git log; git push origin claude/x',
+        'git config remote.origin.push HEAD:main && git push origin claude/x', 'git config --get remote.origin.push; git push',
+        'git config push.default current && git push', 'git config user.name x && git push',
+        'grep -c "git push origin main" notes.txt', 'flock /tmp/l -c "npm test"; git push origin claude/x', 'npm exec -c "npm test"; git push origin claude/x',
+        'git push --atomic origin claude/x', 'git commit -m "docs: git send-pack origin main"',
+        'for b in claude/a claude/b; do git checkout $b && git rebase origin/main && git push --force-with-lease; done',
     ];
 
     let right = 0;
@@ -1758,6 +1817,14 @@ const verdicts = {};
         const r = run({ payload: bash(c) });
         check('O. the coordinator ban reads past text and subshells: ' + c.split(homeDir).join('<home>'), r.exit === 2 && /coordinator role/.test(r.stderr), 'exit ' + r.exit);
     }
+    const foreign = onFeature.replace(/\\/g, '/');
+    for (const c of ['git --git-dir=' + foreign + '/git commit -m x', 'git --work-tree=' + foreign + '/git commit -m x',
+        'if true; then cd "' + foreign + '"; git commit -m x; fi', 'command cd "' + foreign + '" && git commit -m x']) {
+        const r = run({ payload: bash(c, { cwd: HOME_REPO }) });
+        check('O. the coordinator ban follows options and folder changes: ' + c.split(foreign).join('<other repo>'), r.exit === 2 && /coordinator role/.test(r.stderr), 'exit ' + r.exit);
+    }
+    expectSilentAllow('O. a folder change after a keyword into the home stays silent',
+        run({ payload: bash('if true; then cd "' + homeDir + '"; git commit -m x; fi', { cwd: onFeature }) }));
     expectSilentAllow('O. a folder change in a subshell stays there for the coordinator',
         run({ payload: bash('X="$(cd / && pwd)"; git commit -m x', { cwd: HOME_REPO }) }));
     // A home of its own: a marker in a shared home would reach other cases.
@@ -1766,15 +1833,15 @@ const verdicts = {};
     fs.writeFileSync(path.join(armed, '.claude', 'autodev', 'merge-lock.enforce'), '');
     const merging = (c) => run({ roleFile: ABSENT, payload: bash(c), env: { HOME: armed, USERPROFILE: armed } });
     for (const c of ['gh pr comment 5 -b "see `#12`" && gh pr merge 5', 'x=${x#{}; gh pr merge 5', 'if true; then gh pr merge 5; fi',
-        'timeout 60 gh pr merge 5', 'echo "open; gh pr merge 5']) {
+        'timeout 60 gh pr merge 5', 'echo "open; gh pr merge 5', 'bash -c "gh pr merge 5"', 'bash -c "cd x && gh pr merge 5 --squash"']) {
         const r = merging(c);
         check('O. the merge check reads past text and launchers: ' + c, r.exit === 2 && /merge-lock enforcement/.test(r.stderr), 'exit ' + r.exit);
     }
-    for (const c of ['gh pr comment 5 -b "how to gh pr merge `#12`"', 'if true; then gh pr view 5; fi; echo merge']) {
+    for (const c of ['gh pr comment 5 -b "how to gh pr merge `#12`"', 'if true; then gh pr view 5; fi; echo merge', 'bash -c "gh pr view 5; echo merge"']) {
         expectSilentAllow('O. the merge check stays silent: ' + c, merging(c));
     }
     const total = Object.values(blocked).reduce((n, l) => n + l.length, 0);
-    check('O. population: at least 195 pushes and 85 ordinary commands were driven', total >= 195 && allowed.length >= 85, total + ' and ' + allowed.length);
+    check('O. population: at least 230 pushes and 110 ordinary commands were driven', total >= 230 && allowed.length >= 110, total + ' and ' + allowed.length);
     console.log('  population: ' + total + ' default-branch pushes, ' + right + ' blocked, ' + allowed.length + ' ordinary commands');
     // Time: a long command must not reach the hook's own limit.
     for (const [name, c] of [['redirections', 'git push' + '>a'.repeat(40000) + ' origin claude/x'], ['doubling variables',
@@ -1786,7 +1853,11 @@ const verdicts = {};
         ['distinct heredoc openers', 'cat ' + Array.from({ length: 5000 }, (_, i) => '<<E' + i).join(' ') + '\ngit push origin claude/x'],
         ['keywords', '! '.repeat(40000) + 'git push origin claude/x'],
         ['backticks', 'echo ' + '`a` '.repeat(20000) + '; git push origin claude/x'],
-        ['switches', 'git checkout claude/w; '.repeat(2000) + 'git push origin claude/x']]) {
+        ['switches', 'git checkout claude/w; '.repeat(2000) + 'git push origin claude/x'],
+        ['branch names', Array.from({ length: 60 }, (_, i) => 'git checkout claude/b' + i).join('; ') + '; git push'],
+        ['repeated git words', 'git '.repeat(40000) + 'push origin claude/x'],
+        ['repeated wrappers', 'env -C a '.repeat(5000) + 'git '.repeat(5000) + 'push origin claude/x'],
+        ['git words as text', 'echo ' + 'git '.repeat(30000) + '; git push origin claude/x']]) {
         const t = Date.now();
         const r = drive(c);
         check('O. a long command is judged in time: ' + name, r.exit === 0 && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms');

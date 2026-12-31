@@ -85,6 +85,7 @@
 // not where a write lands, so `-C`, `--work-tree` and `--git-dir` are followed,
 // and `cd` is tracked across command segments, inside its own subshell only.
 // `cd -` and `pushd`/`popd` are not, and a path built from a variable is not.
+// A `cd` is taken to run and to succeed, also after `&&`.
 // Each of those leaves the guard at its last known-good directory rather than at
 // a guess, which is the fail-open direction. Silence from this hook is NOT
 // evidence that a write was checked; only a block is a positive signal.
@@ -168,6 +169,12 @@ const ESCAPED_SPACE = '\u0000';
 /** Stands for a process substitution, `<(...)`, which is one argument. */
 const PROCESS_SUB = '\u0001';
 
+/** Whether `push` comes anywhere after the first `git`. Two searches: one pattern would start again at every `git`. */
+function gitThenPush(text) {
+    const at = text.search(/\bgit\b/);
+    return at >= 0 && /\bpush\b/.test(text.slice(at));
+}
+
 /**
  * Read a command line the way the shell splits it, and return its simple commands in the
  * order they run: `{ text, group, writes, reads, stdin }`.
@@ -239,7 +246,7 @@ function scanCommand(command) {
         if (i >= s.length) out.open = true;
         i++;
         // The words after `:-` can be the command itself.
-        if (/\bgit\b[\s\S]*\bpush\b/.test(s.slice(from, i)) && !/\$\(|`/.test(s.slice(from, i))) out.open = true;
+        if (gitThenPush(s.slice(from, i)) && !/\$\(|`/.test(s.slice(from, i))) out.open = true;
         return '$';
     };
     /** `$...` at i, in a word or in double quotes. */
@@ -425,6 +432,7 @@ function scanCommand(command) {
             if (c === '|' || c === '&' || c === ';' || c === ')') {
                 i++;
                 if (c === '|' && next !== '|') { if (next === '&') i++; } else group = ++groups;
+                if (c === '&' && next !== '&' && s[i - 2] !== '&') cur.background = true;
                 flush();
                 continue;
             }
@@ -457,7 +465,7 @@ function folders(segs, cwd) {
         /** Follow `seg` if it is a `cd`, and say whether it was. */
         move: (seg) => {
             const to = cdTarget(seg.text, of(seg.scope));
-            if (to && sizes.get(seg.group) === 1) dirs.set(seg.scope, to);
+            if (to && sizes.get(seg.group) === 1 && !seg.background) dirs.set(seg.scope, to);
             return !!to;
         },
     };
@@ -570,6 +578,9 @@ function skipWrappers(toks, i = 0) {
 /** A shell's backslash escape outside quotes: `pu\sh` runs as `push`. */
 const unescapeWord = (tok) => tok.replace(/\\(.)/g, '$1');
 
+/** Programs that hand the text after their -c to a shell. */
+const STRING_RUNNERS = /^(?:flock|script|su|runuser|npm|npx)$/;
+
 /** The string a shell in this command runs with -c, or null. The shell may be started by
  *  another command, as in `find -exec sh -c` or `timeout 60 bash -c`, so any word counts. */
 function shellCommandString(toks) {
@@ -577,14 +588,17 @@ function shellCommandString(toks) {
         const name = commandName(toks[k]);
         const flag = /^(?:ba|z|da|k)?sh$/.test(name) ? /^-[A-Za-z]*c[A-Za-z]*$/
             : /^(?:pwsh|powershell)$/.test(name) ? /^[-/]c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i
-                : name === 'cmd' ? /^\/{1,2}[ck]$/i : null;
+                : name === 'cmd' ? /^\/{1,2}[ck]$/i
+                    : STRING_RUNNERS.test(name) ? /^(?:-[A-Za-z]*c|--command|--call)$/ : null;
         if (!flag) continue;
-        // PowerShell's own options take values, so its flag may come after a plain word.
-        const plainWords = /^(?:pwsh|powershell)$/.test(name);
+        // These take options with values or a file first, so the flag may come after a plain word.
+        const plainWords = /^(?:pwsh|powershell)$/.test(name) || STRING_RUNNERS.test(name);
         for (let i = k + 1; i < toks.length && (plainWords || /^[-/]/.test(toks[i])); i++) {
+            const glued = STRING_RUNNERS.test(name) && toks[i].match(/^--(?:command|call)=(.*)$/);
+            if (glued) return unescapeWord(unwrap(glued[1]));
             if (flag.test(toks[i])) return unescapeWord(toks.slice(i + 1).map(unwrap).join(' '));
         }
-        if (plainWords) return null;
+        if (plainWords && !STRING_RUNNERS.test(name)) return null;
     }
     return null;
 }
@@ -612,8 +626,8 @@ function parseGitSegment(segment, cwd) {
         }
         return at;
     };
-    let dir = start();
-    let gitDir = null;
+    // The options that move it, in order. Worked out once, at the end.
+    let moves = [];
     // Global options other than -C, kept so closedRunPush can refuse any that
     // could send a push somewhere its arguments do not name (-c url.*.insteadOf).
     let globals = [];
@@ -622,17 +636,24 @@ function parseGitSegment(segment, cwd) {
     for (; i < toks.length; i++) {
         const t = toks[i];
         // `sudo -u git git push`: the first git was a value, not the command.
-        if (commandName(t) === 'git') { envCount = i; dir = start(); gitDir = null; globals = []; configs = []; continue; }
-        if (t === '-C') { const v = toks[++i]; if (v) dir = resolveArg(dir, v); continue; }
-        if (t.startsWith('--work-tree=')) { globals.push(t); dir = resolveArg(dir, t.slice(12)); continue; }
-        if (t === '--work-tree') { globals.push(t); const v = toks[++i]; if (v) dir = resolveArg(dir, v); continue; }
-        if (t.startsWith('--git-dir=')) { gitDir = resolveArg(dir, t.slice(10)); continue; }
-        if (t === '--git-dir') { const v = toks[++i]; if (v) gitDir = resolveArg(dir, v); continue; }
+        // An option is not one, whatever its path ends in.
+        if (!t.startsWith('-') && commandName(t) === 'git') { envCount = i; moves = []; globals = []; configs = []; continue; }
+        if (t === '-C') { moves.push(['dir', toks[++i]]); continue; }
+        if (t.startsWith('--work-tree=')) { globals.push(t); moves.push(['dir', t.slice(12)]); continue; }
+        if (t === '--work-tree') { globals.push(t); moves.push(['dir', toks[++i]]); continue; }
+        if (t.startsWith('--git-dir=')) { moves.push(['gitDir', t.slice(10)]); continue; }
+        if (t === '--git-dir') { moves.push(['gitDir', toks[++i]]); continue; }
         if (t === '-c') { globals.push(t); const v = toks[++i]; if (v) configs.push(unwrap(v)); continue; }
         if (t === '--config-env') { globals.push(t); const v = toks[++i]; if (v) globals.push(unwrap(v)); continue; }
-        if (t === '--exec-path' || t === '--namespace') { globals.push(t); i++; continue; }
+        if (t === '--exec-path' || t === '--namespace' || t === '--attr-source') { globals.push(t); i++; continue; }
         if (t.startsWith('-')) { globals.push(t); continue; }   // any other global flag
         // First non-flag word is the subcommand.
+        let dir = start();
+        let gitDir = null;
+        for (const [kind, v] of moves) {
+            if (!v) continue;
+            if (kind === 'dir') dir = resolveArg(dir, v); else gitDir = resolveArg(dir, v);
+        }
         return { sub: unescapeWord(t).toLowerCase(), dir, gitDir, envCount, globals, configs,
             env: toks.slice(0, envCount).map(unwrap), args: toks.slice(i + 1).map(unwrap) };
     }
@@ -718,7 +739,8 @@ function closedRunPush(g) {
 function cdTarget(segment, cwd) {
     const toks = segment.split(/\s+/).filter(Boolean);
     let i = 0;
-    while (i < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i])) i++;
+    // Only what runs `cd` in this shell. `env cd` changes the folder of a child.
+    while (i < toks.length && (ASSIGNMENT.test(toks[i]) || SHELL_KEYWORDS.has(toks[i]) || /^(?:builtin|command|time|-p|--)$/.test(toks[i]))) i++;
     if (toks[i] !== 'cd') return null;
     const args = toks.slice(i + 1).filter((t) => !t.startsWith('-'));
     if (!args.length) return toks.includes('-') ? null : os.homedir();
@@ -757,6 +779,9 @@ const API_VALUE_OPTS = new Set(['-X', '--method', '-H', '--header', '-f', '--raw
 function rawMergeSegment(segments) {
     for (const seg of segments) {
         const toks = seg.split(/\s+/).filter(Boolean).map((t) => unwrap(t).replace(/["']/g, ''));
+        const inner = shellCommandString(seg.split(/\s+/).filter(Boolean));
+        const nested = inner && rawMergeSegment(scanCommand(inner).map((s) => s.text));
+        if (nested) return nested;
         const i = commandStarts(toks).find((k) => commandName(toks[k]) === 'gh');
         if (i === undefined) continue;
         const rest = toks.slice(i + 1);
@@ -828,12 +853,23 @@ function askGit(dir, args) {
             // trusted-git.js, never `git` by bare name: this hook's cwd is the
             // session's folder, which is untrusted.
             const r = require(path.join(__dirname, '..', 'scripts', 'trusted-git.js'))
-                .spawnGit(dir, args, { encoding: 'utf8', timeout: 3000 });
+                .spawnGit(dir, args, { encoding: 'utf8', timeout: 3000, maxBuffer: 1 << 25 });
             if (r.status === 0) answer = r.stdout.trim() || null;
         } catch { /* unknown */ }
         answers.set(key, answer);
     }
     return answers.get(key);
+}
+
+/** Whether git knows a branch of this name, here or on a remote. One process for all names. */
+const branchNames = new Map();
+function knowsBranch(dir, name) {
+    const root = workTree(dir);
+    if (!branchNames.has(root)) {
+        const refs = askGit(dir, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes']) || '';
+        branchNames.set(root, new Set(refs.split(/\r?\n/).map((r) => r.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, ''))));
+    }
+    return branchNames.get(root).has(name);
 }
 
 /** The work tree `dir` belongs to, by its .git entry, or `dir`. */
@@ -861,9 +897,18 @@ function headTracker(valuesOf) {
     };
     const short = (name) => name.replace(/^refs\/heads\//, '');
     const VALUED = { checkout: /^--(?:conflict|pathspec-from-file)$/, switch: /^--conflict$/, rebase: /^(?:--onto|-s|--strategy|-X|--strategy-option|-x|--exec|--whitespace|-C)$/ };
+    // Set when the config now says where a push with no refspec goes.
+    let redirected = false;
     return {
         names: (dir) => stateOf(dir)[1].names(),
+        redirected: () => redirected,
         see: (g) => {
+            if (g.sub === 'config') {
+                const at = g.args.findIndex((a) => /^(?:remote\..+\.(?:push|mirror)|push\.default|branch\..+\.(?:merge|remote|pushremote))$/i.test(a));
+                const value = g.args[at + 1];
+                if (at >= 0 && value && !(/^push\.default$/i.test(g.args[at]) && /^(?:current|simple|nothing)$/.test(value))) redirected = true;
+                return;
+            }
             if (!/^(?:checkout|switch|branch|symbolic-ref|rebase)$/.test(g.sub)) return;
             const plain = [];
             let made = null;       // the value of -b, -B, -c, -C or --orphan
@@ -875,9 +920,12 @@ function headTracker(valuesOf) {
                 const a = g.args[i];
                 if (a === '--') { paths = true; break; }
                 if (VALUED[g.sub] && VALUED[g.sub].test(a)) { i++; continue; }
-                if (/^(?:checkout|switch)$/.test(g.sub) && /^(?:-[a-zA-Z]*[bBcC]|--orphan|--create|--force-create)$/.test(a)) {
-                    forced = /[BC]$|^--force/.test(a);
-                    made = g.args[++i] || null;
+                // `-B main`, `-Bmain`, `--force-create=main` and any shorter form git accepts.
+                const maker = /^(?:checkout|switch)$/.test(g.sub)
+                    && (a.match(/^-[a-zA-Z]*?([bBcC])(.*)$/) || a.match(/^--(or[a-z]*|cr[a-z]*|force-c[a-z]*)(?:=(.*))?$/));
+                if (maker) {
+                    forced = /^(?:[BC]|force)/.test(maker[1]);
+                    made = maker[2] || g.args[++i] || null;
                     continue;
                 }
                 if (/^(?:-t|--track(?:=.*)?)$/.test(a)) track = true;
@@ -907,8 +955,7 @@ function headTracker(valuesOf) {
             // One word after checkout is a branch or a file. When git knows no such branch, HEAD may not have moved.
             go(() => read(name).flatMap((n) => {
                 if (n === null || DEFAULT_BRANCHES.has(n)) return [n];
-                const known = askGit(g.dir, ['for-each-ref', '--count=1', '--format=%(refname)', `refs/heads/${n}`, `refs/remotes/*/${n}`]);
-                return known ? [n] : [n, ...state.names()];
+                return knowsBranch(g.dir, n) ? [n] : [n, ...state.names()];
             }));
         },
     };
@@ -924,7 +971,8 @@ function defaultBranchPush(g, heads) {
         const a = g.args[i];
         if (options && a === '--') { options = false; continue; }
         if (!options) { positional.push(a); continue; }
-        if (a === '--all' || a === '--mirror' || a === '--branches') return a;
+        // git accepts a shortened option: --al, --mir.
+        if (/^--(?:all?|m[a-z]*|b[a-z]*)$/.test(a)) return a;
         if (a === '--tags') { tags = true; continue; }
         if (a === '--repo' || a.startsWith('--repo=')) {
             const value = a === '--repo' ? g.args[++i] : a.slice(7);
@@ -957,6 +1005,7 @@ function defaultBranchPush(g, heads) {
         if (DEFAULT_BRANCHES.has(dst)) return r === dst ? dst : `${dst} (refspec ${r})`;
     }
     if (refspecs.length) return null;
+    if (heads.redirected()) return 'an unknown destination (the push target is set by git config)';
     if (tags) return null; // --tags alone does not send the current branch.
     const head = branchOf('HEAD');
     if (!head) return 'an unknown destination (current branch unreadable)';
@@ -964,7 +1013,7 @@ function defaultBranchPush(g, heads) {
 }
 
 const CURRENT_BRANCH = /\$\(\s*git (?:branch --show-current|(?:rev-parse --abbrev-ref|symbolic-ref --short) HEAD)\s*\)/g;
-const PUSH_WORD = /\bpush\b/;
+const PUSH_WORD = /\bpush\b|\bsend-pack\b/;
 const SHELL = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)$/;
 const SHELL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'coproc']);
 // Commands that run the rest of their words, with the options of theirs that take a value.
@@ -1046,11 +1095,13 @@ function printedInto(segs) {
     return { all, first };
 }
 
-/** Every value this command gives each variable, and the variables whose value can hold a push. */
+const GIT_ENV = /^GIT_(?:DIR|WORK_TREE|CONFIG_[A-Z0-9_]+)=/i;
+/** Every value this command gives each variable, whether it sets git's repository for later commands, and the variables whose value can hold a push. */
 function assignedValues(segs, printed) {
     const values = new Map();
     const usedBy = new Map();
     const queue = [];
+    let movesGit = false;
     const give = (name, value) => {
         if (!values.has(name)) values.set(name, []);
         values.get(name).push(value);
@@ -1061,7 +1112,7 @@ function assignedValues(segs, printed) {
         }
     };
     // `read` takes its value from text that another command prints.
-    const fromInput = segs.some((seg) => /\bgit\b[\s\S]*\bpush\b/.test(seg.text + seg.stdin) && !isGitPush(seg));
+    const fromInput = segs.some((seg) => gitThenPush(seg.text + seg.stdin) && !isGitPush(seg));
     for (const seg of segs) {
         const toks = seg.text.split(/\s+/);
         let i = 0;
@@ -1075,7 +1126,10 @@ function assignedValues(segs, printed) {
             }
             continue;
         }
-        if (/^(?:export|declare|local|readonly|typeset)$/.test(toks[i])) i++;
+        const exports = /^(?:export|declare|local|readonly|typeset)$/.test(toks[i]);
+        if (exports) i++;
+        // With a command after it, an assignment is for that command only.
+        if ((exports || toks.slice(i).every((t) => ASSIGNMENT.test(t))) && toks.slice(i).some((t) => GIT_ENV.test(t))) movesGit = true;
         for (; i < toks.length; i++) {
             const m = toks[i].match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/);
             if (!m) { if (toks[i].startsWith('-')) continue; break; }
@@ -1092,7 +1146,7 @@ function assignedValues(segs, printed) {
         pushes.add(name);
         queue.push(...(usedBy.get(name) || []));
     }
-    return { values, holdsPush: (text) => [...text.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)].some((m) => pushes.has(m[1])) };
+    return { values, movesGit, holdsPush: (text) => [...text.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)].some((m) => pushes.has(m[1])) };
 }
 
 /**
@@ -1157,6 +1211,7 @@ function judgeGit(text, here, mentionsPush, vars, heads, guess) {
     if (mentionsPush && (expands(g.sub) || (g.sub === 'push' && g.args.some(expands)))) {
         return { target: 'an unknown destination (shell expansion in a push)', dir: g.dir };
     }
+    if (g.sub === 'send-pack') return { target: 'an unknown destination (git send-pack)', dir: g.dir };
     // An alias kept in the config runs push under a name no later check can know.
     if (g.sub === 'config' && g.args.some((a) => /^alias\./i.test(a)) && g.args.some((a) => PUSH_WORD.test(unescapeWord(a)))) {
         return { target: 'an unknown destination (a git alias that runs push)', dir: g.dir };
@@ -1175,7 +1230,7 @@ function judgeGit(text, here, mentionsPush, vars, heads, guess) {
         return !c.includes('=') || !/^[a-z][\w-]*(?:\s+[^!$`;|&{}]*)?$/i.test(body) || PUSH_WORD.test(body);
     });
     const configEnv = g.globals.some((a) => a === '--config-env' || a.startsWith('--config-env='));
-    const gitEnv = g.env.some((a) => /^GIT_(?:DIR|WORK_TREE|CONFIG_[A-Z0-9_]+)=/i.test(a));
+    const gitEnv = vars.movesGit || g.env.some((a) => GIT_ENV.test(a));
     const aliasInvocation = g.configs.some((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`))
         || (configEnv && g.globals.some((a) => /alias\./i.test(a)))
         || (gitEnv && PUSH_WORD.test(text));
@@ -1212,7 +1267,7 @@ function subagentDefaultPush(command, cwd, depth = 0) {
     if (depth > 3) return unreadable('a push written several scripts deep');
     const mentionsPush = saysPush(joined) || command.includes("$'") || /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/.test(command);
     // Every refusal below needs the word, an expansion that can spell it, or an alias read from the environment.
-    if (!mentionsPush && !/push|--config-env/.test(unescapeWord(joined).replace(/["']/g, ''))) return null;
+    if (!mentionsPush && !/push|send-pack|--config-env/.test(unescapeWord(joined).replace(/["']/g, ''))) return null;
     const segs = scanCommand(command);
     if (segs.open && writesPush(joined)) return unreadable('a command whose quotes or brackets do not close');
     const printed = printedInto(segs);
