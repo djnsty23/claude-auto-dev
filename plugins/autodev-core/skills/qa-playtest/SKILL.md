@@ -26,7 +26,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/qa-playtest.js" run \
 
 Pass `--playwright <path>` if Playwright lives in the target repo's `node_modules/playwright`.
 
-A plan names one route and the journeys to play on it. Journeys run in order in one page, and every viewport starts fresh. Set `budgetMaxClicks` to judge the number of clicks in a journey: without it, clicks are not judged. A step may take 30 seconds, or `stepTimeoutMs`. An option `run` does not know is refused.
+A plan names one route and the journeys to play on it. Journeys run in order in one page, and every viewport starts fresh. Set `budgetMaxClicks` to judge the number of clicks in a journey: without it, clicks are not judged. A step may take 30 seconds, or `stepTimeoutMs`. After the last step the page has 10 seconds to answer, or `stepTimeoutMs` if that is shorter, before it counts as frozen. An option `run` does not know is refused.
 
 ```json
 {
@@ -79,7 +79,7 @@ What `run` checks on every viewport and journey:
 | `PAGE-FROZEN` | The page stops answering. The rest of that viewport is skipped |
 | `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there |
 | `OVERFLOW` | The page scrolls sideways |
-| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Links inside a sentence and visually hidden controls are left out (words beside a menu, a pager or a row of links make no sentence), and a label counts for its control |
+| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` for you to look at, and a label counts for its control |
 | `CLICK-FATIGUE` | Manual clicks in a journey exceed `budgetMaxClicks` |
 | `TIMER-STALL` | Active countdown or timer text stays unchanged over `waitMs` |
 | `ORPHAN-OVERLAY` | Transient pill, stop control, or modal stays visible after changing screen or mode |
