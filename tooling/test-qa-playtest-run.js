@@ -267,6 +267,8 @@ describe('qa-playtest run, scripted browser', () => {
         assert.match((await compare(dead, good)).out, /UNCHANGED.*1 more small link\(s\) not judged/);
         edit(dead, (r) => { r.findings = [small, finding('x')]; });
         assert.match((await compare(dead, good)).out, /IMPROVED/);
+        edit(dead, (r) => { r.findings = [finding('x')]; });
+        assert.match((await compare(dead, good)).out, /IMPROVED/, 'a skipped link takes nothing from another fix');
         edit(dead, (r) => { r.findings = [finding('took 31ms')]; });
         edit(blank, (r) => { r.population.buttonsScanned = 0; r.population.headingsScanned = 0; });
         const emptied = await compare(dead, blank);
@@ -500,6 +502,28 @@ const PAGES = {
     '/apart': '<div><a href="/a">Shop</a><p>Some words</p></div><div>Words <a style="display:block" href="/b">Cart</a></div>',
     '/filled': `<header><a href="/a"><img alt=Acme width=120 height=60 src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'/>"></a></header><a href="/b"><span style="display:inline-block;padding:16px 24px">Buy now</span></a><a href="/c" aria-label=Home><svg width=48 height=48></svg></a>`,
     '/through': '<a href="/a" aria-label=Home><svg width=48 height=48 style="pointer-events:none"></svg></a>',
+    // Small to a finger, whatever is drawn or named inside.
+    ...Object.fromEntries(Object.entries({
+        'off-left': '<a href="/a">ICON<span style="position:absolute;left:-9999px">Follow us</span></a>',
+        'off-top': '<a href="/a">ICON<span style="position:absolute;top:-9999px;width:100px">Follow us</span></a>',
+        clipped: '<a href="/a">ICON<span style="position:absolute;clip:rect(1px,1px,1px,1px);width:200px;height:60px">Follow us on it</span></a>',
+        avatar: '<a href="/a"><span style="display:inline-block;width:32px;height:32px;overflow:hidden;border-radius:50%"><svg width=48 height=64></svg></span></a>',
+        drawing: '<a href="/a"><svg width=20 height=20 viewBox="0 0 20 20"><path d="M-50 -50h200v200h-200z"/></svg></a>',
+        badge: '<a href="/a" style="position:relative">Cart<span style="position:absolute;top:-30px;right:-24px">3</span></a>',
+        corner: '<a href="/a" style="position:fixed;left:0;bottom:0">ICON</a>',
+        'top-edge': '<a href="/a" style="position:fixed;left:50px;top:0;width:100px;height:20px">Up<span style="position:absolute;top:-9999px">Follow us</span></a>',
+        'left-edge': '<a href="/a" style="position:fixed;left:0;top:50px;width:20px;height:100px">Up<span style="position:absolute;left:-9999px">Follow us</span></a>',
+    }).map(([k, a]) => [`/tap-small-${k}`, `<h1>Hi</h1><div style="margin:120px">${a}</div>`.replace('ICON', '<svg width=20 height=20><rect width=20 height=20 /></svg>')])),
+    // Large to a finger, although the control's own box is small.
+    ...Object.fromEntries(Object.entries({
+        stretched: '<div style="position:relative;height:120px"><a class=s href="/a">Card</a></div><style>.s::after{content:"";position:absolute;inset:0}</style>',
+        enlarged: '<a class=e href="/a">ICON</a><button class=e style="width:20px;height:20px;padding:0;border:0">x</button><style>.e{position:relative;margin:40px}.e::before{content:"";position:absolute;inset:-14px}</style>',
+        shadow: '<a href="/a"><x-i></x-i></a><script>document.querySelector("x-i").attachShadow({mode:"open"}).innerHTML="<svg width=48 height=48></svg>"</script>',
+        covered: '<a href="/a"><svg width=60 height=60></svg></a><div style="position:fixed;inset:0;background:#fff8"></div>',
+        // Only the top of it is on screen.
+        'cut-off': '<div style="position:absolute;left:100px;top:calc(100vh - 8px)"><a href="/a"><svg width=60 height=100 style="vertical-align:top"></svg></a></div>',
+    }).map(([k, a]) => [`/tap-large-${k}`, `<h1>Hi</h1>${a}`.replace('ICON', '<svg width=20 height=20><rect width=20 height=20 /></svg>')])),
+    '/grows': '<canvas id=c width=0 height=0></canvas><script>c.onclick=()=>{c.title=1};setTimeout(()=>{c.width=c.height=100},500)</script>',
     '/pager': '<div><span>1</span> <a href="/a">2</a> <a href="/b">Next</a></div>',
     '/shop': '<nav><span>Browse all our things</span> <a href="/a">Home</a> <a href="/b">Cart</a></nav>',
     '/footer': '<footer><span>© 2026 Acme</span> <a href="/a">Privacy</a> <a href="/b">Terms</a></footer>',
@@ -604,6 +628,7 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
     });
     it('a canvas and a timer that show up late are waited for', async () => {
         await expect('/later', [{ action: 'canvasClick', selector: '#c', checkDeadClick: true, watch: '#c' }], 0, []);
+        await expect('/grows', [{ action: 'canvasClick', selector: '#c', checkDeadClick: true, watch: '#c' }], 0, []);
         await expect('/soon', [{ action: 'click', selector: '#go' }, { action: 'checkTimer', selector: '#t', waitMs: 250 }], 0, []);
     });
     it('small targets are reported, except inline links, skip links and what a label enlarges', async () => {
@@ -612,6 +637,12 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/through', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
         await expect('/small', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
         await expect('/small', [{ action: 'probeDom' }], 0, [], { probes: { minTapPx: 20 } });
+    });
+    it('a target is as large as the area a finger can hit', async () => {
+        const of = (kind) => Object.keys(PAGES).filter((r) => r.startsWith(`/tap-${kind}-`));
+        assert.deepEqual([of('small').length, of('large').length], [9, 5]);
+        for (const route of of('small')) await expect(route, [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
+        for (const route of of('large')) await expect(route, [{ action: 'probeDom' }], 0, []);
     });
     it('a page that empties itself is not a pass', () => expect('/emptied', [{ action: 'click', selector: '#go' }, { action: 'probeDom' }], 2, []));
     it('a redirect chain is asked for once', async () => {

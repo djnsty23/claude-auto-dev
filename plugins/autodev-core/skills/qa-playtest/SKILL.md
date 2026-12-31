@@ -79,7 +79,7 @@ What `run` checks on every viewport and journey:
 | `PAGE-FROZEN` | The page stops answering. The rest of that viewport is skipped |
 | `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there |
 | `OVERFLOW` | The page scrolls sideways |
-| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. A label counts for its control, and an image or a padded box inside a link counts for the link |
+| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. A label counts for its control, and the size is the area a finger can hit, so an image inside a link or a pseudo-element that enlarges it counts, and a label off screen does not |
 | `CLICK-FATIGUE` | Manual clicks in a journey exceed `budgetMaxClicks` |
 | `TIMER-STALL` | Active countdown or timer text stays unchanged over `waitMs` |
 | `ORPHAN-OVERLAY` | Transient pill, stop control, or modal stays visible after changing screen or mode |
