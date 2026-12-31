@@ -321,14 +321,15 @@ try {
     // window, so the read is pushed all the way to the ceiling: the worst case.
     // The file is at least 50x the ceiling.
     //
-    // WHY 2500 ms. The harness kills the hook at 5 s and then BLOCKS. Measured
-    // 2026-12-06 on synthetic 480-761 MB transcripts, the whole-file read took
-    // 1.1-2.7 s alone and up to 4.5 s with six running at once, with a peak of
-    // 1.1-1.3 GB each. The bounded read stays near a tenth of a second at the
-    // shipped 32 MiB ceiling on the same files. Half the harness timeout leaves
-    // room for a loaded machine and is still under what a whole-file read of a
-    // real transcript costs. The clock alone cannot see a whole-file read of a
-    // 4 MB fixture, so the counter is asserted too, in-process, on the same file.
+    // WHY 2500 ms. The harness kills the hook at its limit and then BLOCKS. The
+    // limit was 5 s when this was measured and is 20 s now. Measured 2026-12-06
+    // on synthetic 480-761 MB transcripts, the whole-file read took 1.1-2.7 s
+    // alone and up to 4.5 s with six running at once, with a peak of 1.1-1.3 GB
+    // each. The bounded read stays near a tenth of a second at the shipped
+    // 32 MiB ceiling on the same files. 2500 ms leaves room for a loaded machine
+    // and is still under what a whole-file read of a real transcript costs. The
+    // clock alone cannot see a whole-file read of a 4 MB fixture, so the counter
+    // is asserted too, in-process, on the same file.
     {
         const rows = [];
         let size = 0, i = 0;
