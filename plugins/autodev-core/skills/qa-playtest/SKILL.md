@@ -67,7 +67,7 @@ A plan names one route and the journeys to play on it. Journeys run in order in 
 | `checkTimer` | `selector`, `waitMs` |
 | `probeDom`, `screenshot` | none, or `name` |
 
-An assertion waits up to one second, or `waitMs`, for what it expects.
+An assertion waits up to one second, or `waitMs`, for what it expects. `canvasClick` waits up to a second for its canvas to appear, and up to three more for a hidden one to show. `checkTimer` waits up to a second for its text.
 
 Before a `checkDeadClick` click the page is watched for over a second, to learn what moves by itself. A dead click cannot be judged by the whole page while a clock or an animation runs on it. The run then says `INDETERMINATE` and exits 2. Set `watch` to the CSS selector of what that click should change. Some limits remain. Something that moves less often than once a second can still pass for an answer, and so can a one-off change that happens to follow the click, such as an attribute the control sets when it gets focus, or a class a field loses when the click takes the caret out of it. A control that only prints, plays a sound, copies text or writes to IndexedDB changes nothing the run can see, so click it without `checkDeadClick`.
 
@@ -79,7 +79,7 @@ What `run` checks on every viewport and journey:
 | `PAGE-FROZEN` | The page stops answering. The rest of that viewport is skipped |
 | `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there |
 | `OVERFLOW` | The page scrolls sideways |
-| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` for you to look at, and a label counts for its control |
+| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. A label counts for its control, and an image or a padded box inside a link counts for the link |
 | `CLICK-FATIGUE` | Manual clicks in a journey exceed `budgetMaxClicks` |
 | `TIMER-STALL` | Active countdown or timer text stays unchanged over `waitMs` |
 | `ORPHAN-OVERLAY` | Transient pill, stop control, or modal stays visible after changing screen or mode |
@@ -88,7 +88,7 @@ What `run` checks on every viewport and journey:
 | `INVARIANT-VIOLATION` | Declared safety or data-isolation invariant fails after journeys or chaos fuzzing |
 | `CHAOS-CRASH` | Uncaught `pageerror` or unexpected console error at any time, once per distinct error |
 
-A finished run writes `report.json`, `summary.md` and `vision-pack.json`, plus one PNG per `screenshot` step. A refused run writes none of them. The report counts what was looked at (`viewports`, `journeys`, `checksRun`, `deadClicksTested`, `timersChecked`, `invariantsChecked`, `buttonsScanned`, `overlaysScanned`, `headingsScanned`, `canvasesScanned`, `chaosActions`, `screenshotsCaptured`, `navigationsBlocked`). Under `--strict`, exit `0` is clean and `1` is mechanical or friction findings. Without it those findings still exit `0`, so read the report. Exit `2` is indeterminate (never treated as pass): a check could not decide, a blank page left nothing to check, or the page is no longer on the local host.
+A finished run writes `report.json`, `summary.md` and `vision-pack.json`, plus one PNG per `screenshot` step. A refused run writes none of them. The report counts what was looked at (`viewports`, `journeys`, `checksRun`, `deadClicksTested`, `timersChecked`, `invariantsChecked`, `buttonsScanned`, `inlineLinksSkipped`, `overlaysScanned`, `headingsScanned`, `canvasesScanned`, `chaosActions`, `screenshotsCaptured`, `navigationsBlocked`). Under `--strict`, exit `0` is clean and `1` is mechanical or friction findings. Without it those findings still exit `0`, so read the report. Exit `2` is indeterminate (never treated as pass): a check could not decide, a blank page left nothing to check, or the page is no longer on the local host.
 
 A click, a form, a script or a popup that takes the page to another host is stopped before the request is sent, and counted in `navigationsBlocked`. That alone does not change the exit code. Popups are never opened. A link or a form that opens inside a frame is stopped the same way. What the page loads by itself is not stopped: images, scripts, a frame's own content, a frame that a script points elsewhere, `fetch` and speculative prefetches reach other hosts as usual.
 
