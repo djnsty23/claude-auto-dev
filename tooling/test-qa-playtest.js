@@ -267,12 +267,12 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                 assert.equal(typeof fn, 'function');
                 return { url: 'http://127.0.0.1/app', parts: { HTML: 'abc' }, storage: 'a=1' };
             },
-            locator: () => ({
-                first: () => ({
-                    count: async () => 1,
-                    screenshot: async () => pngBuf,
-                }),
-            }),
+            viewportSize: () => ({ width: 390, height: 844 }),
+            locator: () => ({ count: async () => 1, nth: () => ({ boundingBox: async () => ({ x: -10, y: 5, width: 100, height: 50 }) }) }),
+            screenshot: async ({ clip }) => {
+                assert.deepEqual(clip, { x: 0, y: 5, width: 90, height: 50 }, 'only the part in view');
+                return pngBuf;
+            },
         };
         const snap = await QA.captureStateSnapshot(mockSnapPage, 'canvas');
         assert.equal(snap.url, 'http://127.0.0.1/app');
