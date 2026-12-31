@@ -186,9 +186,11 @@ const SUITE_TIMEOUT_MS = 600000;
 // A suite named here gets its own cap instead of SUITE_TIMEOUT_MS, keyed by file name.
 // [measured 2026-12-11] test-merge-lock.js took 879 s on an unchanged origin/main at
 // 100% CPU, so every PR touching merge-lock or full-gate-queue read INDETERMINATE.
-// Splitting that suite is the real fix. Each suite line prints its time and cap, so
+// [measured 2026-12-31] test-session-sweep.js took 570 s alone on an idle machine and
+// passed, and over 600 s beside the other touched suites.
+// Splitting these suites is the real fix. Each suite line prints its time and cap, so
 // creep toward a cap stays visible.
-const SUITE_TIMEOUT_OVERRIDES_MS = Object.freeze({ 'test-merge-lock.js': 1500000 });
+const SUITE_TIMEOUT_OVERRIDES_MS = Object.freeze({ 'test-merge-lock.js': 1500000, 'test-session-sweep.js': 1500000 });
 const suiteCapMs = (suite) => (Object.prototype.hasOwnProperty.call(SUITE_TIMEOUT_OVERRIDES_MS, path.basename(String(suite)))
     ? SUITE_TIMEOUT_OVERRIDES_MS[path.basename(String(suite))] : SUITE_TIMEOUT_MS);
 const LEAKY_ENV = ['CLAUDE_CONFIG_DIR'];
