@@ -119,7 +119,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                 SCRIPT, 'rubric-add',
                 '--rubric', rubCopy,
                 '--id', 'STALE-MODAL',
-                '--kind', 'mechanical',
+                '--kind', 'vision',
                 '--severity', 'P1',
                 '--description', 'Modal stays mounted after navigation completes.',
                 '--source', 'test-control',
@@ -131,12 +131,31 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                 SCRIPT, 'rubric-add',
                 '--rubric', rubCopy,
                 '--id', 'STALE-MODAL',
-                '--kind', 'mechanical',
+                '--kind', 'vision',
                 '--severity', 'P1',
                 '--description', 'Duplicate rule should be rejected cleanly.',
             ], { encoding: 'utf8' });
             assert.equal(dup.status, 2);
             assert.match(dup.stderr, /already exists/);
+
+            // Nothing in the engine would run a mechanical rule added from outside
+            const mech = spawnSync(process.execPath, [SCRIPT, 'rubric-add', '--rubric', rubCopy, '--id', 'NEW-MECH', '--kind', 'mechanical', '--severity', 'P1', '--description', 'A rule that no detector runs.'], { encoding: 'utf8' });
+            assert.equal(mech.status, 2);
+            assert.match(mech.stderr, /needs a detector/);
+
+            // By default a rule goes to the project, never into the plugin
+            const shipped = fs.readFileSync(QA.DEFAULT_RUBRIC, 'utf8');
+            const rule = ['--id', 'OWN-RULE', '--kind', 'vision', '--severity', 'P2', '--description', 'A rule that belongs to this project.'];
+            const inProject = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', cwd: tmp });
+            assert.equal(inProject(['rubric-add', ...rule]).status, 0);
+            assert.ok(fs.existsSync(path.join(tmp, '.claude', 'qa-playtest-rubric.json')));
+            const both = inProject(['rubric-list']).stdout;
+            assert.match(both, /OWN-RULE/);
+            assert.match(both, /DEAD-CLICK/);
+            assert.equal(inProject(['rubric-add', ...rule]).status, 2);
+            assert.equal(inProject(['rubric-add', ...rule.with(1, 'DEAD-CLICK')]).status, 2);
+            assert.equal(inProject(['rubric-add', '--rubric', QA.DEFAULT_RUBRIC, ...rule.with(1, 'OTHER-RULE')]).status, 2);
+            assert.equal(fs.readFileSync(QA.DEFAULT_RUBRIC, 'utf8'), shipped);
 
             // Missing flag value (--id without value) must not coerce boolean true
             const bareId = spawnSync(process.execPath, [
@@ -169,7 +188,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
 
             const basePop = { viewports: 1, journeys: 1, checksRun: 5, deadClicksTested: 1, timersChecked: 1, invariantsChecked: 1, chaosActions: 5, screenshotsCaptured: 1 };
             const beforeRep = {
-                version: 1, ranAt: '2026-12-31T00:00:00Z', plan: 'demo', base: 'http://127.0.0.1:4000', route: '/app',
+                version: 1, ranAt: '2026-12-31T00:00:00Z', plan: 'demo', planHash: 'p', base: 'http://127.0.0.1:4000', route: '/app',
                 population: basePop, screenshots: [{ viewport: '390x844', journey: 'boot', name: 's1', path: path.join(beforeDir, 's1.png') }],
                 findings: [{ rule: 'DEAD-CLICK', kind: 'mechanical', severity: 'P0', viewport: '390x844', journey: 'boot', target: '#cta', detail: 'inert' }],
                 summary: QA.summarizeFindings([{ rule: 'DEAD-CLICK', kind: 'mechanical', severity: 'P0' }]),
@@ -207,6 +226,13 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
             const cmpGood = execFileSync(process.execPath, [SCRIPT, 'compare', beforeDir, afterDir], { encoding: 'utf8' });
             assert.match(cmpGood, /compare: IMPROVED/);
 
+            // One merged run and one that was not: vision is left out, and the output says so
+            assert.match(cmpGood, /vision not compared/);
+            fs.writeFileSync(vFile, '[]', 'utf8');
+            execFileSync(process.execPath, [SCRIPT, 'vision-merge', afterDir, '--vision', vFile], { encoding: 'utf8' });
+            const cmpVision = spawnSync(process.execPath, [SCRIPT, 'compare', afterDir, beforeDir], { encoding: 'utf8' });
+            assert.match(cmpVision.stdout, /introduced=2 [|] vision compared/);
+
             const cmpBad = spawnSync(process.execPath, [SCRIPT, 'compare', beforeDir, regDir], { encoding: 'utf8' });
             assert.equal(cmpBad.status, 1);
             assert.match(cmpBad.stdout, /compare: REGRESSED/);
@@ -239,7 +265,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
         const mockSnapPage = {
             evaluate: async (fn) => {
                 assert.equal(typeof fn, 'function');
-                return { url: 'http://127.0.0.1/app', dialogOpen: true, domSig: 'abc', storageSig: '{"a":1}' };
+                return { url: 'http://127.0.0.1/app', parts: { HTML: 'abc' }, storage: 'a=1' };
             },
             locator: () => ({
                 first: () => ({
@@ -250,8 +276,8 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
         };
         const snap = await QA.captureStateSnapshot(mockSnapPage, 'canvas');
         assert.equal(snap.url, 'http://127.0.0.1/app');
-        assert.equal(snap.dialogOpen, true);
-        assert.equal(snap.domHash, QA.sha12('abc'));
+        assert.deepEqual(snap.parts, { HTML: 'abc' });
+        assert.equal(snap.storageHash, QA.sha12('a=1'));
         assert.equal(snap.canvasHash, QA.sha12(pngBuf));
 
         const mockDomPage = {
@@ -303,12 +329,13 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
         await QA.evalInvariant({ evaluate: async () => { throw new Error('csp'); } }, { name: 'err', expr: 'x' }, '390x844', 'inv', invPop, invFindings);
         assert.equal(invPop.invariantsChecked, 3);
         assert.equal(invFindings.length, 2);
-        assert.match(invFindings[1].detail, /Invariant evaluation threw: csp/);
+        assert.match(invFindings[1].detail, /Invariant evaluation threw: "csp"/);
 
         const findings = [];
         let clickCalls = 0;
         let keyCalls = 0;
         const mockChaosPage = {
+            url: () => 'http://127.0.0.1/app',
             locator: () => ({
                 first: () => ({
                     count: async () => 1,
@@ -324,7 +351,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
             keyboard: { press: async () => { keyCalls++; } },
             waitForTimeout: async () => {},
         };
-        const chaosRes = await QA.runChaosPass(mockChaosPage, { key: '390x844' }, { seed: 42, steps: 10 }, findings, []);
+        const chaosRes = await QA.runChaosPass(mockChaosPage, { key: '390x844', width: 390, height: 844 }, { seed: 42, steps: 10 }, findings, []);
         assert.equal(chaosRes.seed, 42);
         assert.ok(clickCalls + keyCalls > 0);
         assert.equal(findings.length, 1);
