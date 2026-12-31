@@ -155,92 +155,224 @@ function roleFilePath() {
         || path.join(configDir(), 'brain-role.json');
 }
 
-/**
- * Remove heredoc bodies, then quoted spans.
- *
- * Both are ARGUMENT text, never command position, and both are how a naive
- * matcher invents a block. `echo "run git push later"` and a `cat <<EOF` block
- * documenting a release both contain the exact bytes this hook looks for. The
- * old denylist had no notion of either, which is how `grep -rn "DROP TABLE"`
- * came to be blocked for containing the words it was searching FOR.
- *
- * Ordering matters: heredocs first, because a heredoc body is free to contain
- * an unbalanced quote that would otherwise swallow the rest of the command.
- *
- * A BACKSLASH IS NOT ALWAYS AN ESCAPE HERE, and the first version of this
- * function assumed it was. `[measured 2026-09-02]` treating `\` as "skip the
- * next character" turned `git -C C:\Users\me\product commit` into
- * `C:Usersmeproduct`, which path.resolve then read as a RELATIVE path under
- * the home repo — so an absolute Windows path walked straight through the
- * guard, silently, while the relative form of the same command blocked. It
- * failed in both directions at once: a foreign absolute path was allowed and a
- * home absolute path was blocked. Five of this suite's cases caught it.
- *
- * So only a quote or another backslash is consumed as an escape. Everything
- * else keeps its backslash, because on Windows that character is a path
- * separator far more often than it is an escape.
- */
+/** A space inside a word: quoted or escaped, so it does not end the word. */
 const ESCAPED_SPACE = '\u0000';
+/** Stands for a process substitution, `<(...)`, which is one argument. */
+const PROCESS_SUB = '\u0001';
 
-
-function stripNonCommandText(command) {
+/**
+ * Read a command line the way the shell splits it, and return its simple commands in the
+ * order they run: `{ text, group, writes, reads, stdin }`.
+ *
+ * `text` is the words with quotes removed. A space, tab or newline that was quoted or
+ * escaped is ESCAPED_SPACE, so a word stays one word: `echo "git push"` is one command,
+ * echo, with one argument, and `git -C "<path with a space>"` keeps its whole path.
+ *
+ * It is one pass over the characters because each thing below decides how the next
+ * character reads, and a rewrite of the text in steps lost one to another:
+ * - A redirection is not a word. `git push>log origin main` has the words git, push,
+ *   origin, main. The files it names are in `writes` and `reads`. A quoted `>` is text.
+ * - `$(...)` and backticks run, inside double quotes too, and leave `$` in the word that
+ *   holds them. So does `${...}` when it is more than a name, and `{a,b}`.
+ * - A heredoc body is not a command. It is in `stdin`, with here-strings.
+ * - A comment is not a command, and a quote inside one opens nothing.
+ *
+ * Commands joined by a pipe share a `group`.
+ */
+function scanCommand(command) {
     let s = String(command);
+    let i = 0;
+    let groups = 0;
+    const out = [];
+    let heredocs = [];
+    const opaque = (text) => text.replace(/\s/g, ESCAPED_SPACE);
 
-    // <<EOF / <<-EOF / <<'EOF' / <<"EOF" … up to a line that is the delimiter.
-    // One copy of the heredoc regex, owned by scripts/hook-bypass.js. This
-    // function runs only when a role file exists, so the require is off the
-    // quiet path.
-    const { HEREDOC_RE } = require(path.join(__dirname, '..', 'scripts', 'hook-bypass.js'));
-    s = s.replace(HEREDOC_RE, (m) => m.split('\n')[0]);
+    /** Scan `text` with `read`, then carry on where this one stopped. */
+    const inside = (text, read) => {
+        const saved = [s, i];
+        s = text; i = 0;
+        while (i < s.length) read();
+        [s, i] = saved;
+    };
 
-    let out = '';
-    let quote = null;
-    for (let i = 0; i < s.length; i++) {
+    /** `$...` at i, in a word or in double quotes. */
+    const dollar = () => {
+        if (s[i + 1] === '(') { i += 2; list(')'); return '$'; }
+        if (s[i + 1] !== '{') { i++; return '$'; }
+        const name = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/y;
+        name.lastIndex = i;
+        const m = name.exec(s);
+        if (m) { i += m[0].length; return '$' + m[1]; }
+        let depth = 0;
+        let j = i + 1;
+        for (; j < s.length; j++) {
+            if (s[j] === '\\') j++;
+            else if (s[j] === '{') depth++;
+            else if (s[j] === '}' && --depth === 0) break;
+        }
+        const body = s.slice(i + 2, j);
+        i = j + 1;
+        if (/\$\(|`/.test(body)) inside(body, () => list(null));
+        return '$';
+    };
+    const backtick = () => { i++; list('`'); return '$'; };
+
+    /** Text up to an unescaped `"`, or to the end when `open` (a heredoc body). */
+    const doubleQuoted = (open) => {
+        let text = '';
+        while (i < s.length) {
+            const c = s[i];
+            if (c === '"' && !open) { i++; break; }
+            if (c === '\\' && s[i + 1] === '\n') i += 2;
+            else if (c === '\\' && /["\\$`]/.test(s[i + 1] || '')) { text += s[i + 1]; i += 2; }
+            else if (c === '$') text += dollar();
+            else if (c === '`') text += backtick();
+            else { text += c; i++; }
+        }
+        return text;
+    };
+
+    /** One piece of a word at i. Always moves on. */
+    const plain = /[^\s'"\\$`{};&|()<>]+/y;
+    const piece = () => {
+        plain.lastIndex = i;
+        const run = plain.exec(s);
+        if (run) { i += run[0].length; return run[0]; }
         const c = s[i];
-        if (quote) {
-            if (c === '\\' && quote === '"' && /["\\$`]/.test(s[i + 1] || '')) { out += s[i + 1]; i++; continue; }
-            if (c === quote) { quote = null; continue; }
-            /* ⚠️ KEEP THE CONTENT. This dropped every character between quotes until
-               2026-09-04, which read as prudent — `echo "git push"` must not parse as a
-               push — and silently defeated the whole guard, because QUOTING A PATH IS
-               THE NORMAL WAY TO WRITE ONE.
-               [measured 2026-09-04] `git -C "<foreign-repo>" merge` was ALLOWED: the
-               path vanished, `-C` swallowed `merge` as its value, no subcommand was ever
-               found, and a no-finding return is an allow. The same collapse turned
-               `cd "<home-repo>" && git commit` into a bare `cd`, which is the home
-               DIRECTORY, so a legitimate write was BLOCKED and the message named a
-               place the caller never mentioned. Two opposite failures, nothing errored.
-               Paths here are placeholders on purpose: a realistic one trips the tracked
-               -file path gate, which is a finding this comment would otherwise become.
-               What quotes actually do is hide SEPARATORS, not arguments, so that is what
-               is emulated here: the character survives and anything that could split a
-               command becomes a space. `echo "git push"` still reads as one `echo`
-               segment, because segmentation looks at a segment's FIRST word. */
-            // A quoted space belongs to this argument, just like an escaped
-            // space. Keep it opaque until path resolution so -C, cd and the
-            // git-dir/work-tree options all receive the complete path.
-            if (c === ' ') { out += ESCAPED_SPACE; continue; }
-            out += /[;&|\n()`]/.test(c) ? ' ' : c;
-            continue;
+        const next = s[i + 1];
+        if (c === '"') { i++; return opaque(doubleQuoted(false)); }
+        if (c === "'" || (c === '$' && next === "'")) {
+            // $'...' has backslash escapes. Its value is not worked out here: the `$` marks it.
+            const ansi = c === '$';
+            let j = i + (ansi ? 2 : 1);
+            const from = j;
+            while (j < s.length && s[j] !== "'") j += ansi && s[j] === '\\' ? 2 : 1;
+            i = j + 1;
+            return (ansi ? '$' : '') + opaque(s.slice(from, j));
         }
+        if (c === '$') {
+            // Unquoted, the field separator ends the word.
+            const separator = /\$(?:IFS\b|\{IFS\b[^}]*\})/y;
+            separator.lastIndex = i;
+            const m = separator.exec(s);
+            if (m) { i += m[0].length; return ' '; }
+            return dollar();
+        }
+        if (c === '`') return backtick();
         if (c === '\\') {
-            const next = s[i + 1];
-            // `\ ` holds a path together. Splitting on it would resolve a
-            // SHORTER path and produce a wrong answer in whichever direction
-            // that path happened to fall; carrying a placeholder through
-            // tokenisation and unwrapping it at resolve time keeps the path whole.
-            if (next === ' ' || next === '\t') { out += ESCAPED_SPACE; i++; continue; }
-            if (next === '"' || next === "'" || next === '\\') { out += next; i++; continue; }
-            out += c;
-            continue;
+            i += 2;
+            if (next === undefined || next === '\n') return '';
+            if (next === ' ' || next === '\t') return ESCAPED_SPACE;
+            // Any other backslash stays: `C:\repo` is a path, and unescapeWord reads `ma\in`.
+            return /["'\\;&|()<>]/.test(next) ? next : c + next;
         }
-        if (c === '"' || c === "'") { quote = c; continue; }
-        out += c;
+        if (c === '{') {
+            const braces = /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/y;
+            braces.lastIndex = i;
+            const m = braces.exec(s);
+            if (m) {
+                const alone = /^(?:$|[\s;&|()<>])/;
+                const whole = alone.test(s[i - 1] || '') && alone.test(s[i + m[0].length] || '');
+                i += m[0].length;
+                // A whole word of plain items is those words. Any other expansion is not worked out.
+                return whole && /,/.test(m[0]) && !/[$`]/.test(m[0]) ? m[0].slice(1, -1).replace(/["'\\]/g, '').replace(/,/g, ' ') : '$';
+            }
+        }
+        i++;
+        return c;
+    };
+    const word = () => {
+        while (s[i] === ' ' || s[i] === '\t') i++;
+        let text = '';
+        while (i < s.length && !/[\s;&|()<>]/.test(s[i])) text += piece();
+        return text;
+    };
+
+    /** The bodies of the heredocs opened on the line that ends at i. */
+    const readHeredocs = () => {
+        const open = heredocs;
+        heredocs = [];
+        for (const h of open) {
+            let at = i;
+            let end = -1;
+            while (at < s.length) {
+                let eol = s.indexOf('\n', at);
+                if (eol < 0) eol = s.length;
+                if (s.slice(at, eol).trim() === h.delimiter) { end = at; at = eol; break; }
+                at = eol + 1;
+            }
+            // No end line: read on, so what follows is judged as commands.
+            if (end < 0) continue;
+            const body = s.slice(i, end);
+            h.segment.stdin += body;
+            i = at;
+            if (!h.quoted && /\$\(|`/.test(body)) inside(body, () => doubleQuoted(true));
+        }
+    };
+
+    /** Commands up to `end`: `)`, a backtick, or null for all of the text. */
+    function list(end) {
+        let group = ++groups;
+        let cur;
+        let wordAt;
+        const fresh = () => { cur = { text: '', group, writes: [], reads: [], stdin: '' }; wordAt = 0; };
+        const flush = () => {
+            cur.text = cur.text.trim();
+            if (cur.text || cur.writes.length || cur.stdin) out.push(cur);
+            fresh();
+        };
+        fresh();
+        while (i < s.length) {
+            const c = s[i];
+            const next = s[i + 1];
+            const atStart = wordAt === cur.text.length;
+            if (c === end) { i++; break; }
+            if (c === '\n') { i++; const { length } = heredocs; if (length) readHeredocs(); group = ++groups; flush(); cur.group = group; continue; }
+            if (/\s/.test(c)) { i++; cur.text += ' '; wordAt = cur.text.length; continue; }
+            if (c === '#' && atStart) { while (i < s.length && s[i] !== '\n') i++; continue; }
+            if (c === '<' || c === '>' || (c === '&' && next === '>')) {
+                if (c !== '&' && next === '(') { i += 2; list(')'); cur.text += PROCESS_SUB; continue; }
+                // A number, or {name}, touching the operator is a file descriptor.
+                if (/^(?:\d+|\{\w+\})$/.test(cur.text.slice(wordAt))) cur.text = cur.text.slice(0, wordAt);
+                cur.text += ' ';
+                wordAt = cur.text.length;
+                const operator = /&>>?|<<<|<<-?|>>|>\||>&|<&|<>|>|</y;
+                operator.lastIndex = i;
+                const op = operator.exec(s)[0];
+                i += op.length;
+                if (op === '<<' || op === '<<-') {
+                    while (s[i] === ' ' || s[i] === '\t') i++;
+                    const from = i;
+                    const delimiter = unwrap(word());
+                    heredocs.push({ delimiter, quoted: /["'\\]/.test(s.slice(from, i)), segment: cur });
+                    continue;
+                }
+                const target = word();
+                if (op === '<<<') cur.stdin += unwrap(target) + '\n';
+                else if (op === '<') cur.reads.push(target);
+                else if (op.includes('>') && !(op === '>&' && /^(?:\d+-?|-)$/.test(target)) && target !== '/dev/null') cur.writes.push(target);
+                continue;
+            }
+            if (c === '|' || c === '&' || c === ';' || c === ')') {
+                i++;
+                if (c === '|' && next !== '|') { if (next === '&') i++; } else group = ++groups;
+                flush();
+                continue;
+            }
+            if (c === '(') { i++; flush(); list(')'); continue; }
+            // `{` and `}` group commands only as words of their own.
+            if (atStart && ((c === '{' && /\s/.test(next || ' ')) || c === '}')) { i++; group = ++groups; flush(); continue; }
+            cur.text += piece();
+        }
+        flush();
     }
+    while (i < s.length) list(null);
     return out;
 }
 
-/** Undo the escaped-space placeholder on a token about to become a path. */
+/** The words of each simple command, as one string each. */
+const commandSegments = (command) => scanCommand(command).map((seg) => seg.text).filter(Boolean);
+
 const unwrap = (tok) => tok.split(ESCAPED_SPACE).join(' ');
 
 /**
@@ -311,62 +443,6 @@ const nativePath = (raw) => msysDrive(expandHome(raw));
 const resolveArg = (base, raw) => path.resolve(base, nativePath(unwrap(raw)));
 
 /**
- * Split into command-position segments.
- *
- * A shell starts a new command after `;`, `&&`, `||`, `|`, a newline, and at the
- * open of a subshell or command substitution. Splitting on those and only
- * looking at each segment's FIRST word is what keeps `git grep git-commit` and
- * `echo && git commit` telling apart from each other.
- *
- * `{` and `}` are in that set for shell brace GROUPS (`{ git commit; }`), and
- * they also appear in `${VAR}`, where splitting on them is destructive.
- * `[measured 2026-09-05]` `git -C ${HOME}/product rebase main` split into
- * `git -C $`, `HOME` and `/product rebase main`; the first segment has no
- * subcommand after `-C` eats the `$`, so the whole command parsed to nothing
- * and the guard allowed a write it blocks in all four other spellings.
- *
- * Normalising `${NAME}` to `$NAME` first is the smaller fix than teaching the
- * splitter about nesting: the two are the same expansion, and the braced form
- * then reaches `expandHome` by the path the bare form already takes. Only the
- * plain form is rewritten. `${VAR:-default}`, `${#VAR}` and `${VAR/a/b}` are
- * different operators, they are not paths this guard could resolve anyway, and
- * a regex that tried to cover them would be inventing shell semantics.
- *
- * Brace groups keep working regardless, because `;` already ends the command
- * inside one.
- */
-function commandSegments(stripped) {
-    return String(stripped)
-        .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, '$$$1')
-        // Keep brace expansion in its argument, marked as dynamic. Splitting
-        // it as a command group would hide the unknown subcommand/refspec.
-        .replace(/\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/g, () => '$')
-        .split(/(?:\$\(|[;\n&|()`{}])+/)
-        .map((seg) => seg.trim())
-        .filter(Boolean);
-}
-
-/**
- * The subcommand and the effective directory of one segment, or null.
- *
- * `-C <path>` is the reason this is not a regex. `git -C ../other-repo commit`
- * run from inside the harness repo commits to a product repo while cwd says
- * otherwise, and a cwd-only check waves it through — that is the exact shape
- * of the incident this hook exists for. git applies repeated -C relative to
- * each other, so they compose. `--work-tree=` moves the tree the same way.
- *
- * `--git-dir` is followed too, and returned SEPARATELY rather than folded into
- * `dir`. A git write touches two things — the working tree and the object store
- * — and they are not always the same repo. `git --git-dir=<foreign>/.git commit`
- * from inside the home repo writes foreign objects with a home work tree, and
- * the reverse writes home objects from a foreign tree. Either being outside the
- * declared homes makes it a foreign write, so the caller checks both and names
- * whichever one it caught.
- *
- * No stripping of a trailing `.git` is needed: if `<repo>` is inside a home,
- * `<repo>/.git` is inside it too, and if it is outside, so is its object store.
- */
-/**
  * Commands that run the command after them unchanged, with the options that
  * take a separate value. `env` applies assignments first; the others change
  * priority, timing, the user or the lookup, never which git subcommand runs.
@@ -405,17 +481,14 @@ function skipWrappers(toks) {
 /** A shell's backslash escape outside quotes: `pu\sh` runs as `push`. */
 const unescapeWord = (tok) => tok.replace(/\\(.)/g, '$1');
 
-/**
- * The command string a segment hands to `bash -c` (or sh, zsh, dash, ksh), or
- * null. Quotes are already gone, and separators inside them became spaces, so
- * the string cannot be split again: the caller judges it as a whole.
- */
-function shellCommandString(segment) {
-    const toks = segment.split(/\s+/).filter(Boolean);
-    let i = skipWrappers(toks);
-    if (!/^(?:ba|z|da|k)?sh$/.test(commandName(toks[i]))) return null;
-    for (i++; i < toks.length && toks[i].startsWith('-'); i++) {
-        if (/^-[A-Za-z]*c[A-Za-z]*$/.test(toks[i])) return unescapeWord(toks.slice(i + 1).map(unwrap).join(' '));
+/** The string a shell in this command runs with -c, or null. The shell may be started by
+ *  another command, as in `find -exec sh -c` or `timeout 60 bash -c`, so any word counts. */
+function shellCommandString(toks) {
+    for (let k = 0; k < toks.length; k++) {
+        if (!/^(?:ba|z|da|k)?sh$/.test(commandName(toks[k]))) continue;
+        for (let i = k + 1; i < toks.length && toks[i].startsWith('-'); i++) {
+            if (/^-[A-Za-z]*c[A-Za-z]*$/.test(toks[i])) return unescapeWord(toks.slice(i + 1).map(unwrap).join(' '));
+        }
     }
     return null;
 }
@@ -671,7 +744,6 @@ function defaultBranchPush(g) {
             continue;
         }
         if (PUSH_VALUE_OPTS.has(a)) { i++; continue; }
-        if (/^\d*[<>]/.test(a)) { if (/^\d*[<>]+$/.test(a)) i++; continue; }   // a redirection and its target
         if (a.startsWith('-')) continue;
         // A ref name holds no backslash, so one here is a shell escape: `ma\in` is main.
         positional.push(unescapeWord(a));
@@ -698,71 +770,237 @@ function defaultBranchPush(g) {
     return DEFAULT_BRANCHES.has(head) ? `${head} (the branch checked out in ${g.dir})` : null;
 }
 
-/** The first segment where a subagent pushes a default branch, or null. Tracks `cd` like the role check. */
-function subagentDefaultPush(segments, cwd, command) {
-    let here = cwd;
-    const mentionsPush = /\bpush\b/.test(unescapeWord(command).replace(/["']/g, ''))
-        || command.includes("$'") || /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/.test(command);
-    for (const seg of segments) {
-        const moved = cdTarget(seg, here);
-        if (moved) { here = moved; continue; }
-        // `bash -c "..."` lost its separators with its quotes, so its destination
-        // cannot be read: a push inside one fails closed.
-        const inner = shellCommandString(seg);
-        if (inner !== null) {
-            if (/\bpush\b/.test(inner.replace(/["']/g, ''))) return { target: 'an unknown destination (a push inside a shell -c string)', dir: here };
-            continue;
+const CURRENT_BRANCH = /\$\(\s*git (?:branch --show-current|(?:rev-parse --abbrev-ref|symbolic-ref --short) HEAD)\s*\)/g;
+const PUSH_WORD = /\bpush\b/;
+const SHELL = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)$/;
+const SHELL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'coproc']);
+// Commands that run the rest of their words, with the options of theirs that take a value.
+const LAUNCHERS = new Map([
+    ['timeout', ['-s', '--signal', '-k', '--kill-after']], ['gtimeout', ['-s', '--signal', '-k', '--kill-after']],
+    ['setsid', []], ['stdbuf', ['-i', '-o', '-e']], ['ionice', ['-c', '-n', '-p']], ['doas', ['-u', '-C']],
+    ['winpty', []], ['unbuffer', []], ['caffeinate', ['-t', '-w']], ['chronic', []],
+]);
+const FIND_RUNS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+// Commands that read or label a file and leave no copy of it under another name.
+const NO_COPY = new Set(['cat', 'chmod', 'rm', 'ls', 'wc', 'head', 'tail', 'grep', 'gh', 'git', 'test', '[', '[[', 'echo', 'printf']);
+
+/** Where the command word is, from `i` on, past keywords, wrappers and launchers. */
+function commandStart(toks, i) {
+    for (;;) {
+        i += skipWrappers(toks.slice(i));
+        if (SHELL_KEYWORDS.has(toks[i])) { i++; continue; }
+        const valued = LAUNCHERS.get(commandName(toks[i]));
+        if (!valued) return i;
+        for (i++; i < toks.length && (toks[i].startsWith('-') || /^\d+(?:\.\d+)?[smhd]?$/.test(toks[i])); i++) {
+            if (valued.includes(toks[i])) i++;
         }
-        let g = parseGitSegment(seg, here);
-        if (!g) {
-            const toks = seg.split(/\s+/).filter(Boolean);
-            const shell = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)$/.test(commandName(toks[skipWrappers(toks)]));
-            const indirect = shell || /^(?:eval|xargs)$/.test(commandName(toks[skipWrappers(toks)]))
-                || (commandName(toks[0]) === 'env' && toks.some((t) => /^(?:-S|--split-string)(?:=|$)/.test(t)));
-            if (indirect && (/\bpush\b/.test(unescapeWord(unwrap(seg)).replace(/["']/g, ''))
-                || (shell && mentionsPush && /<<|\|/.test(command)))) {
-                return { target: 'an unknown destination (a push passed to a shell or indirect command)', dir: here };
-            }
-            continue;
-        }
-        if (mentionsPush && (/[${}`]/.test(g.sub) || (g.sub === 'push' && g.args.some((a) => /[${}`]/.test(a))))) {
-            return { target: 'an unknown destination (shell expansion in a push)', dir: g.dir };
-        }
-        // xargs appends stdin to git's visible arguments. A here-string or
-        // pipeline may therefore add a default-branch refspec to a bare push.
-        if (g.sub === 'push' && g.env.some((a) => commandName(a) === 'xargs')) {
-            return { target: 'an unknown destination (push arguments supplied by xargs)', dir: g.dir };
-        }
-        // These options change the repository or destinations independently of
-        // the visible refspec. Only a plain, non-push alias is safe to retain.
-        const unsafeConfig = g.configs.some((c) => {
-            if (/^(?:remote|push)\./i.test(c)) return true;
-            if (!/^alias\./i.test(c)) return false;
-            const body = c.slice(c.indexOf('=') + 1).trim();
-            return !c.includes('=') || !/^[a-z][\w-]*(?:\s+[^!$`;|&{}]*)?$/i.test(body) || /\bpush\b/.test(body);
-        });
-        const configEnv = g.globals.some((a) => a === '--config-env' || a.startsWith('--config-env='));
-        const gitEnv = g.env.some((a) => /^GIT_(?:DIR|WORK_TREE|CONFIG_[A-Z0-9_]+)=/i.test(a));
-        const aliasInvocation = g.configs.some((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`))
-            || (configEnv && g.globals.some((a) => /alias\./i.test(a)))
-            || (gitEnv && /\bpush\b/.test(seg));
-        if ((g.sub === 'push' || aliasInvocation) && (g.gitDir || g.globals.some((a) => /^--work-tree(?:=|$)/.test(a))
-            || configEnv || gitEnv || unsafeConfig)) {
-            return { target: 'an unknown destination (repository or push configuration override)', dir: g.dir };
-        }
-        if (g.sub !== 'push') {
-            // `git -c alias.p=push p ...` runs push. The last definition wins, as in git.
-            const def = g.configs.filter((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`)).pop();
-            if (!def) continue;
-            const body = unescapeWord(def.slice(def.indexOf('=') + 1)).trim();
-            const words = body.split(/\s+/);
-            if (words[0] === 'push') g = { ...g, sub: 'push', args: words.slice(1).concat(g.args) };
-            else if (/\bpush\b/.test(body)) return { target: `an unknown destination (alias ${g.sub} runs ${body})`, dir: g.dir };
-            else continue;
-        }
-        const hit = defaultBranchPush(g);
-        if (hit) return { target: hit, dir: g.dir };
     }
+}
+
+/** Every place in these words where a command starts: the first, and each one `find` runs. */
+function commandStarts(toks) {
+    const starts = [commandStart(toks, 0)];
+    if (commandName(toks[starts[0]]) === 'find') {
+        toks.forEach((t, k) => { if (FIND_RUNS.has(t)) starts.push(commandStart(toks, k + 1)); });
+    }
+    return starts.filter((k) => k < toks.length);
+}
+
+/** Every value this command gives each variable, and the variables whose value can hold a push. */
+function assignedValues(segs) {
+    const values = new Map();
+    const usedBy = new Map();
+    const queue = [];
+    for (const { text } of segs) {
+        const toks = text.split(/\s+/);
+        let i = /^(?:export|declare|local|readonly|typeset)$/.test(toks[0]) ? 1 : 0;
+        for (; i < toks.length; i++) {
+            const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/.exec(toks[i]);
+            if (!m) { if (toks[i].startsWith('-')) continue; break; }
+            const [, name, appended, value] = m;
+            if (!values.has(name)) values.set(name, []);
+            values.get(name).push(appended ? '$' : value);
+            if (PUSH_WORD.test(unescapeWord(unwrap(value)))) queue.push(name);
+            for (const [, used] of value.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+                if (!usedBy.has(used)) usedBy.set(used, []);
+                usedBy.get(used).push(name);
+            }
+        }
+    }
+    const pushes = new Set();
+    while (queue.length) {
+        const name = queue.pop();
+        if (pushes.has(name)) continue;
+        pushes.add(name);
+        queue.push(...(usedBy.get(name) || []));
+    }
+    return { values, holdsPush: (text) => [...text.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)].some((m) => pushes.has(m[1])) };
+}
+
+/**
+ * Whether this command writes a push into a file and also runs that file. The push is read
+ * from what is written, not from the whole command: `bash build.sh > log; git push origin
+ * claude/x` writes no push. A run of a different file counts only when a copy is possible.
+ */
+function runsWrittenPush(segs, cwd, depth) {
+    const files = new Set();
+    const wordsOf = (seg) => seg.text.split(/\s+/).filter(Boolean);
+    const commandOf = (toks) => commandName(toks[commandStart(toks, 0)]);
+    const base = (file) => unwrap(file).split(/[/\\]/).pop();
+    // `{ ...; } > file` and `done > file` hold their text in the commands before them.
+    const block = (seg) => /^(?:done|fi|esac)?$/.test(seg.text);
+    const saysPush = (seg) => PUSH_WORD.test(unescapeWord(unwrap(seg.text)).replace(/\.push\b/g, ''))
+        || (PUSH_WORD.test(unescapeWord(seg.stdin)) && !!subagentDefaultPush(seg.stdin, cwd, depth + 1));
+    const pushGroups = new Set(segs.filter(saysPush).map((seg) => seg.group));
+    if (!pushGroups.size) return false;
+    for (const seg of segs) {
+        if (!pushGroups.has(seg.group) && !block(seg)) continue;
+        const toks = wordsOf(seg);
+        for (const w of seg.writes) files.add(base(w));
+        if (/^(?:tee|sponge)$/.test(commandOf(toks))) toks.slice(1).filter((t) => !t.startsWith('-')).forEach((t) => files.add(base(t)));
+    }
+    if (!files.size) return false;
+    const unknown = (name) => /[$*?]/.test(name) || name.includes(PROCESS_SUB);
+    const named = (toks) => toks.some((t) => files.has(base(t)));
+    const copied = segs.some((seg) => {
+        const toks = wordsOf(seg);
+        return (seg.writes.length > 0 || !NO_COPY.has(commandOf(toks))) && toks.length > 1 && named(toks)
+            && !/^(?:tee|sponge|\.|source)$/.test(commandOf(toks)) && !SHELL.test(commandOf(toks));
+    });
+    const isRun = (file) => copied || unknown(base(file)) || files.has(base(file)) || [...files].some(unknown);
+    const runs = (list) => list.some((seg) => {
+        const toks = wordsOf(seg);
+        const inner = shellCommandString(toks);
+        if (inner !== null) return runs(scanCommand(inner));
+        return commandStarts(toks).some((k) => {
+            const name = commandName(toks[k]);
+            const args = toks.slice(k + 1).filter((t) => !/^[-+]/.test(t));
+            if (name === 'eval') return args.some((t) => unknown(t) || files.has(base(t)));
+            if (toks[k] === '.' || name === 'source') return args.length > 0 && isRun(args[0]);
+            if (SHELL.test(name)) return args.length ? args.some(isRun) : seg.reads.some(isRun);
+            return files.has(base(toks[k])) || (/[/\\]/.test(toks[k]) && isRun(toks[k])) || (/^\$/.test(toks[k]) && toks.length === k + 1);
+        });
+    });
+    return runs(segs);
+}
+
+/** What one git command in `text` sends to a default branch, or null. `guess`: its command word
+ *  is an expansion with an unknown value, so only a push written beside it is judged. */
+function judgeGit(text, here, mentionsPush, vars, guess) {
+    let g = parseGitSegment(text, here);
+    if (!g) return null;
+    if (guess && g.sub !== 'push') {
+        return vars.holdsPush(text)
+            ? { target: 'an unknown destination (shell expansion in a push)', dir: g.dir } : null;
+    }
+    if (mentionsPush && (/[${}`]/.test(g.sub) || (g.sub === 'push' && g.args.some((a) => /[${}`]/.test(a) || a.includes(PROCESS_SUB))))) {
+        return { target: 'an unknown destination (shell expansion in a push)', dir: g.dir };
+    }
+    // An alias kept in the config runs push under a name no later check can know.
+    if (g.sub === 'config' && g.args.some((a) => /^alias\./i.test(a)) && g.args.some((a) => PUSH_WORD.test(unescapeWord(a)))) {
+        return { target: 'an unknown destination (a git alias that runs push)', dir: g.dir };
+    }
+    // xargs appends stdin to git's visible arguments. A here-string or
+    // pipeline may therefore add a default-branch refspec to a bare push.
+    if (g.sub === 'push' && g.env.some((a) => commandName(a) === 'xargs')) {
+        return { target: 'an unknown destination (push arguments supplied by xargs)', dir: g.dir };
+    }
+    // These options change the repository or destinations independently of
+    // the visible refspec. Only a plain, non-push alias is safe to retain.
+    const unsafeConfig = g.configs.some((c) => {
+        if (/^(?:remote|push)\./i.test(c)) return true;
+        if (!/^alias\./i.test(c)) return false;
+        const body = c.slice(c.indexOf('=') + 1).trim();
+        return !c.includes('=') || !/^[a-z][\w-]*(?:\s+[^!$`;|&{}]*)?$/i.test(body) || PUSH_WORD.test(body);
+    });
+    const configEnv = g.globals.some((a) => a === '--config-env' || a.startsWith('--config-env='));
+    const gitEnv = g.env.some((a) => /^GIT_(?:DIR|WORK_TREE|CONFIG_[A-Z0-9_]+)=/i.test(a));
+    const aliasInvocation = g.configs.some((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`))
+        || (configEnv && g.globals.some((a) => /alias\./i.test(a)))
+        || (gitEnv && PUSH_WORD.test(text));
+    if ((g.sub === 'push' || aliasInvocation) && (g.gitDir || g.globals.some((a) => /^--work-tree(?:=|$)/.test(a))
+        || configEnv || gitEnv || unsafeConfig)) {
+        return { target: 'an unknown destination (repository or push configuration override)', dir: g.dir };
+    }
+    if (g.sub !== 'push') {
+        // `git -c alias.p=push p ...` runs push. The last definition wins, as in git.
+        const def = g.configs.filter((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`)).pop();
+        if (!def) return null;
+        const body = unescapeWord(def.slice(def.indexOf('=') + 1)).trim();
+        const words = body.split(/\s+/);
+        if (words[0] === 'push') g = { ...g, sub: 'push', args: words.slice(1).concat(g.args) };
+        else if (PUSH_WORD.test(body)) return { target: `an unknown destination (alias ${g.sub} runs ${body})`, dir: g.dir };
+        else return null;
+    }
+    const hit = defaultBranchPush(g);
+    return hit ? { target: hit, dir: g.dir } : null;
+}
+
+/** The first place a subagent's command pushes a default branch, or null. Tracks `cd` like the role check. */
+function subagentDefaultPush(command, cwd, depth = 0) {
+    // Asking git for the checked-out branch gives the branch HEAD resolves to, in the same folder.
+    if (!/\s(?:-C|--git-dir|--work-tree)\b/.test(command)) command = command.replace(CURRENT_BRANCH, 'HEAD');
+    let here = cwd;
+    const unreadable = (why) => ({ target: `an unknown destination (${why})`, dir: here });
+    if (depth > 3) return unreadable('a push written several scripts deep');
+    const mentionsPush = PUSH_WORD.test(unescapeWord(command).replace(/["']/g, ''))
+        || command.includes("$'") || /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/.test(command);
+    const segs = scanCommand(command);
+    const vars = assignedValues(segs);
+    const pushIn = (text) => PUSH_WORD.test(unescapeWord(unwrap(text)).replace(/["']/g, '')) || vars.holdsPush(text);
+    for (const seg of segs) {
+        const moved = cdTarget(seg.text, here);
+        if (moved) { here = moved; continue; }
+        const toks = seg.text.split(/\s+/).filter(Boolean);
+        // The string a `bash -c` runs is not read for its destination: a push inside one fails closed.
+        const inner = shellCommandString(toks);
+        if (inner !== null && pushIn(inner)) return unreadable('a push inside a shell -c string');
+
+        const starts = commandStarts(toks);
+        for (const k of starts) {
+            const name = commandName(toks[k]);
+            const rest = toks.slice(k + 1).join(' ');
+            const before = toks.slice(0, k).join(' ');
+            // git also runs `push` from a program of its own.
+            if (name === 'git-push') {
+                const hit = judgeGit(`${before} git push ${rest}`, here, mentionsPush, vars, false);
+                if (hit) return hit;
+            }
+            // A command word the shell fills in: judge each value this command gives it, or git when there is none.
+            if (!/[$`*?]/.test(name) && !/^.*\[.+\]/.test(name)) continue;
+            const known = vars.values.get((/^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(toks[k]) || [])[1]) || ['$'];
+            if (vars.holdsPush(toks[k]) && known.some((v) => v.includes('$'))) return unreadable('shell expansion in a push');
+            for (const value of new Set(known)) {
+                const guess = /[$`]/.test(value);
+                const hit = judgeGit(`${before} ${guess ? 'git' : unwrap(value)} ${rest}`, here, mentionsPush, vars, guess);
+                if (hit) return hit;
+            }
+        }
+
+        if (parseGitSegment(seg.text, here)) {
+            const hit = judgeGit(seg.text, here, mentionsPush, vars, false);
+            if (hit) return hit;
+            continue;
+        }
+        if (inner !== null) continue;
+        const names = starts.map((k) => commandName(toks[k]));
+        const shell = names.some((n) => SHELL.test(n));
+        const sourced = starts.some((k) => toks[k] === '.' || toks[k] === 'source');
+        const indirect = shell || names.some((n) => /^(?:eval|xargs|watch)$/.test(n))
+            || (commandName(toks[0]) === 'env' && toks.some((t) => /^(?:-S|--split-string)(?:=|$)/.test(t)));
+        // A shell that opens the command is refused beside any pipe or heredoc. One that a keyword or a
+        // launcher starts is refused only when a push is in its own pipeline or on its stdin.
+        const opens = SHELL.test(commandName(toks[skipWrappers(toks)]));
+        const fed = () => segs.some((other) => other.group === seg.group && (pushIn(other.text) || pushIn(other.stdin)));
+        if (indirect && (pushIn(seg.text) || (opens && mentionsPush && /<<|\|/.test(command)) || (shell && fed()))) {
+            return unreadable('a push passed to a shell or indirect command');
+        }
+        if (((shell || sourced) && seg.text.includes(PROCESS_SUB) && pushIn(command))
+            || (sourced && (pushIn(seg.stdin) || (/(?:^|\s)\/(?:dev|proc)\//.test(seg.text) && fed())))) {
+            return unreadable('a push passed to a shell or indirect command');
+        }
+    }
+    if (mentionsPush && runsWrittenPush(segs, here, depth)) return unreadable('a push written to a file that this command runs');
     return null;
 }
 
@@ -813,7 +1051,7 @@ try {
         const marker = path.join(os.homedir(), ...MERGE_MARKER_PARTS);
         if (fs.existsSync(marker)) {
             // gh expands {owner}, {repo} and {branch} itself; the splitter reads braces as groups.
-            const hit = rawMergeSegment(commandSegments(stripNonCommandText(command.replace(/\{(owner|repo|branch)\}/g, '$1'))));
+            const hit = rawMergeSegment(commandSegments(command.replace(/\{(owner|repo|branch)\}/g, '$1')));
             if (hit) {
                 const tool = path.join(__dirname, '..', 'scripts', 'merge-lock.js');
                 process.stderr.write(`Blocked: merge-lock enforcement is on (${marker}), and \`${hit}\` merges a PR `
@@ -831,7 +1069,7 @@ try {
     // The fourth guard: blocks before the ask, and before the role file, which exempts subagents.
     // Backslashes go too: the shell runs `pu\sh` as push.
     if (isSubagent(data)) {
-        const hit = subagentDefaultPush(commandSegments(stripNonCommandText(command)), cwd, command);
+        const hit = subagentDefaultPush(command, cwd);
         if (hit) {
             process.stderr.write(`Blocked: this subagent's \`git push\` would update ${hit.target} on the remote `
                 + `of ${hit.dir}. A default branch moves only by PR through merge-lock.js, and on a product `
@@ -945,7 +1183,7 @@ try {
         ? role.session_id : null;
     const mine = data.session_id || null;
 
-    const segments = commandSegments(stripNonCommandText(command));
+    const segments = commandSegments(command);
 
     // A role file with no session_id is a machine-wide claim and applies here.
     // One that names a DIFFERENT session is somebody else's role: exit quiet,
