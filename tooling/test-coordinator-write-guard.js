@@ -1563,7 +1563,7 @@ const verdicts = {};
         ],
         'a word that the shell splits': [
             'git${IFS}push origin main', 'git$IFS"push" origin main', 'git push origin${IFS}main',
-            '{git,push,origin,main}', '{"git",pu\\sh} origin main', 'git {push,origin,main}', 'git push {origin,main}',
+            'git push origin "v1^{commit}:refs/heads/main"', 'git push origin v1^{commit}:main', '{git,push,origin,main}', '{"git",pu\\sh} origin main', 'git {push,origin,main}', 'git push {origin,main}',
             'git push origin {claude/x,ma}in', 'git push origin {ma,claude/x}in',
         ],
         'nesting too deep to read': [
@@ -1616,6 +1616,7 @@ const verdicts = {};
         '{ git rev-parse HEAD; npm test; echo "exit $?"; } > r.log 2>&1; git push origin claude/x',
         'if true; then bash check.sh | tail -3; fi; git push origin claude/x',
         "echo 'a.push(1)' > a.js; node a.js; bash ./b.sh; git push origin claude/x",
+        "git push origin 'v1^{commit}:refs/heads/claude/x'",
         'mkdir -p src/{a,b}; cp {x,y} out; git push origin claude/x', 'IFS=, read -r a b <<< "$X"; git push origin claude/x',
         'for f in a b; do bash $f.sh | head -2; done; git push origin claude/x',
         "if true; then . ./env.sh; fi; node - <<'EOF'\nconst a = []; a.push(1);\nEOF",
@@ -1642,7 +1643,7 @@ const verdicts = {};
     }
     expectSilentAllow('O. the coordinator still pulls with a redirection', run({ payload: bash('git pull>log') }));
     const total = Object.values(blocked).reduce((n, l) => n + l.length, 0);
-    check('O. population: at least 124 pushes and 54 ordinary commands were driven', total >= 124 && allowed.length >= 54, total + ' and ' + allowed.length);
+    check('O. population: at least 126 pushes and 55 ordinary commands were driven', total >= 126 && allowed.length >= 55, total + ' and ' + allowed.length);
     console.log('  population: ' + total + ' default-branch pushes, ' + right + ' blocked, ' + allowed.length + ' ordinary commands');
     // Time: a long command must not reach the hook's own limit.
     for (const [name, c] of [['redirections', 'git push' + '>a'.repeat(40000) + ' origin claude/x'], ['doubling variables',
