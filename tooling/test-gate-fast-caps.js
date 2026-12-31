@@ -4,7 +4,7 @@
  * deadline, every other suite keeps the 600 s default, and each suite line prints
  * its time and its cap.
  *
- *   C1  test-merge-lock.js, under any folder, has a 1500 s cap
+ *   C1  test-merge-lock.js, under any folder, and test-session-sweep.js have a 1500 s cap
  *   C2  an unlisted suite, and a name that only contains the listed one, keep 600 s
  *   C3  runSuite on a listed suite with no explicit cap records 1500 s and passes
  *   C4  runSuite on an unlisted suite with no explicit cap records 600 s
@@ -42,8 +42,9 @@ function cases(subjectPath) {
     const plain = suite('test-something-else.js', 50, 0);
     const slow = suite('test-slow-one.js', 4000, 0);
 
-    check('C1', 'test-merge-lock.js under any folder has a 1500 s cap',
-        gf.suiteCapMs('tooling/test-merge-lock.js') === 1500000 && gf.suiteCapMs(path.join('a', 'b', 'test-merge-lock.js')) === 1500000,
+    check('C1', 'test-merge-lock.js under any folder, and test-session-sweep.js, have a 1500 s cap',
+        gf.suiteCapMs('tooling/test-merge-lock.js') === 1500000 && gf.suiteCapMs(path.join('a', 'b', 'test-merge-lock.js')) === 1500000
+            && gf.suiteCapMs('tooling/test-session-sweep.js') === 1500000,
         `${gf.suiteCapMs('tooling/test-merge-lock.js')}`);
     check('C2', 'an unlisted suite and a look-alike name keep the 600 s default',
         gf.suiteCapMs('tooling/test-gate-fast.js') === 600000 && gf.suiteCapMs('tooling/test-merge-lock.js.bak') === 600000
@@ -78,7 +79,7 @@ function cases(subjectPath) {
     }
 
     // PLANT: the map emptied. Relative requires point back at the real tooling folder.
-    const anchor = "Object.freeze({ 'test-merge-lock.js': 1500000 })";
+    const anchor = "Object.freeze({ 'test-merge-lock.js': 1500000, 'test-session-sweep.js': 1500000 })";
     const src = fs.readFileSync(SUBJECT, 'utf8');
     if (src.split(anchor).length !== 2) { failed++; console.log('FAIL  PLANT: the anchor is not in gate-fast.js exactly once'); } else {
         const toolDir = __dirname.split(path.sep).join('/');
