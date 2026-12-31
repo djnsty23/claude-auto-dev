@@ -68,6 +68,12 @@ const scenes = {
   '/slow': { els: { '#go': { click: () => new Promise(() => {}) } } },
   '/unstable': { els: { '#go': { fail: 'element is not stable', at: true }, '#covered': { fail: 'element is not stable', at: false } }, mouse: (s) => { s.parts.BODY = 'b2'; } },
   '/field': { els: { '#f': { focus: true }, '#send': { asks: true } } },
+  // Its label changes with the click, so its selector finds nothing any more.
+  '/renamed': { els: { '#go': { focus: true, click: (s) => { s.els['#go'].renamed = true; } } } },
+  // The next document arrives just as the page is asked: the first questions are lost.
+  '/moves-on': { els: { '#go': { click: (s) => { s.lost = /./; s.parts.BODY = 'b2'; } } } },
+  '/moves-on-dom': { els: { '#go': { click: (s) => { s.lost = /readPageLayout/; } } } },
+  '/moves-on-invariant': { els: { '#go': { click: (s) => { s.lost = /^\\(async/; } } } },
   '/freezes-late': { els: { '#go': { click: (s) => { s.frozen = true; } } } },
   '/freezes-chaos': { els: {}, mouse: (s) => { s.left = (s.left || 3) - 1; if (s.left === 1) s.frozen = true; } },
   // Seen moving in one sample only, neither the first nor the last. Its next move falls on the click.
@@ -84,6 +90,7 @@ const { EventEmitter } = require('events');
 function newPage(guards) {
   const page = new EventEmitter();
   let s;
+  const answer = (e, fn, arg) => Boolean(fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at);
   const locator = (sel) => ({
     first() { return this; },
     async count() { if (sel === '((') throw new Error('bad selector'); return s.els[sel] ? 1 : 0; },
@@ -91,7 +98,8 @@ function newPage(guards) {
     async innerText() { return s.els[sel].text || ''; },
     async hover() { if (!s.els[sel]) throw new Error('not found'); if (s.els[sel].fail) throw new Error(s.els[sel].fail); },
     async click() { await this.hover(); if (s.els[sel].click) await s.els[sel].click(s, page); },
-    async evaluate(fn, arg) { const e = s.els[sel]; return Boolean(fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at); },
+    async elementHandle() { const e = s.els[sel]; return { evaluate: async (fn, arg) => answer(e, fn, arg) }; },
+    async evaluate(fn, arg) { return answer(s.els[sel].renamed ? null : s.els[sel], fn, arg); },
     async boundingBox() { return s.els[sel] && s.els[sel].fail ? { x: 0, y: 0, width: 60, height: 60 } : null; },
     async scrollIntoViewIfNeeded() {},
     async screenshot() { return Buffer.from('x'); },
@@ -113,6 +121,7 @@ function newPage(guards) {
     async waitForTimeout() { if (s.tick) s.tick(s); },
     async evaluate(fn) {
       if (s.frozen) return new Promise(() => {});
+      if (s.lost && s.lost.test(fn.name || fn)) { s.lost = null; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'); }
       if (typeof fn === 'string') return (0, eval)(fn);
       if (fn.name === 'readPageState') return { url: s.url, parts: Object.assign({}, s.parts), storage: '' };
       return Object.assign({ overflow: false, smallTaps: [], overlays: [], wrapSamples: [], buttonsScanned: 1, overlaysScanned: 0, headingsScanned: 1, canvasesScanned: 0 }, s.layout);
@@ -290,6 +299,22 @@ describe('qa-playtest run, scripted browser', () => {
         }
     });
 
+    it('waits for the next document when a click leads to one', async () => {
+        const plain = { action: 'click', selector: '#go' };
+        const runs = await Promise.all([
+            go('/moves-on', [{ action: 'probeDom' }, plain]),
+            go('/moves-on', [{ ...plain, checkDeadClick: true }]),
+            go('/moves-on-dom', [plain, { action: 'probeDom' }]),
+            go('/moves-on-invariant', [plain], { invariants: [{ name: 'n', expr: 'true' }] }),
+        ]);
+        for (const r of runs) assert.deepEqual([r.code, r.rules], [0, []], r.said);
+    });
+
+    it('asks the control that was clicked, not whatever its selector finds by then', async () => {
+        const r = await go('/renamed', click);
+        assert.deepEqual([r.code, r.rules], [0, []], r.said);
+    });
+
     it('clicks a control that never holds still, unless something covers it', async () => {
         const [open, covered] = await Promise.all(['#go', '#covered'].map((selector) => go('/unstable', [{ action: 'click', selector, checkDeadClick: true }])));
         assert.equal(open.code, 0, open.said);
@@ -444,11 +469,20 @@ const PAGES = {
     '/embeds': '<h1>Hi</h1><iframe src="OUT/first"></iframe>',
     '/required': '<form action="/clean"><input id=mail required autofocus><button id=go>go</button></form>',
     '/agree': '<form action="/clean"><input type=checkbox id=box required><button id=go>go</button></form>',
+    '/copy': '<button onclick="this.textContent=\'Copied!\';setTimeout(()=>this.textContent=\'Copy\',1200)">Copy</button>',
+    '/unseen': '<form action="/clean"><input required style="display:none"><input id=mail required autofocus><button id=go>go</button></form>',
+    '/busy': '<h1>Hi</h1><button id=go onclick="setTimeout(()=>{const t=Date.now();while(Date.now()-t<4500){}},0)">go</button>',
     '/silent': '<form novalidate onsubmit="event.preventDefault();this.checkValidity()"><input required><button id=go>go</button></form>',
     '/muted': '<form oninvalid="event.preventDefault()"><input id=mail required oninvalid="event.preventDefault()"><button id=go>go</button></form>',
+    '/held': '<form><input id=mail required oninvalid="event.preventDefault()"><button id=go onmousedown="event.preventDefault()">go</button></form>',
     '/keeps': '<button id=full onclick="document.documentElement.requestFullscreen()">f</button><button id=sess onclick="sessionStorage.a=1">s</button><button id=cookie onclick="document.cookie=\'a=1\'">c</button><iframe id=f srcdoc="<p id=p>1</p>"></iframe><button id=inner onclick="f.contentDocument.getElementById(\'p\').textContent=2">i</button>',
     '/late': '<h1>Hi</h1><button id=go onclick="setTimeout(()=>{while(true){}},0)">go</button>',
     '/sentence': '<p>Read our <strong><a href="/a">terms</a></strong> first.</p><p><span>You accept the</span> <a href="/b">policy</a><span> of this shop.</span></p>',
+    '/prose': '<p>Read <a href="/a">Terms</a>, <a href="/b">Privacy</a> and <a href="/c">Cookies</a>.</p><p>See <a href="/d">our full terms of service</a>.</p><p>Have an account? <a href="/e">Sign in</a></p><p>请阅读<a href="/f">条款</a></p>',
+    '/pager': '<div><span>1</span> <a href="/a">2</a> <a href="/b">Next</a></div>',
+    '/shop': '<nav><span>Browse all our things</span> <a href="/a">Home</a> <a href="/b">Cart</a></nav>',
+    '/footer': '<footer><span>© 2026 Acme</span> <a href="/a">Privacy</a> <a href="/b">Terms</a></footer>',
+    '/language': '<div><b>EN</b> | <a href="/a">RO</a></div>',
     '/nav': '<div>Our shop<ul><li><a href="/a">Home</a></li><li><span><a href="/b">Cart</a> | <a href="/c">Help</a></span></li></ul></div>',
     '/links': '<h1>Hi</h1><a id=out style="display:block;height:60px" href="OUT">out</a><a id=hop style="display:block;height:60px" href="/redirect">hop</a><button id=pop onclick="window.open(\'OUT\')">p</button>',
 };
@@ -516,18 +550,27 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         const go2 = click('#go');
         await expect('/required', [go2, go2], 0, []);
         await expect('/agree', [go2, go2], 0, []);
+        await expect('/unseen', [go2], 1, ['CHAOS-CRASH']);
         await expect('/silent', [go2], 1, ['DEAD-CLICK']);
         // The caret was in a field, and leaves it with the click.
         await expect('/muted', [{ action: 'click', selector: '#mail' }, go2], 1, ['DEAD-CLICK']);
+        await expect('/held', [{ action: 'click', selector: '#mail' }, go2], 1, ['DEAD-CLICK']);
     });
     it('full screen, session storage, a cookie and a frame of this site all answer', async () => {
         const r = await expect('/keeps', ['#sess', '#cookie', '#inner', '#full'].map((s) => click(s)), 0, []);
         assert.equal(r.report.population.deadClicksTested, 4);
     });
-    it('a page that freezes just after the last click is reported', () => expect('/late', [{ action: 'click', selector: '#go' }], 1, ['PAGE-FROZEN']));
+    it('a page that freezes just after the last click is reported, one that is busy for a while is not', async () => {
+        await expect('/late', [{ action: 'click', selector: '#go' }], 1, ['PAGE-FROZEN']);
+        await expect('/busy', [{ action: 'assertVisible', selector: 'h1' }, { action: 'click', selector: '#go' }], 0, []);
+    });
+    it('a button answers although its label changes and changes back', () => expect('/copy', [click('button', { hasText: 'Copy' })], 0, []));
     it('a link in a sentence is no small target, however it is wrapped. A menu link is', async () => {
         await expect('/sentence', [{ action: 'probeDom' }], 0, []);
         await expect('/nav', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET']);
+        await expect('/prose', [{ action: 'probeDom' }], 0, []);
+        for (const route of ['/pager', '/shop', '/footer']) await expect(route, [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET']);
+        await expect('/language', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
     });
     it('small targets are reported, except inline links, skip links and what a label enlarges', async () => {
         await expect('/taps', [{ action: 'probeDom' }], 0, []);
