@@ -297,11 +297,14 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                     tagName: 'BUTTON', id: 'tiny', className: 'sm', hidden: false, disabled: false, innerText: 'Go',
                     closest: () => null, getAttribute: () => null,
                     getBoundingClientRect: () => ({ left: 10, top: 10, right: 40, bottom: 40, width: 30, height: 30 }),
+                    getClientRects: () => [],
+                    contains: (o) => o === btnEl,
                 };
                 global.document = {
                     documentElement: { scrollWidth: 390 },
                     querySelector: () => null,
                     querySelectorAll: (sel) => (sel.includes('button') ? [btnEl] : []),
+                    elementsFromPoint: (x, y) => (x >= 10 && x < 40 && y >= 10 && y < 40 ? [btnEl] : []),
                     createTreeWalker: () => ({ nextNode: () => null }),
                     createRange: () => ({ setStart: () => {}, setEnd: () => {}, getBoundingClientRect: () => ({ top: 0 }) }),
                 };
