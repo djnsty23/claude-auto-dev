@@ -73,6 +73,7 @@ const scenes = {
   // The next document arrives just as the page is asked: the first questions are lost.
   '/moves-on': { els: { '#go': { click: (s) => { s.lost = /./; s.parts.BODY = 'b2'; } } } },
   '/moves-on-dom': { els: { '#go': { click: (s) => { s.lost = /readPageLayout/; } } } },
+  '/moves-on-count': { els: { '#go': { click: (s) => { s.lost = /count/; } } } },
   '/moves-on-invariant': { els: { '#go': { click: (s) => { s.lost = /^\\(async/; } } } },
   '/freezes-late': { els: { '#go': { click: (s) => { s.frozen = true; } } } },
   '/freezes-chaos': { els: {}, mouse: (s) => { s.left = (s.left || 3) - 1; if (s.left === 1) s.frozen = true; } },
@@ -91,9 +92,10 @@ function newPage(guards) {
   const page = new EventEmitter();
   let s;
   const answer = (e, fn, arg) => Boolean(fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at);
+  const lose = (what) => { if (s.lost && s.lost.test(what)) { s.lost = null; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'); } };
   const locator = (sel) => ({
     first() { return this; },
-    async count() { if (sel === '((') throw new Error('bad selector'); return s.els[sel] ? 1 : 0; },
+    async count() { if (sel === '((') throw new Error('bad selector'); lose('count'); return s.els[sel] ? 1 : 0; },
     async isVisible() { return Boolean(s.els[sel]); },
     async innerText() { return s.els[sel].text || ''; },
     async hover() { if (!s.els[sel]) throw new Error('not found'); if (s.els[sel].fail) throw new Error(s.els[sel].fail); },
@@ -121,7 +123,7 @@ function newPage(guards) {
     async waitForTimeout() { if (s.tick) s.tick(s); },
     async evaluate(fn) {
       if (s.frozen) return new Promise(() => {});
-      if (s.lost && s.lost.test(fn.name || fn)) { s.lost = null; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'); }
+      lose(fn.name || fn);
       if (typeof fn === 'string') return (0, eval)(fn);
       if (fn.name === 'readPageState') return { url: s.url, parts: Object.assign({}, s.parts), storage: '' };
       return Object.assign({ overflow: false, smallTaps: [], overlays: [], wrapSamples: [], buttonsScanned: 1, overlaysScanned: 0, headingsScanned: 1, canvasesScanned: 0 }, s.layout);
@@ -304,6 +306,8 @@ describe('qa-playtest run, scripted browser', () => {
         const runs = await Promise.all([
             go('/moves-on', [{ action: 'probeDom' }, plain]),
             go('/moves-on', [{ ...plain, checkDeadClick: true }]),
+            go('/moves-on-count', [plain, { action: 'assertVisible', selector: '#go' }]),
+            go('/moves-on-count', [plain, plain]),
             go('/moves-on-dom', [plain, { action: 'probeDom' }]),
             go('/moves-on-invariant', [plain], { invariants: [{ name: 'n', expr: 'true' }] }),
         ]);
@@ -478,7 +482,11 @@ const PAGES = {
     '/keeps': '<button id=full onclick="document.documentElement.requestFullscreen()">f</button><button id=sess onclick="sessionStorage.a=1">s</button><button id=cookie onclick="document.cookie=\'a=1\'">c</button><iframe id=f srcdoc="<p id=p>1</p>"></iframe><button id=inner onclick="f.contentDocument.getElementById(\'p\').textContent=2">i</button>',
     '/late': '<h1>Hi</h1><button id=go onclick="setTimeout(()=>{while(true){}},0)">go</button>',
     '/sentence': '<p>Read our <strong><a href="/a">terms</a></strong> first.</p><p><span>You accept the</span> <a href="/b">policy</a><span> of this shop.</span></p>',
-    '/prose': '<p>Read <a href="/a">Terms</a>, <a href="/b">Privacy</a> and <a href="/c">Cookies</a>.</p><p>See <a href="/d">our full terms of service</a>.</p><p>Have an account? <a href="/e">Sign in</a></p><p>请阅读<a href="/f">条款</a></p>',
+    '/prose': '<p>Read <a href="/a">Terms</a>, <a href="/b">Privacy</a> and <a href="/c">Cookies</a>.</p><p>See <a href="/d">our full terms of service</a>.</p><p>Have an account? <a href="/e">Sign in</a></p><p>登录即表示同意<a href="/f">服务条款</a>、<a href="/g">隐私政策</a>、<a href="/h">Cookie</a></p><p>Questions? <a href="/i">Contact us</a></p>',
+    '/roles': '<div role=navigation>All <a href="/a">A</a></div><div role=menu>All <a href="/b">B</a></div><div role=menubar>All <a href="/c">C</a></div><div role=tablist>All <a href="/d">D</a></div>',
+    '/rebuilt': '<form id=fm><input id=mail required autofocus><button id=go type=button>go</button></form><script>const html=fm.innerHTML;fm.onclick=(e)=>{if(e.target.id==="go"){fm.innerHTML=html;mail.focus();fm.reportValidity()}}</script>',
+    '/soon': '<a id=go style="display:block;height:60px" href="/later">go</a>',
+    '/later': '<canvas id=c hidden width=100 height=100 onclick="this.title=1"></canvas><p id=t></p><script>let n=0;setTimeout(()=>{c.hidden=false;setInterval(()=>{t.textContent=++n},100)},500)</script>',
     '/pager': '<div><span>1</span> <a href="/a">2</a> <a href="/b">Next</a></div>',
     '/shop': '<nav><span>Browse all our things</span> <a href="/a">Home</a> <a href="/b">Cart</a></nav>',
     '/footer': '<footer><span>© 2026 Acme</span> <a href="/a">Privacy</a> <a href="/b">Terms</a></footer>',
@@ -503,7 +511,7 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
             if (req.url === '/code') { codeUses++; res.writeHead(302, { location: '/clean' }); res.end(); return; }
             if (req.url === '/gone') { req.socket.destroy(); return; }
             if (req.url === '/moved') { res.writeHead(302, { location: '/clean' }); res.end(); return; }
-            res.setHeader('content-type', 'text/html');
+            res.setHeader('content-type', 'text/html; charset=utf-8');
             if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return; }
             res.end(html((PAGES[req.url.split('?')[0]] ?? '').replaceAll('OUT', outside)));
         });
@@ -551,6 +559,7 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/required', [go2, go2], 0, []);
         await expect('/agree', [go2, go2], 0, []);
         await expect('/unseen', [go2], 1, ['CHAOS-CRASH']);
+        await expect('/rebuilt', [go2], 0, []);
         await expect('/silent', [go2], 1, ['DEAD-CLICK']);
         // The caret was in a field, and leaves it with the click.
         await expect('/muted', [{ action: 'click', selector: '#mail' }, go2], 1, ['DEAD-CLICK']);
@@ -569,8 +578,17 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/sentence', [{ action: 'probeDom' }], 0, []);
         await expect('/nav', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET']);
         await expect('/prose', [{ action: 'probeDom' }], 0, []);
-        for (const route of ['/pager', '/shop', '/footer']) await expect(route, [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET']);
-        await expect('/language', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
+        await expect('/shop', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET']);
+        await expect('/roles', [{ action: 'probeDom' }], 1, ['TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET', 'TAP-TARGET']);
+        // Beside other text, a row of links reads like a sentence: left out, and counted.
+        for (const [route, skipped] of [['/pager', 2], ['/footer', 2], ['/language', 1]]) {
+            const r = await expect(route, [{ action: 'probeDom' }], 0, []);
+            assert.equal(r.report.population.inlineLinksSkipped, skipped, r.said);
+        }
+    });
+    it('a canvas and a timer that show up late are waited for', async () => {
+        await expect('/later', [{ action: 'canvasClick', selector: '#c', checkDeadClick: true, watch: '#c' }], 0, []);
+        await expect('/soon', [{ action: 'click', selector: '#go' }, { action: 'checkTimer', selector: '#t' }], 0, []);
     });
     it('small targets are reported, except inline links, skip links and what a label enlarges', async () => {
         await expect('/taps', [{ action: 'probeDom' }], 0, []);

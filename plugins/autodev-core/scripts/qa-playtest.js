@@ -514,9 +514,11 @@ function tookFocus(el) {
  * leaves the caret where it was.
  */
 function askedForField(el, start) {
-    const root = el.getRootNode();
     const key = Symbol.for('qa-playtest.invalid');
+    // Kept from before the click, which may take the control out of the page.
+    const root = (!start && el[key]) || el.getRootNode();
     if (start) {
+        el[key] = root;
         if (!root[key]) root.addEventListener('invalid', (e) => root[key].push([e, e.target]), true);
         root[key] = [];
         return false;
@@ -566,27 +568,23 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0 ? { st, r } : null;
     };
-    // The block a node's text flows in. A link in a sentence shares its block with words that are no control.
+    // The block a node's text flows in.
     const flowsIn = (n) => {
         let at = n.parentElement;
         while (at && /^(?:inline|contents)$/.test(getComputedStyle(at).display)) at = at.parentElement;
         return at;
     };
-    // "Shop", "1", "EN" and "2026 Acme" beside a row of links are labels: a sentence has a word that starts
-    // small, or belongs to a script without capitals, and it is not mostly links.
-    const wordsIn = (text) => text.match(/\p{L}[\p{L}\p{N}'’-]*/gu) || [];
-    const startsSmall = (w) => w[0] === w[0].toLowerCase();
-    const inSentence = (a) => {
+    // A link that shares its block with other text can only be as tall as a line of it. Whether that text is a
+    // sentence or a label cannot be told from words, so these are left out and counted. Navigation is never text.
+    const inText = (a) => {
         const block = flowsIn(a);
         if (!block || a.closest('nav, [role="navigation"], [role="menu"], [role="menubar"], [role="tablist"]')) return false;
-        const words = [];
         const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
         while (texts.nextNode()) {
             const n = texts.currentNode;
-            if (!n.parentElement.closest('a, button, [role="button"], script, style') && flowsIn(n) === block) words.push(...wordsIn(n.nodeValue));
+            if (/[\p{L}\p{N}]/u.test(n.nodeValue) && !n.parentElement.closest('a, button, [role="button"], script, style') && flowsIn(n) === block) return true;
         }
-        const links = [...block.querySelectorAll('a, button, [role="button"]')].filter((el) => flowsIn(el) === block).length;
-        return words.length > 0 && links <= words.length + 1 && (words.some(startsSmall) || wordsIn(a.textContent).slice(0, 1).some(startsSmall));
+        return false;
     };
     // What a finger can hit: the control, or its label where that is larger. Null where size says nothing.
     const tapBox = (el, s) => {
@@ -594,11 +592,11 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         const best = boxes.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height))[0];
         const drawn = s.r.width > 1 && s.r.height > 1 && Number(s.st.opacity) > 0 && !/inset\(50%|rect\((?:0|1)px/.test(`${s.st.clipPath} ${s.st.clip}`);
         if (!drawn && best === s.r) return null;
-        if (el.tagName === 'A' && s.st.display === 'inline' && inSentence(el)) return null;
         return best;
     };
     const smallTaps = [];
     let buttonsScanned = 0;
+    let inlineLinksSkipped = 0;
     for (const el of root.querySelectorAll('button, a[href], [role="button"], input, select')) {
         const s = !el.disabled && shown(el);
         if (!s || s.st.pointerEvents === 'none') continue;
@@ -606,6 +604,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         buttonsScanned++;
         const box = vw <= 767 ? tapBox(el, s) : null;
         if (box && (box.width < minTapPx || box.height < minTapPx)) {
+            if (el.tagName === 'A' && s.st.display === 'inline' && inText(el)) { inlineLinksSkipped++; continue; }
             const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.') : '';
             smallTaps.push({
                 sel: el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}${cls ? `.${cls}` : ''}`,
@@ -658,7 +657,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     }
     const canvasesScanned = [...root.querySelectorAll('canvas')].filter(shown).length;
     const overflow = (document.documentElement || { scrollWidth: 0 }).scrollWidth > window.innerWidth + 1;
-    return { overflow, smallTaps, overlays, wrapSamples, buttonsScanned, overlaysScanned: overlays.length, headingsScanned, canvasesScanned };
+    return { overflow, smallTaps, inlineLinksSkipped, overlays, wrapSamples, buttonsScanned, overlaysScanned: overlays.length, headingsScanned, canvasesScanned };
 }
 
 const tapLimit = (probeCfg) => (Number.isFinite(probeCfg.minTapPx) ? probeCfg.minTapPx : 44);
@@ -788,8 +787,8 @@ async function runStep(run, j, step) {
     };
     const waitMs = step.waitMs || 350;
     /** Try `check` until it holds or the time an assertion may wait is over. */
-    const until = async (check) => {
-        for (const end = Date.now() + (step.waitMs || SETTLE_MS); ;) {
+    const until = async (check, ms = step.waitMs || SETTLE_MS) => {
+        for (const end = Date.now() + ms; ;) {
             if (await askPage(check)) return true;
             if (Date.now() >= end) return false;
             await page.waitForTimeout(50);
@@ -858,10 +857,12 @@ async function runStep(run, j, step) {
         const sel = step.selector || plan.canvasSelector || 'canvas:visible';
         const cv = page.locator(sel).first();
         let box = null;
-        if (await cv.count()) {
+        await until(async () => {
+            if (!(await cv.count())) return false;
             await cv.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
             box = await cv.boundingBox();
-        }
+            return Boolean(box && box.width && box.height);
+        }, SETTLE_MS);
         if (!box || !box.width || !box.height) {
             add('DEAD-CLICK', 'P0', sel, 'Canvas missing or 0-sized.');
             return;
@@ -897,7 +898,8 @@ async function runStep(run, j, step) {
         population.timersChecked++;
         const ms = step.waitMs || 1300;
         const read = async () => ((await present()) ? (await at.innerText({ timeout: 3000 }).catch(() => '')).trim() : '');
-        const t0 = await read();
+        let t0;
+        await until(async () => (t0 = await read()), SETTLE_MS);
         await page.waitForTimeout(ms);
         const t1 = await read();
         if (!t0 || !t1) add('TIMER-STALL', 'P0', step.selector, `Timer ${t0 ? 'disappeared' : 'missing or empty'} while it was watched for ${ms}ms.`);
@@ -905,6 +907,7 @@ async function runStep(run, j, step) {
     } else if (step.action === 'probeDom') {
         const dom = await runDomQualityProbes(page, vp, plan.probes || {});
         for (const k of SCANNED_KEYS) population[k] += dom[k];
+        population.inlineLinksSkipped += dom.inlineLinksSkipped || 0;
         if (!SCANNED_KEYS.some((k) => dom[k] > 0)) unsure('document', 'no control, heading, overlay or canvas on the page, so nothing was checked');
         if (dom.overflow) add('OVERFLOW', 'P1', 'document', `Horizontal overflow detected at ${vp.key}.`);
         for (const st of dom.smallTaps) add('TAP-TARGET', 'P1', pageText(st.sel, 60), `Control with page text "${pageText(st.text, 40)}" is ${st.w}x${st.h}px (<${tapLimit(plan.probes || {})}px).`);
@@ -1037,7 +1040,7 @@ async function runPlaytest(args) {
     for (const f of ['report.json', 'summary.md', 'vision-pack.json']) fs.rmSync(path.join(outDir, f), { force: true });
 
     const pw = resolvePlaywright(args.playwright, process.cwd());
-    const population = { viewports: viewports.length, journeys: 0, checksRun: 0, deadClicksTested: 0, timersChecked: 0, invariantsChecked: 0, buttonsScanned: 0, overlaysScanned: 0, headingsScanned: 0, canvasesScanned: 0, chaosActions: 0, screenshotsCaptured: 0, navigationsBlocked: 0 };
+    const population = { viewports: viewports.length, journeys: 0, checksRun: 0, deadClicksTested: 0, timersChecked: 0, invariantsChecked: 0, buttonsScanned: 0, inlineLinksSkipped: 0, overlaysScanned: 0, headingsScanned: 0, canvasesScanned: 0, chaosActions: 0, screenshotsCaptured: 0, navigationsBlocked: 0 };
     const shared = { plan, targetUrl, chaosSteps, outDir, population, findings: [], undecided: [], screenshots: [], journeyTelemetry: [], ignoreErrorPatterns: (plan.ignoreConsoleErrors || []).map((p) => new RegExp(p, 'i')) };
     const { findings, undecided, screenshots, journeyTelemetry } = shared;
 
