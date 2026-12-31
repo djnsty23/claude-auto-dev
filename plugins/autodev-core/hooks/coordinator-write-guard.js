@@ -473,6 +473,8 @@ function scanCommand(command) {
 
 /** More folders than this for one command are not followed: each block can double them. */
 const MAX_FOLDERS = 20;
+/** How often a `cd` may be followed from a folder beyond the first one possible. */
+const MAX_MOVES = 5000;
 
 /**
  * The folders each command of a scan can run in. A `cd` counts for the rest of its own scope, and
@@ -493,6 +495,7 @@ function folders(segs, cwd) {
     };
     const union = (lists) => [...new Set(lists.flat())];
     let crowded = false;
+    let moves = 0;
     /** What the commands other than a `cd` or a test say, and which words were looked up in it. */
     let others = null;
     const named = new Map();
@@ -536,6 +539,8 @@ function folders(segs, cwd) {
         /** Follow `seg` if it is a `cd`, and say whether it was. */
         move: (seg) => {
             const state = enter(seg);
+            moves += state.dirs.length - 1;
+            if (moves > MAX_MOVES) { crowded = true; state.dirs = state.dirs.slice(0, 1); }
             const back = /(?:^|\s)cd\s+-$/.test(seg.text) && cdTarget(seg.text.replace(/-$/, '.'), '/') !== null;
             const to = back ? state.before : union(state.dirs.map((dir) => cdTarget(seg.text, dir)).filter(Boolean));
             if (!to || !to.length) return false;
@@ -999,6 +1004,9 @@ function workTree(dir) {
     }
 }
 
+/** More branches than this are not followed: what is left out counts as unknown. */
+const MAX_BRANCHES = 200;
+
 /**
  * The branches HEAD can name after the git commands seen so far. `git checkout main && git push`
  * pushes main, whatever is checked out when the hook runs. `names` holds every possible branch,
@@ -1076,10 +1084,12 @@ function headTracker(valuesOf) {
             if (track) return go(() => read(name.replace(/^[^/]*\//, '')));
             if (g.sub === 'switch') return go(() => read(name));
             // One word after checkout is a branch or a file. When git knows no such branch, HEAD may not have moved.
-            go(() => read(name).flatMap((n) => {
-                if (n === null || DEFAULT_BRANCHES.has(n)) return [n];
-                return knowsBranch(g.dir, n) ? [n] : [n, ...state.names()];
-            }));
+            go(() => {
+                const words = read(name);
+                const moves = (n) => n === null || DEFAULT_BRANCHES.has(n) || knowsBranch(g.dir, n);
+                const all = [...new Set(words.every(moves) ? words : words.concat(state.names()))];
+                return all.length > MAX_BRANCHES ? all.slice(0, MAX_BRANCHES).concat(null) : all;
+            });
         },
     };
 }
@@ -1421,13 +1431,13 @@ function subagentDefaultPush(command, cwd, depth = 0) {
     });
     const dirs = folders(segs, cwd);
     const pushIn = (text) => saysPush(text) || vars.holdsPush(text);
-    // How often a git command was judged for a folder beyond its first. Each one costs time.
+    // How often a git command was judged for a folder or a value beyond its first. Each one costs time.
     const MAX_CHECKS = 2000;
     let checks = 0;
     /** Judge one git command in every folder it can run in. */
     const judge = (seg, text, guess) => {
         checks += dirs.all(seg).length - 1;
-        if (checks > MAX_CHECKS) return unreadable('too many folders in one command');
+        if (checks > MAX_CHECKS) return unreadable('too many folders or values in one command');
         for (const dir of dirs.all(seg)) {
             const hit = judgeGit(text, dir, mentionsPush, vars, heads, guess);
             if (hit) return hit;
@@ -1467,7 +1477,9 @@ function subagentDefaultPush(command, cwd, depth = 0) {
             // `$DOCKER push "$IMAGE"`: with no value to judge, the name says which tool it is.
             if (!vars.values.has(variable) && OTHER_PUSHERS.test(variable || '')) continue;
             if (vars.holdsPush(toks[k]) && known.some((v) => v.includes('$'))) return unreadable('shell expansion in a push');
-            for (const value of new Set(known)) {
+            const values = new Set(known);
+            checks += values.size - 1;
+            for (const value of values) {
                 // `$TOOLS/adb` is adb, wherever it is.
                 const program = commandName(unwrap(value));
                 const guess = /[$`]/.test(value) && (!program || /[$`*?]/.test(program));

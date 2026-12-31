@@ -1940,6 +1940,21 @@ const verdicts = {};
         const r = drive(c);
         check('O. a long command is judged in time: ' + name, r.exit === 0 && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms');
     }
+    // The same, for commands that are refused. Each of these can only grow so far.
+    const words = (n, name) => Array.from({ length: n }, (_, i) => name + i).join(' ');
+    const loop = (list, body) => 'for f in ' + list + '; do ' + body + '; done; ';
+    for (const [name, c, why] of [
+        ['branches a variable can name', 'f=a; f=b; ' + 'git checkout $f; '.repeat(40) + 'git push; git push origin main', /would update main /],
+        ['branches of several loops', [1, 2, 3, 4, 5, 6].map((j) => loop(words(12, 'a' + j + '_'), 'git checkout "$f"')).join('') + 'git push; git push origin main', /would update main /],
+        ['more branches than are followed', loop(words(250, 'claude/b'), 'git checkout "$f"') + 'git push', /would update /],
+        ['main behind more branches than are followed', loop(words(250, 'claude/b') + ' main', 'git checkout "$f"') + 'git push', /would update /],
+        ['programs a variable can name', loop(words(1700, 'a'), '$f push origin claude/w; '.repeat(1700)) + 'git push origin main', /too many folders or values/],
+        ['moves from many folders', [1, 2, 3, 4].map((i) => 'if a; then cd "$d' + i + '"; fi; ').join('') + 'cd a; '.repeat(4500) + 'git push origin main', /too many folders in one command/]]) {
+        const t = Date.now();
+        const r = drive(c);
+        check('O. a long command is refused in time: ' + name, r.exit === 2 && why.test(r.stderr) && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms: ' + r.stderr.slice(0, 160));
+    }
+    check('O. a loop over fewer branches is allowed', drive(loop(words(150, 'claude/b'), 'git checkout "$f"') + 'git push').exit === 0);
 }
 
 fs.rmSync(fixture, { recursive: true, force: true });
