@@ -130,6 +130,15 @@ async function within(promise, ms, late = new Error(`no answer within ${ms}ms`))
     } finally { clearTimeout(timer); }
 }
 
+/** Ask the page something. A page that is just being replaced answers from its next document. */
+async function askPage(ask) {
+    for (let left = 20; ; left--) {
+        try { return await ask(); }
+        catch (e) { if (!left || !/Execution context was destroyed|Cannot find context with specified id/.test(String(e && e.message))) throw e; }
+        await new Promise((r) => setTimeout(r, 50));
+    }
+}
+
 /** Text from the page, safe to print: one line, no control or direction characters, nothing that closes a quote or forges a tag. */
 function pageText(value, max = 120) {
     const swap = { '[': '(', ']': ')', '<': '(', '>': ')', '`': "'", '"': "'", '|': '/' };
@@ -512,7 +521,7 @@ function askedForField(el, start) {
         root[key] = [];
         return false;
     }
-    const first = (root[key] || []).find(([e]) => !e.defaultPrevented);
+    const first = (root[key] || []).find(([e, field]) => !e.defaultPrevented && field.checkVisibility({ visibilityProperty: true }));
     return Boolean(first && root.activeElement === first[1]);
 }
 
@@ -539,7 +548,7 @@ async function hashCanvases(page, selectors) {
 
 /** `activity` counts what a click can cause outside the page: requests, dialogs, popups, downloads, file choosers. */
 async function captureStateSnapshot(page, canvasSelector, { activity = 0, watch = '' } = {}) {
-    const state = await page.evaluate(readPageState, watch);
+    const state = await askPage(() => page.evaluate(readPageState, watch));
     if (state.badWatch) throw new Bail(2, `"watch" is not a CSS selector: "${watch}".`);
     if (watch) return { parts: state.parts, canvasHash: await hashCanvases(page, [`canvas:is(${watch})`, `:is(${watch}) canvas`]) };
     const canvasHash = await hashCanvases(page, [...new Set(['canvas', canvasSelector || 'canvas'])]);
@@ -563,14 +572,21 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         while (at && /^(?:inline|contents)$/.test(getComputedStyle(at).display)) at = at.parentElement;
         return at;
     };
+    // "Shop", "1", "EN" and "2026 Acme" beside a row of links are labels: a sentence has a word that starts
+    // small, or belongs to a script without capitals, and it is not mostly links.
+    const wordsIn = (text) => text.match(/\p{L}[\p{L}\p{N}'’-]*/gu) || [];
+    const startsSmall = (w) => w[0] === w[0].toLowerCase();
     const inSentence = (a) => {
         const block = flowsIn(a);
-        const words = block && document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-        while (words && words.nextNode()) {
-            const n = words.currentNode;
-            if (/[\p{L}\p{N}]/u.test(n.nodeValue) && !n.parentElement.closest('a, button, [role="button"], script, style') && flowsIn(n) === block) return true;
+        if (!block || a.closest('nav, [role="navigation"], [role="menu"], [role="menubar"], [role="tablist"]')) return false;
+        const words = [];
+        const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        while (texts.nextNode()) {
+            const n = texts.currentNode;
+            if (!n.parentElement.closest('a, button, [role="button"], script, style') && flowsIn(n) === block) words.push(...wordsIn(n.nodeValue));
         }
-        return false;
+        const links = [...block.querySelectorAll('a, button, [role="button"]')].filter((el) => flowsIn(el) === block).length;
+        return words.length > 0 && links <= words.length + 1 && (words.some(startsSmall) || wordsIn(a.textContent).slice(0, 1).some(startsSmall));
     };
     // What a finger can hit: the control, or its label where that is larger. Null where size says nothing.
     const tapBox = (el, s) => {
@@ -648,12 +664,12 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
 const tapLimit = (probeCfg) => (Number.isFinite(probeCfg.minTapPx) ? probeCfg.minTapPx : 44);
 
 async function runDomQualityProbes(page, vp, probeCfg) {
-    return page.evaluate(readPageLayout, {
+    return askPage(() => page.evaluate(readPageLayout, {
         vw: vp.width,
         overlaySelectors: probeCfg.overlaySelectors || ['[role="status"]', '[role="alert"]', '[role="banner"]', '[aria-live]'],
         headingSelectors: probeCfg.headingSelectors || ['h1', 'h2', 'h3', 'nav button'],
         minTapPx: tapLimit(probeCfg),
-    });
+    }));
 }
 
 /** Refuse to go on once the page is anywhere but a local host. */
@@ -750,7 +766,7 @@ async function evalInvariant(page, inv, vpKey, journeyName, population, findings
     const report = (detail) => findings.push({ rule: 'INVARIANT-VIOLATION', kind: 'mechanical', severity: 'P0', viewport: vpKey, journey: journeyName, target: inv.name, detail });
     try {
         // Awaited: a promise is truthy whatever it resolves to.
-        const ok = await within(page.evaluate(`(async () => Boolean(await (${inv.expr})))()`), limitMs);
+        const ok = await within(askPage(() => page.evaluate(`(async () => Boolean(await (${inv.expr})))()`)), limitMs);
         if (!ok) report(inv.message || `Invariant returned false: ${inv.expr}`);
     } catch (e) {
         report(`Invariant evaluation threw: "${pageText((e && e.message) || e)}"`);
@@ -767,14 +783,14 @@ async function runStep(run, j, step) {
     const at = step.selector ? page.locator(step.selector).first() : null;
     // A selector the browser cannot read is a fault in the plan, not in the page.
     const present = async () => {
-        try { return (await page.locator(step.selector).count()) > 0; }
+        try { return (await askPage(() => page.locator(step.selector).count())) > 0; }
         catch (e) { throw new Bail(2, `Journey "${j.name}": selector "${step.selector}" cannot be used (${pageText((e && e.message) || e)}).`); }
     };
     const waitMs = step.waitMs || 350;
     /** Try `check` until it holds or the time an assertion may wait is over. */
     const until = async (check) => {
         for (const end = Date.now() + (step.waitMs || SETTLE_MS); ;) {
-            if (await check()) return true;
+            if (await askPage(check)) return true;
             if (Date.now() >= end) return false;
             await page.waitForTimeout(50);
         }
@@ -816,7 +832,9 @@ async function runStep(run, j, step) {
             }
         };
         const press = async () => {
-            const ask = (fn, arg) => loc.evaluate(fn, arg, { timeout: 1000 }).catch(() => false);
+            // The control itself, not its selector: a click may change the label that finds it.
+            const control = await loc.elementHandle({ timeout: 1000 }).catch(() => null);
+            const ask = (fn, arg) => (control ? within(control.evaluate(fn, arg), 1000).catch(() => false) : false);
             await ask(askedForField, true);
             await point('click');
             if (await ask(tookFocus) || await ask(askedForField, false)) run.activity++;
@@ -922,8 +940,8 @@ async function runViewport(browser, vp, shared) {
             else runtimeErrors.set(target, { times: 1, detail: `${kind} "${pageText(text, 200)}"` });
         };
         const stepMs = plan.stepTimeoutMs || STEP_LIMIT_MS;
-        run.assertAnswers = async (what) => {
-            try { await within(page.evaluate('1'), Math.min(3000, stepMs)); }
+        run.assertAnswers = async (what, ms = 3000) => {
+            try { await within(askPage(() => page.evaluate('1')), Math.min(ms, stepMs)); }
             catch (e) { throw new Frozen(what); }
         };
         const guarded = async (what, act, extra = 0) => {
@@ -974,7 +992,8 @@ async function runViewport(browser, vp, shared) {
                 shared.journeyTelemetry.push({ name: `${vp.key}:${j.name}`, manualClicks: run.manualClicks, budgetMaxClicks: j.budgetMaxClicks });
             }
             // The last action can freeze the page too, a moment after it returned.
-            const settled = async (what) => { await within(page.waitForTimeout(350), 3000).catch(() => {}); await run.assertAnswers(what); };
+            // Slow work that ends is not a freeze, so this waits longer than the check after a step.
+            const settled = async (what) => { await within(page.waitForTimeout(350), 3000).catch(() => {}); await run.assertAnswers(what, 10000); };
             await settled('end of the last journey');
             run.journey = 'invariants';
             await invariants('invariants');
