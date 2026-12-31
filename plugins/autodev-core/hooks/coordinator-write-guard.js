@@ -387,14 +387,21 @@ function scanCommand(command) {
         let cur;
         // Where the commands joined by && and || that are being read started.
         let chain = out.length;
+        // Whether && or || or | was read last, so that the command goes on after a newline.
+        let joined = false;
         /** `a && b &` runs in a shell of its own, so a `cd` in it ends there. */
         const ownShell = () => {
             const own = { ...scope, parent: scope };
             const segs = out.slice(chain);
             if (segs.some((seg) => /^(?:fi|done|esac)\b/.test(seg.text))) return;
+            const moved = new Set([own]);
             for (const seg of segs) {
-                if (seg.scope === scope) seg.scope = own;
-                else if (seg.scope.parent === scope) seg.scope.parent = own;
+                if (seg.scope === scope) { seg.scope = own; continue; }
+                // Up to the outermost subshell in here. One in between may hold no command itself.
+                for (let at = seg.scope; at && !moved.has(at); at = at.parent) {
+                    moved.add(at);
+                    if (at.parent === scope) at.parent = own;
+                }
             }
         };
         // In a substitution, the `)` after a `case` pattern does not close it.
@@ -413,7 +420,7 @@ function scanCommand(command) {
             const next = s[i + 1];
             const atStart = cur.wordAt === cur.text.length;
             if (c === end && cases + caseStep() <= 0) { i++; flush(); return; }
-            if (c === '\n') { i++; const { length } = heredocs; if (length) readHeredocs(); group = ++groups; flush(); cur.group = group; chain = out.length; continue; }
+            if (c === '\n') { i++; const goesOn = joined && !cur.text.trim(); const { length } = heredocs; if (length) readHeredocs(); if (!goesOn) group = ++groups; flush(); cur.group = group; if (!goesOn) chain = out.length; continue; }
             if (/\s/.test(c)) { i++; cur.text += ' '; cur.wordAt = cur.text.length; continue; }
             if (c === '#' && atStart) { while (i < s.length && s[i] !== '\n') i++; continue; }
             if (c === '<' || c === '>' || (c === '&' && next === '>')) {
@@ -448,8 +455,10 @@ function scanCommand(command) {
                 flush();
                 if (c === '&' && !joins) ownShell();
                 if (!joins) chain = out.length;
+                joined = joins;
                 continue;
             }
+            joined = joined && !cur.text.trim() && c !== '(';
             if (c === '(') { i++; flush(); subshell(() => list(')')); continue; }
             // `{` and `}` group commands only as words of their own.
             if (atStart && ((c === '{' && /\s/.test(next || ' ')) || c === '}')) { i++; group = ++groups; flush(); continue; }
@@ -462,10 +471,14 @@ function scanCommand(command) {
     return out;
 }
 
+/** More folders than this for one command are not followed: each block can double them. */
+const MAX_FOLDERS = 20;
+
 /**
  * The folders each command of a scan can run in. A `cd` counts for the rest of its own scope, and
  * not from inside a pipe. Inside an `if` or a loop it is taken to run. After the block, both the
- * folder it moved to and the one before it are possible.
+ * folder it moved to and the one before it are possible. `crowded` says that some were left out, so
+ * what follows cannot be judged.
  */
 function folders(segs, cwd) {
     const states = new Map();
@@ -475,15 +488,23 @@ function folders(segs, cwd) {
         const chain = [];
         while (scope && !states.has(scope)) { chain.push(scope); scope = scope.parent; }
         const from = scope ? states.get(scope) : { dirs: [cwd], before: null };
-        for (const s of chain) states.set(s, { dirs: from.dirs, before: from.before, blocks: [] });
+        for (const s of chain) states.set(s, { dirs: from.dirs, before: from.before, blocks: [], cds: new Map(), count: 0 });
         return chain.length ? states.get(chain[0]) : from;
     };
     const union = (lists) => [...new Set(lists.flat())];
-    /** A folder that is not there and that nothing else in the command names: the `cd` did not happen. */
-    const absent = (dir, block) => {
-        const word = block.words.get(dir);
-        return word !== undefined && !/[$`*?]/.test(word) && !fs.existsSync(dir)
-            && !segs.some((seg) => !/^(?:\S+\s+)*?(?:cd|test|\[\[?)\s/.test(seg.text) && seg.text.includes(word));
+    let crowded = false;
+    /** What the commands other than a `cd` or a test say, and which words were looked up in it. */
+    let others = null;
+    const named = new Map();
+    const namedElsewhere = (word) => {
+        if (others === null) others = segs.map((seg) => seg.text).filter((text) => !/^(?:\S+\s+)*?(?:cd|test|\[\[?)\s/.test(text)).join('\n');
+        if (!named.has(word)) named.set(word, others.includes(word));
+        return named.get(word);
+    };
+    /** A folder that is not there and that nothing else in the command names: the `cd` in this block did not happen. */
+    const absent = (dir, block, state) => {
+        const cd = state.cds.get(dir);
+        return cd !== undefined && cd.at >= block.from && !/[$`*?]/.test(cd.word) && !namedElsewhere(cd.word) && !fs.existsSync(dir);
     };
     const seen = new Set();
     /** Follow the keywords that open this command. */
@@ -493,7 +514,7 @@ function folders(segs, cwd) {
         seen.add(seg);
         for (const word of seg.text.split(/\s+/)) {
             const block = state.blocks[state.blocks.length - 1];
-            if (/^(?:if|while|until|for|case|select)$/.test(word)) state.blocks.push({ entry: state.dirs, ends: [], other: false, words: new Map() });
+            if (/^(?:if|while|until|for|case|select)$/.test(word)) state.blocks.push({ entry: state.dirs, ends: [], other: false, from: state.count });
             else if (block && /^(?:else|elif)$/.test(word)) {
                 block.ends.push(state.dirs);
                 block.other = word === 'else';
@@ -501,8 +522,9 @@ function folders(segs, cwd) {
             } else if (block && /^(?:fi|done|esac)$/.test(word)) {
                 state.blocks.pop();
                 const after = union([state.dirs, ...block.ends, ...(block.other ? [] : [block.entry])]);
-                const real = after.filter((dir) => !absent(dir, block));
-                state.dirs = real.length ? real : after;
+                const real = after.slice(0, 2 * MAX_FOLDERS).filter((dir) => !absent(dir, block, state));
+                state.dirs = (real.length ? real : after).slice(0, MAX_FOLDERS);
+                if (after.length > 2 * MAX_FOLDERS || real.length > MAX_FOLDERS || (!real.length && after.length > MAX_FOLDERS)) crowded = true;
             } else if (!/^(?:then|do|!|time)$/.test(word)) break;
         }
         return state;
@@ -510,6 +532,7 @@ function folders(segs, cwd) {
     return {
         at: (seg) => enter(seg).dirs[0],
         all: (seg) => enter(seg).dirs,
+        crowded: () => crowded,
         /** Follow `seg` if it is a `cd`, and say whether it was. */
         move: (seg) => {
             const state = enter(seg);
@@ -517,8 +540,8 @@ function folders(segs, cwd) {
             const to = back ? state.before : union(state.dirs.map((dir) => cdTarget(seg.text, dir)).filter(Boolean));
             if (!to || !to.length) return false;
             if (sizes.get(seg.group) === 1) {
-                const word = seg.text.split(/\s+/).pop();
-                for (const block of state.blocks) for (const dir of to) block.words.set(dir, word);
+                const cd = { word: seg.text.split(/\s+/).pop(), at: state.count++ };
+                for (const dir of to) state.cds.set(dir, cd);
                 state.before = state.dirs;
                 state.dirs = to;
             }
@@ -636,12 +659,16 @@ const unescapeWord = (tok) => tok.replace(/\\(.)/g, '$1');
 
 /** Programs that hand the text after their -c to a shell. */
 const STRING_RUNNERS = /^(?:flock|script|su|runuser|npm|npx)$/;
-const NPM_VALUED = /^(?:-p|--package|-w|--workspace|--prefix|--registry|--cache|--userconfig)$/;
+const NPM_VALUED = /^(?:-p|--package|-w|--workspace|--prefix|--registry|--cache|--userconfig|--loglevel)$/;
 
-/** Where npm or npx, at `k`, takes a command string, or -1. After the name of a tool, `-c` is that tool's. */
-function npmCall(toks, k) {
+/** Where npm or npx, at `k`, takes a command string, or -1. After the name of a tool, `-c` is that tool's.
+ *  `tried` keeps the words an earlier call read in vain: reading on from one again ends the same way. */
+function npmCall(toks, k, tried) {
     let i = k + 1;
     for (let sub = commandName(toks[k]) === 'npm'; i < toks.length && toks[i] !== '--'; i++) {
+        const at = sub ? -i : i;
+        if (tried.has(at)) return -1;
+        tried.add(at);
         if (/^(?:-c$|--call(?:=|$))/.test(toks[i])) return i;
         if (NPM_VALUED.test(toks[i])) i++;
         else if (!toks[i].startsWith('-')) {
@@ -658,13 +685,15 @@ function shellCommandString(toks) {
     const RUNNER_FLAG = /^(?:-[A-Za-z]*c|--command|--call)$/;
     const RUNNER_GLUED = /^--(?:command|call)=/;
     let noRunnerFlag = false;
+    let starts = null;
+    const tried = new Set();
     for (let k = 0; k < toks.length; k++) {
         const name = commandName(toks[k]);
         if (STRING_RUNNERS.test(name)) {
             let at = -1;
-            if (/^np[mx]$/.test(name)) at = npmCall(toks, k);
+            if (/^np[mx]$/.test(name)) at = npmCall(toks, k, tried);
             // `python script -c x`: a file of that name is no runner.
-            else if (!noRunnerFlag && (name !== 'script' || commandStarts(toks).includes(k))) {
+            else if (!noRunnerFlag && (name !== 'script' || (starts = starts || commandStarts(toks)).includes(k))) {
                 at = toks.findIndex((t, i) => i > k && (RUNNER_FLAG.test(t) || RUNNER_GLUED.test(t)));
                 noRunnerFlag = at < 0;
             }
@@ -1321,7 +1350,9 @@ function judgeGit(text, here, mentionsPush, vars, heads, guess) {
     }
     if (g.sub === 'send-pack') return { target: 'an unknown destination (git send-pack)', dir: g.dir };
     if (g.sub === 'subtree' && g.args.includes('push')) {
-        const to = g.args[g.args.length - 1].replace(/^refs\/heads\//, '');
+        // `push <repository> <refspec>`, with options anywhere.
+        const words = g.args.filter((a, k) => !a.startsWith('-') && !/^(?:-P|--prefix|-m|--message|-b|--branch|--annotate|--onto)$/.test(g.args[k - 1] || ''));
+        const to = (words[words.indexOf('push') + 2] || words[words.length - 1]).replace(/^.*:/, '').replace(/^\+?(?:refs\/heads\/)?/, '');
         return DEFAULT_BRANCHES.has(to) || expands(to) ? { target: `${to} (git subtree push)`, dir: g.dir } : null;
     }
     // An alias kept in the config runs push under a name no later check can know.
@@ -1390,8 +1421,13 @@ function subagentDefaultPush(command, cwd, depth = 0) {
     });
     const dirs = folders(segs, cwd);
     const pushIn = (text) => saysPush(text) || vars.holdsPush(text);
+    // How often a git command was judged for a folder beyond its first. Each one costs time.
+    const MAX_CHECKS = 2000;
+    let checks = 0;
     /** Judge one git command in every folder it can run in. */
     const judge = (seg, text, guess) => {
+        checks += dirs.all(seg).length - 1;
+        if (checks > MAX_CHECKS) return unreadable('too many folders in one command');
         for (const dir of dirs.all(seg)) {
             const hit = judgeGit(text, dir, mentionsPush, vars, heads, guess);
             if (hit) return hit;
@@ -1403,7 +1439,7 @@ function subagentDefaultPush(command, cwd, depth = 0) {
     for (const seg of segs) {
         here = dirs.at(seg);
         if (dirs.move(seg)) continue;
-        if (dirs.all(seg).length > 20) return unreadable('too many folders in one command');
+        if (dirs.crowded()) return unreadable('too many folders in one command');
         const toks = seg.text.split(/\s+/).filter(Boolean);
         // The string a `bash -c` runs is not read for its destination: a push inside one fails closed.
         const inner = shellCommandString(toks);
@@ -1740,6 +1776,7 @@ try {
         for (const here of dirs.all(seg)) {
         const g = parseGitSegment(seg.text, here);
         if (!g || !BLOCKED_SUBCOMMANDS.has(g.sub)) break;
+        if (dirs.crowded()) { hits.push({ ...g, at: 'one of too many possible folders' }); break; }
         // A git write touches the working tree AND the object store, and
         // --git-dir can point them at different repos. Either one landing
         // outside the declared homes makes this a foreign write; report the
