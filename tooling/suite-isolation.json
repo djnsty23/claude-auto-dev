@@ -174,10 +174,10 @@
       "isolation": "parallel",
       "reason": "re-reviewed 2026-12-31: every real git call (init, config, checkout) targets hooked/, bare-push/ or spelled-push*/ under its own mkdtemp fixture; every other git and npm command is a string inside a hook payload, never run; each child gets CLAUDE_CONFIG_DIR, TEMP and TMP inside the fixture and its own role file; the hook writes nothing",
       "accepted": [
-        "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am (a fixture repo is initialised; every call must target it)",
+        "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am, config, switch, branch (a fixture repo is initialised; every call must target it)",
         "npm: spawns npm"
       ],
-      "sha256": "0cf07de576397fa3e894bf3bd70f728579f73371ce4fd33ce26879037ad0182b"
+      "sha256": "74a9c82d868b9bc1a8c2db7dfdb011a9224d7c36647eead62c50550b3f950d33"
     },
     "test-cpu-telemetry.js": {
       "isolation": "parallel",
