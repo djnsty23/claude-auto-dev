@@ -10,11 +10,11 @@
  * WHY THIS EXISTS. The program that hosts a session keeps every skill's name in the list
  * but drops descriptions once the list is over its size limit, least used first. A skill
  * without a description is not matched to a request, and nothing says so. In December
- * 2026 a session listed 423 skills and 19% of our own had a description.
+ * 2026 a session listed 423 skills and 17 of our own 117 had a description.
  *
  * WHAT IT READS. The skill list recorded in a session's own transcript, so it grades what
  * that session was given and not what the settings intend. A session records the list again
- * after each compaction: the last full list counts.
+ * after each compaction: the last full list counts, with later rows laid over it.
  *
  * OWN SKILLS are the autodev plugins' and the ones in the personal skills folder.
  *
@@ -55,19 +55,29 @@ function parseArgs(argv, home = os.homedir()) {
     return { opts: o };
 }
 
-// The last full list a session was given, or null. A list that only adds skills to an
-// earlier one is not a full list.
+// What a session was last shown, as name -> has a description, or null when it was given no
+// full list. A later list that is not marked initial can add skills or repeat every one, so
+// its rows replace the earlier rows of the same name. A record or a row that cannot be read
+// throws: a list graded without it could pass on what is missing.
 function lastListing(text) {
-    let full = null;
+    let shown = null;
     for (const line of text.split('\n')) {
         if (!line.includes('"skill_listing"')) continue;
         let a;
-        try { a = JSON.parse(line).attachment; } catch { continue; }
-        if (!a || a.type !== 'skill_listing' || a.isInitial === false) continue;
+        try { a = JSON.parse(line).attachment; } catch { throw new Error('a skill list record is not whole'); }
+        if (!a || a.type !== 'skill_listing') continue;
         const t = a.content || a.text;
-        if (typeof t === 'string' && t.trim()) full = t;
+        if (typeof t !== 'string' || !t.trim()) continue;
+        if (a.isInitial !== false) shown = new Map();
+        else if (!shown) continue;
+        for (const row of t.split(/\r?\n/)) {
+            if (!row.startsWith('- ')) continue;
+            const m = ROW.exec(row);
+            if (!m) throw new Error('a skill list row has a shape this check does not know');
+            shown.set(m[1], Boolean(m[2]));
+        }
     }
-    return full;
+    return shown;
 }
 
 // Session files, newest first: `<transcripts>/<project>/<session>.jsonl`.
@@ -89,16 +99,13 @@ function sessions(o) {
 
 function grade(listing, personal, overrides) {
     const r = { listed: 0, own: 0, described: 0, nameOnly: 0, missing: [], ineffective: [] };
-    for (const row of listing.split(/\r?\n/)) {
-        const m = ROW.exec(row);
-        if (!m) continue;
-        const name = m[1];
+    for (const [name, described] of listing) {
         r.listed++;
         if (!isPlugin(name) && !personal.has(name)) continue;
         r.own++;
         const asked = overrides[name] === 'name-only';
         if (asked && isPlugin(name)) r.ineffective.push(name);
-        if (m[2]) r.described++;
+        if (described) r.described++;
         else if (asked && !isPlugin(name)) r.nameOnly++;
         else r.missing.push(name);
     }
@@ -118,7 +125,7 @@ function main(argv) {
             if (listing) { age = Math.max(0, Math.round((Date.now() - s.mtime) / 6e4)); break; }
             skipped++;
         }
-    } catch (e) { return unknown(`the session records cannot be read (${e.code || 'error'})`); }
+    } catch (e) { return unknown(`the session records cannot be read (${e.code || e.message})`); }
     if (!listing) return unknown(`no skill list in ${skipped} session record(s)`);
 
     let personal, overrides;

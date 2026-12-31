@@ -73,6 +73,25 @@ try {
 
     check('the last full list counts, not the first or the longest', run(build({ 'p/a': [listing(FULL), listing(cut('beta'))] })).exit === 1);
     check('a list that only adds skills does not replace the full one', run(build({ 'p/a': [listing(cut('beta')), listing(['- autodev-core:late: added'], { isInitial: false })] })).exit === 1);
+    const later = (rows) => listing(rows, { isInitial: false });
+    const added = run(build({ 'p/a': [listing(FULL), later(['- autodev-core:late'])] }));
+    check('a skill added later without a description fails and is named', added.exit === 1 && added.out.includes('description: autodev-core:late\n'), added.out + added.err);
+    const relist = run(build({ 'p/a': [listing(FULL), later(cut('beta', 'gamma'))] }));
+    check('a later full list that is not marked initial is graded', relist.exit === 1 && relist.out.includes('description: beta, gamma\n'), relist.out + relist.err);
+    check('a later list that restores a description passes', run(build({ 'p/a': [listing(cut('beta')), later(['- beta: back'])] })).exit === 0);
+    const torn = run(build({ 'p/a': [listing(FULL), listing(FULL).slice(0, -20)] }));
+    check('a list record that is cut short is exit 2', torn.exit === 2 && torn.err.includes('not whole'), torn.exit + torn.err);
+    for (const row of ['- my.skill', '- autodev-core:x:', '- beta ']) {
+        const odd = run(build({ 'p/a': [listing([...FULL, row])] }));
+        check(`a row this check cannot read is exit 2: "${row}"`, odd.exit === 2 && odd.err.includes('does not know'), odd.exit + odd.err);
+    }
+    for (const name of ['autodev-stack:supabase', 'autodev-memory:mem-search']) {
+        const r = run(build({ 'p/a': [listing([...FULL, `- ${name}`])] }));
+        check(`every autodev plugin is ours: ${name}`, r.exit === 1 && r.out.includes(`description: ${name}\n`), r.out);
+    }
+    const noSkills = build({ 'p/a': [listing(FULL)] });
+    fs.rmSync(path.join(noSkills, '.claude', 'skills'), { recursive: true });
+    check('a personal skills folder that cannot be read is exit 2', run(noSkills).exit === 2);
     const file = build({ 'p/a': [listing(FULL)] });
     check('--file grades that record', run(file, ['--file', path.join(file, '.claude', 'projects', 'p', 'a.jsonl')]).exit === 0);
     const json = JSON.parse(run(build({ 'p/a': [listing(cut('beta'))] }), ['--latest', '--json']).out);
@@ -84,4 +103,4 @@ try {
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
-process.exitCode = fail || pass < 23 ? 1 : 0;
+process.exitCode = fail || pass < 33 ? 1 : 0;
