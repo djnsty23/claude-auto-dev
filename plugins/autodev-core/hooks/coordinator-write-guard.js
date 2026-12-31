@@ -385,6 +385,18 @@ function scanCommand(command) {
     function list(end) {
         let group = ++groups;
         let cur;
+        // Where the commands joined by && and || that are being read started.
+        let chain = out.length;
+        /** `a && b &` runs in a shell of its own, so a `cd` in it ends there. */
+        const ownShell = () => {
+            const own = { ...scope, parent: scope };
+            const segs = out.slice(chain);
+            if (segs.some((seg) => /^(?:fi|done|esac)\b/.test(seg.text))) return;
+            for (const seg of segs) {
+                if (seg.scope === scope) seg.scope = own;
+                else if (seg.scope.parent === scope) seg.scope.parent = own;
+            }
+        };
         // In a substitution, the `)` after a `case` pattern does not close it.
         let cases = 0;
         const caseStep = () => (/^\s*(?:(?:do|then|else|if|while|until|!)\s+)*case\s/.test(cur.text) ? 1 : /^\s*esac\b/.test(cur.text) ? -1 : 0);
@@ -401,7 +413,7 @@ function scanCommand(command) {
             const next = s[i + 1];
             const atStart = cur.wordAt === cur.text.length;
             if (c === end && cases + caseStep() <= 0) { i++; flush(); return; }
-            if (c === '\n') { i++; const { length } = heredocs; if (length) readHeredocs(); group = ++groups; flush(); cur.group = group; continue; }
+            if (c === '\n') { i++; const { length } = heredocs; if (length) readHeredocs(); group = ++groups; flush(); cur.group = group; chain = out.length; continue; }
             if (/\s/.test(c)) { i++; cur.text += ' '; cur.wordAt = cur.text.length; continue; }
             if (c === '#' && atStart) { while (i < s.length && s[i] !== '\n') i++; continue; }
             if (c === '<' || c === '>' || (c === '&' && next === '>')) {
@@ -432,8 +444,10 @@ function scanCommand(command) {
             if (c === '|' || c === '&' || c === ';' || c === ')') {
                 i++;
                 if (c === '|' && next !== '|') { if (next === '&') i++; } else group = ++groups;
-                if (c === '&' && next !== '&' && s[i - 2] !== '&') cur.background = true;
+                const joins = c === '|' || (c === '&' && (next === '&' || s[i - 2] === '&'));
                 flush();
+                if (c === '&' && !joins) ownShell();
+                if (!joins) chain = out.length;
                 continue;
             }
             if (c === '(') { i++; flush(); subshell(() => list(')')); continue; }
@@ -448,25 +462,67 @@ function scanCommand(command) {
     return out;
 }
 
-/** The folder each command of a scan runs in. A `cd` counts for the rest of its own scope, and not from inside a pipe. */
+/**
+ * The folders each command of a scan can run in. A `cd` counts for the rest of its own scope, and
+ * not from inside a pipe. Inside an `if` or a loop it is taken to run. After the block, both the
+ * folder it moved to and the one before it are possible.
+ */
 function folders(segs, cwd) {
-    const dirs = new Map();
+    const states = new Map();
     const sizes = new Map();
     for (const seg of segs) sizes.set(seg.group, (sizes.get(seg.group) || 0) + 1);
     const of = (scope) => {
         const chain = [];
-        while (scope && !dirs.has(scope)) { chain.push(scope); scope = scope.parent; }
-        const dir = scope ? dirs.get(scope) : cwd;
-        for (const s of chain) dirs.set(s, dir);
-        return dir;
+        while (scope && !states.has(scope)) { chain.push(scope); scope = scope.parent; }
+        const from = scope ? states.get(scope) : { dirs: [cwd], before: null };
+        for (const s of chain) states.set(s, { dirs: from.dirs, before: from.before, blocks: [] });
+        return chain.length ? states.get(chain[0]) : from;
+    };
+    const union = (lists) => [...new Set(lists.flat())];
+    /** A folder that is not there and that nothing else in the command names: the `cd` did not happen. */
+    const absent = (dir, block) => {
+        const word = block.words.get(dir);
+        return word !== undefined && !/[$`*?]/.test(word) && !fs.existsSync(dir)
+            && !segs.some((seg) => !/^(?:\S+\s+)*?(?:cd|test|\[\[?)\s/.test(seg.text) && seg.text.includes(word));
+    };
+    const seen = new Set();
+    /** Follow the keywords that open this command. */
+    const enter = (seg) => {
+        const state = of(seg.scope);
+        if (seen.has(seg)) return state;
+        seen.add(seg);
+        for (const word of seg.text.split(/\s+/)) {
+            const block = state.blocks[state.blocks.length - 1];
+            if (/^(?:if|while|until|for|case|select)$/.test(word)) state.blocks.push({ entry: state.dirs, ends: [], other: false, words: new Map() });
+            else if (block && /^(?:else|elif)$/.test(word)) {
+                block.ends.push(state.dirs);
+                block.other = word === 'else';
+                state.dirs = block.entry;
+            } else if (block && /^(?:fi|done|esac)$/.test(word)) {
+                state.blocks.pop();
+                const after = union([state.dirs, ...block.ends, ...(block.other ? [] : [block.entry])]);
+                const real = after.filter((dir) => !absent(dir, block));
+                state.dirs = real.length ? real : after;
+            } else if (!/^(?:then|do|!|time)$/.test(word)) break;
+        }
+        return state;
     };
     return {
-        at: (seg) => of(seg.scope),
+        at: (seg) => enter(seg).dirs[0],
+        all: (seg) => enter(seg).dirs,
         /** Follow `seg` if it is a `cd`, and say whether it was. */
         move: (seg) => {
-            const to = cdTarget(seg.text, of(seg.scope));
-            if (to && sizes.get(seg.group) === 1 && !seg.background) dirs.set(seg.scope, to);
-            return !!to;
+            const state = enter(seg);
+            const back = /(?:^|\s)cd\s+-$/.test(seg.text) && cdTarget(seg.text.replace(/-$/, '.'), '/') !== null;
+            const to = back ? state.before : union(state.dirs.map((dir) => cdTarget(seg.text, dir)).filter(Boolean));
+            if (!to || !to.length) return false;
+            if (sizes.get(seg.group) === 1) {
+                const word = seg.text.split(/\s+/).pop();
+                for (const block of state.blocks) for (const dir of to) block.words.set(dir, word);
+                state.before = state.dirs;
+                state.dirs = to;
+            }
+            return true;
         },
     };
 }
@@ -580,25 +636,52 @@ const unescapeWord = (tok) => tok.replace(/\\(.)/g, '$1');
 
 /** Programs that hand the text after their -c to a shell. */
 const STRING_RUNNERS = /^(?:flock|script|su|runuser|npm|npx)$/;
+const NPM_VALUED = /^(?:-p|--package|-w|--workspace|--prefix|--registry|--cache|--userconfig)$/;
+
+/** Where npm or npx, at `k`, takes a command string, or -1. After the name of a tool, `-c` is that tool's. */
+function npmCall(toks, k) {
+    let i = k + 1;
+    for (let sub = commandName(toks[k]) === 'npm'; i < toks.length && toks[i] !== '--'; i++) {
+        if (/^(?:-c$|--call(?:=|$))/.test(toks[i])) return i;
+        if (NPM_VALUED.test(toks[i])) i++;
+        else if (!toks[i].startsWith('-')) {
+            if (!sub || !/^(?:exec|x)$/.test(toks[i])) return -1;
+            sub = false;
+        }
+    }
+    return -1;
+}
 
 /** The string a shell in this command runs with -c, or null. The shell may be started by
  *  another command, as in `find -exec sh -c` or `timeout 60 bash -c`, so any word counts. */
 function shellCommandString(toks) {
+    const RUNNER_FLAG = /^(?:-[A-Za-z]*c|--command|--call)$/;
+    const RUNNER_GLUED = /^--(?:command|call)=/;
+    let noRunnerFlag = false;
     for (let k = 0; k < toks.length; k++) {
         const name = commandName(toks[k]);
+        if (STRING_RUNNERS.test(name)) {
+            let at = -1;
+            if (/^np[mx]$/.test(name)) at = npmCall(toks, k);
+            // `python script -c x`: a file of that name is no runner.
+            else if (!noRunnerFlag && (name !== 'script' || commandStarts(toks).includes(k))) {
+                at = toks.findIndex((t, i) => i > k && (RUNNER_FLAG.test(t) || RUNNER_GLUED.test(t)));
+                noRunnerFlag = at < 0;
+            }
+            if (at < 0) continue;
+            return unescapeWord(RUNNER_GLUED.test(toks[at]) ? unwrap(toks[at].slice(toks[at].indexOf('=') + 1))
+                : toks.slice(at + 1).map(unwrap).join(' '));
+        }
         const flag = /^(?:ba|z|da|k)?sh$/.test(name) ? /^-[A-Za-z]*c[A-Za-z]*$/
             : /^(?:pwsh|powershell)$/.test(name) ? /^[-/]c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i
-                : name === 'cmd' ? /^\/{1,2}[ck]$/i
-                    : STRING_RUNNERS.test(name) ? /^(?:-[A-Za-z]*c|--command|--call)$/ : null;
+                : name === 'cmd' ? /^\/{1,2}[ck]$/i : null;
         if (!flag) continue;
-        // These take options with values or a file first, so the flag may come after a plain word.
-        const plainWords = /^(?:pwsh|powershell)$/.test(name) || STRING_RUNNERS.test(name);
+        // These take options with values first, so the flag may come after a plain word.
+        const plainWords = /^(?:pwsh|powershell)$/.test(name);
         for (let i = k + 1; i < toks.length && (plainWords || /^[-/]/.test(toks[i])); i++) {
-            const glued = STRING_RUNNERS.test(name) && toks[i].match(/^--(?:command|call)=(.*)$/);
-            if (glued) return unescapeWord(unwrap(glued[1]));
             if (flag.test(toks[i])) return unescapeWord(toks.slice(i + 1).map(unwrap).join(' '));
         }
-        if (plainWords && !STRING_RUNNERS.test(name)) return null;
+        if (plainWords) return null;
     }
     return null;
 }
@@ -776,13 +859,20 @@ const API_VALUE_OPTS = new Set(['-X', '--method', '-H', '--header', '-f', '--raw
     '--input', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '--hostname', '-R', '--repo']);
 
 /** The first segment that merges a PR through gh, as a short label, or null. */
-function rawMergeSegment(segments) {
+function rawMergeSegment(segments, depth = 0) {
+    if (depth > 8) return 'gh pr merge';
     for (const seg of segments) {
         const toks = seg.split(/\s+/).filter(Boolean).map((t) => unwrap(t).replace(/["']/g, ''));
-        const inner = shellCommandString(seg.split(/\s+/).filter(Boolean));
-        const nested = inner && rawMergeSegment(scanCommand(inner).map((s) => s.text));
+        const first = commandStart(toks, 0);
+        const name = commandName(toks[first]);
+        // `echo bash -c "gh pr merge 5"` only prints it.
+        const inner = PLAIN_DASHES.test(name) ? null : name === 'eval' ? toks.slice(first + 1).join(' ')
+            : shellCommandString(seg.split(/\s+/).filter(Boolean));
+        const nested = inner && /merge/.test(inner) && rawMergeSegment(scanCommand(inner).map((s) => s.text), depth + 1);
         if (nested) return nested;
-        const i = commandStarts(toks).find((k) => commandName(toks[k]) === 'gh');
+        // `xargs gh pr merge` and `flock <file> gh pr merge` run it too. `xargs echo gh pr merge` does not.
+        const later = /^(?:xargs|flock|npx|watch)$/.test(name) ? toks.findIndex((t, k) => k > first && (commandName(t) === 'gh' || PLAIN_DASHES.test(commandName(t)))) : -1;
+        const i = commandStarts(toks).concat(later < 0 ? [] : later).find((k) => commandName(toks[k]) === 'gh');
         if (i === undefined) continue;
         const rest = toks.slice(i + 1);
         // The subcommand words, skipping gh's own options and their values.
@@ -906,7 +996,11 @@ function headTracker(valuesOf) {
             if (g.sub === 'config') {
                 const at = g.args.findIndex((a) => /^(?:remote\..+\.(?:push|mirror)|push\.default|branch\..+\.(?:merge|remote|pushremote))$/i.test(a));
                 const value = g.args[at + 1];
-                if (at >= 0 && value && !(/^push\.default$/i.test(g.args[at]) && /^(?:current|simple|nothing)$/.test(value))) redirected = true;
+                // A branch that tracks its own name on origin goes where it went before.
+                const own = (g.args[at] || '').match(/^branch\.(.+)\.(merge|remote|pushremote)$/i);
+                const plain = own ? value === (/^merge$/i.test(own[2]) ? `refs/heads/${own[1]}` : 'origin')
+                    : /^push\.default$/i.test(g.args[at]) && /^(?:current|simple|nothing)$/.test(value);
+                if (at >= 0 && value && !plain) redirected = true;
                 return;
             }
             if (!/^(?:checkout|switch|branch|symbolic-ref|rebase)$/.test(g.sub)) return;
@@ -918,7 +1012,7 @@ function headTracker(valuesOf) {
             let paths = false;
             for (let i = 0; i < g.args.length; i++) {
                 const a = g.args[i];
-                if (a === '--') { paths = true; break; }
+                if (a === '--') { paths = i < g.args.length - 1; break; }
                 if (VALUED[g.sub] && VALUED[g.sub].test(a)) { i++; continue; }
                 // `-B main`, `-Bmain`, `--force-create=main` and any shorter form git accepts.
                 const maker = /^(?:checkout|switch)$/.test(g.sub)
@@ -974,8 +1068,8 @@ function defaultBranchPush(g, heads) {
         // git accepts a shortened option: --al, --mir.
         if (/^--(?:all?|m[a-z]*|b[a-z]*)$/.test(a)) return a;
         if (a === '--tags') { tags = true; continue; }
-        if (a === '--repo' || a.startsWith('--repo=')) {
-            const value = a === '--repo' ? g.args[++i] : a.slice(7);
+        if (/^--repo?(?:=|$)/.test(a)) {
+            const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : g.args[++i];
             if (!value || value.startsWith('-')) return 'an unknown destination (missing --repo value)';
             repoOption = true;
             continue;
@@ -1076,7 +1170,7 @@ function isGitPush(seg) {
 
 /** Whether `text` can be a git push that is read later: git, or an expansion or '%s' that may be git, a few
  *  words before `push`. `list.push(x)` and "then push it" are not. */
-const writesPush = (text) => /(?:\bgit\b|[$`]|%s)\S*(?:\s+\S+){0,12}?\s+push\b/
+const writesPush = (text) => /(?:\bgit\b|[$`]|%s)\S*(?:\s+\S+){0,12}?\s+(?:push|send-pack)\b/
     .test(unescapeWord(unwrap(text)).replace(/["',\[\]()]/g, ' ').replace(/\.push\b/g, ''));
 const saysPush = (text) => PUSH_WORD.test(unescapeWord(unwrap(text)).replace(/["']/g, ''));
 
@@ -1095,13 +1189,18 @@ function printedInto(segs) {
     return { all, first };
 }
 
-const GIT_ENV = /^GIT_(?:DIR|WORK_TREE|CONFIG_[A-Z0-9_]+)=/i;
+/** An assignment that can point git at another repository or config. Leaving a config file out cannot. */
+const setsGit = (tok) => /^GIT_(?:DIR|WORK_TREE|CONFIG_[A-Z0-9_]+)=/i.test(tok)
+    && !/^GIT_CONFIG_(?:NOSYSTEM=|(?:GLOBAL|SYSTEM)=\/dev\/null$)/i.test(tok);
 /** Every value this command gives each variable, whether it sets git's repository for later commands, and the variables whose value can hold a push. */
 function assignedValues(segs, printed) {
     const values = new Map();
     const usedBy = new Map();
     const queue = [];
-    let movesGit = false;
+    // A variable reaches git only when it is exported.
+    const gitNames = new Set();
+    const exported = new Set(Object.keys(process.env));
+    let exportsAll = false;
     const give = (name, value) => {
         if (!values.has(name)) values.set(name, []);
         values.get(name).push(value);
@@ -1126,10 +1225,18 @@ function assignedValues(segs, printed) {
             }
             continue;
         }
-        const exports = /^(?:export|declare|local|readonly|typeset)$/.test(toks[i]);
-        if (exports) i++;
+        if (toks[i] === 'set' && toks.slice(i + 1).some((t) => /^(?:-[a-z]*a[a-z]*|allexport)$/.test(t))) exportsAll = true;
+        const declares = /^(?:export|declare|local|readonly|typeset)$/.test(toks[i]);
+        const exports = toks[i] === 'export' || (declares && toks.slice(i + 1).some((t) => /^-[a-zA-Z]*x/.test(t)));
+        if (declares) i++;
         // With a command after it, an assignment is for that command only.
-        if ((exports || toks.slice(i).every((t) => ASSIGNMENT.test(t))) && toks.slice(i).some((t) => GIT_ENV.test(t))) movesGit = true;
+        if (declares || toks.slice(i).every((t) => ASSIGNMENT.test(t))) {
+            for (const t of toks.slice(i)) {
+                const name = t.split('=')[0];
+                if (setsGit(t)) gitNames.add(name);
+                if (exports) exported.add(name);
+            }
+        }
         for (; i < toks.length; i++) {
             const m = toks[i].match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/);
             if (!m) { if (toks[i].startsWith('-')) continue; break; }
@@ -1146,6 +1253,7 @@ function assignedValues(segs, printed) {
         pushes.add(name);
         queue.push(...(usedBy.get(name) || []));
     }
+    const movesGit = [...gitNames].some((name) => exportsAll || exported.has(name));
     return { values, movesGit, holdsPush: (text) => [...text.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)].some((m) => pushes.has(m[1])) };
 }
 
@@ -1212,6 +1320,10 @@ function judgeGit(text, here, mentionsPush, vars, heads, guess) {
         return { target: 'an unknown destination (shell expansion in a push)', dir: g.dir };
     }
     if (g.sub === 'send-pack') return { target: 'an unknown destination (git send-pack)', dir: g.dir };
+    if (g.sub === 'subtree' && g.args.includes('push')) {
+        const to = g.args[g.args.length - 1].replace(/^refs\/heads\//, '');
+        return DEFAULT_BRANCHES.has(to) || expands(to) ? { target: `${to} (git subtree push)`, dir: g.dir } : null;
+    }
     // An alias kept in the config runs push under a name no later check can know.
     if (g.sub === 'config' && g.args.some((a) => /^alias\./i.test(a)) && g.args.some((a) => PUSH_WORD.test(unescapeWord(a)))) {
         return { target: 'an unknown destination (a git alias that runs push)', dir: g.dir };
@@ -1230,7 +1342,7 @@ function judgeGit(text, here, mentionsPush, vars, heads, guess) {
         return !c.includes('=') || !/^[a-z][\w-]*(?:\s+[^!$`;|&{}]*)?$/i.test(body) || PUSH_WORD.test(body);
     });
     const configEnv = g.globals.some((a) => a === '--config-env' || a.startsWith('--config-env='));
-    const gitEnv = vars.movesGit || g.env.some((a) => GIT_ENV.test(a));
+    const gitEnv = vars.movesGit || g.env.some(setsGit);
     const aliasInvocation = g.configs.some((c) => c.toLowerCase().startsWith(`alias.${g.sub}=`))
         || (configEnv && g.globals.some((a) => /alias\./i.test(a)))
         || (gitEnv && PUSH_WORD.test(text));
@@ -1278,11 +1390,20 @@ function subagentDefaultPush(command, cwd, depth = 0) {
     });
     const dirs = folders(segs, cwd);
     const pushIn = (text) => saysPush(text) || vars.holdsPush(text);
+    /** Judge one git command in every folder it can run in. */
+    const judge = (seg, text, guess) => {
+        for (const dir of dirs.all(seg)) {
+            const hit = judgeGit(text, dir, mentionsPush, vars, heads, guess);
+            if (hit) return hit;
+        }
+        return null;
+    };
     // The groups in which a command other than a push itself can print or hold one.
     const feeding = new Set(segs.filter((seg) => (pushIn(seg.text) && !isGitPush(seg)) || pushIn(seg.stdin)).map((seg) => seg.group));
     for (const seg of segs) {
         here = dirs.at(seg);
         if (dirs.move(seg)) continue;
+        if (dirs.all(seg).length > 20) return unreadable('too many folders in one command');
         const toks = seg.text.split(/\s+/).filter(Boolean);
         // The string a `bash -c` runs is not read for its destination: a push inside one fails closed.
         const inner = shellCommandString(toks);
@@ -1300,7 +1421,7 @@ function subagentDefaultPush(command, cwd, depth = 0) {
             const before = toks.slice(0, k).join(' ');
             // git also runs `push` from a program of its own.
             if (name === 'git-push') {
-                const hit = judgeGit(`${before} git push ${rest}`, here, mentionsPush, vars, heads, false);
+                const hit = judge(seg, `${before} git push ${rest}`, false);
                 if (hit) return hit;
                 continue;
             }
@@ -1314,17 +1435,18 @@ function subagentDefaultPush(command, cwd, depth = 0) {
                 // `$TOOLS/adb` is adb, wherever it is.
                 const program = commandName(unwrap(value));
                 const guess = /[$`]/.test(value) && (!program || /[$`*?]/.test(program));
-                const hit = judgeGit(`${before} ${guess ? 'git' : /[$`]/.test(value) ? program : unwrap(value)} ${rest}`, here, mentionsPush, vars, heads, guess);
+                const hit = judge(seg, `${before} ${guess ? 'git' : /[$`]/.test(value) ? program : unwrap(value)} ${rest}`, guess);
                 if (hit) return hit;
             }
         }
 
         const names = starts.map((k) => commandName(toks[k]));
+        if (names.some((n) => /^git-(?:push|send-pack)$/.test(n))) return unreadable('git-push run by its file name');
         const g = parseGitSegment(seg.text, here);
         if (g) {
-            const hit = judgeGit(seg.text, here, mentionsPush, vars, heads, false);
+            const hit = judge(seg, seg.text, false);
             if (hit) return hit;
-            heads.see(g);
+            for (const dir of dirs.all(seg)) heads.see(parseGitSegment(seg.text, dir));
             // `eval git status "$X"` and `trap 'git ...'` are still judged below.
             if (!names.some((n) => /^(?:eval|trap)$/.test(n))) continue;
         }
@@ -1614,10 +1736,10 @@ try {
     const hits = [];
     const dirs = folders(scanned, cwd);   // moves with each `cd` segment
     for (const seg of scanned) {
-        const here = dirs.at(seg);
         if (dirs.move(seg)) continue;
+        for (const here of dirs.all(seg)) {
         const g = parseGitSegment(seg.text, here);
-        if (!g || !BLOCKED_SUBCOMMANDS.has(g.sub)) continue;
+        if (!g || !BLOCKED_SUBCOMMANDS.has(g.sub)) break;
         // A git write touches the working tree AND the object store, and
         // --git-dir can point them at different repos. Either one landing
         // outside the declared homes makes this a foreign write; report the
@@ -1629,6 +1751,8 @@ try {
         if (!foreign.length) continue;
         if (closedRunPush(g)) continue;
         hits.push({ ...g, at: foreign[0] });
+        break;
+        }
     }
     if (!hits.length) allow();
 
