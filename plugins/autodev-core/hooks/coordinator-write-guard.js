@@ -1283,7 +1283,7 @@ function endsInReaders(segs, i) {
     if (segs[i].writes.some(keeps) || segs[i].scope.parent || segs[i].braced) return false;
     for (; segs[i].pipes; i++) {
         const next = segs[i + 1];
-        if (!next || next.group !== segs[i].group || !onlyReads(next)) return false;
+        if (!next || !onlyReads(next)) return false;
     }
     return true;
 }
@@ -1313,7 +1313,7 @@ function strayPush(segs) {
             const g = commandName(toks[0] || '') === 'git' ? parseGitSegment(seg.text, '/') : null;
             if (g && /^(?:push|commit|log|grep|status)$/.test(g.sub) && !g.args.some((a) => /^--output/.test(a))) return false;
             const inner = shellCommandString(toks);
-            if (inner !== null && !seg.lines && !saysStray(seg.stdin) && onlyMentionsPush(inner)) return false;
+            if (inner !== null && !saysStray(seg.stdin) && onlyMentionsPush(inner)) return false;
         }
         return !isNote(segs, seg);
     });
@@ -1346,7 +1346,7 @@ const PWSH_VALUES = /^-(?:executionpolicy|ep|ex|windowstyle|w|inputformat|output
  *  An option this does not know leaves it unknown. */
 function scriptFileAt(toks, k) {
     const name = commandName(toks[k]);
-    const file = (i) => (i < toks.length && toks[i] !== '-' && !/[$`*?\s;|&]|^\/+(?:dev|proc)\//.test(unwrap(toks[i])) && !toks[i].includes(PROCESS_SUB) ? i : -1);
+    const file = (i) => (i < toks.length && toks[i] !== '-' && !/[$`*?]|^\/+(?:dev|proc)\//.test(unwrap(toks[i])) && !toks[i].includes(PROCESS_SUB) ? i : -1);
     for (let i = k + 1; i < toks.length; i++) {
         const t = toks[i];
         if (/^(?:pwsh|powershell)$/.test(name)) {

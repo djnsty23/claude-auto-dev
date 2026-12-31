@@ -178,7 +178,7 @@
         "npm: spawns npm",
         "repo-write: writeFileSync on a path built from the repo root"
       ],
-      "sha256": "475f61e8a6304d30248c6fc69815a0fbcdbca4ef1b5fc5dbac2f639a1d492d03"
+      "sha256": "ffe6b33ecb2c639631805d2a1880663db9188413563700e759a5edc02443136a"
     },
     "test-cpu-telemetry.js": {
       "isolation": "parallel",
