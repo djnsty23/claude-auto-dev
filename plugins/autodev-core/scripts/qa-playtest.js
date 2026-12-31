@@ -590,17 +590,34 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         }
         return false;
     };
-    // An inline link's own box is one line of text, however large the image or the padded box inside it is.
-    const withContent = (el, s) => {
-        if (s.st.display !== 'inline') return s.r;
-        const inner = [...el.querySelectorAll('*')].map(shown).filter((c) => c && c.st.pointerEvents !== 'none').map((c) => c.r).concat(s.r);
-        const left = Math.min(...inner.map((r) => r.left));
-        const top = Math.min(...inner.map((r) => r.top));
-        return { width: Math.max(...inner.map((r) => r.right)) - left, height: Math.max(...inner.map((r) => r.bottom)) - top };
+    // The own box misses an image inside an inline link, and a pseudo-element that enlarges a control. The boxes of the
+    // content count what no finger can hit: a label off screen, a cropped photo. So ask the page what a point hits,
+    // going out from the middle of the first line in view.
+    const hitBox = (el, s) => {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        const line = [...el.getClientRects()].find((r) => r.right > 0 && r.bottom > 0 && r.left < w && r.top < h) || s.r;
+        const x = (Math.max(0, line.left) + Math.min(w, line.right)) / 2;
+        const y = (Math.max(0, line.top) + Math.min(h, line.bottom)) / 2;
+        const hits = (px, py) => document.elementsFromPoint(px, py).some((e) => el.contains(e));
+        if (!hits(x, y)) return s.r;
+        // What the edge of the screen cuts off can be scrolled into view, so it counts.
+        const cutOff = (over) => Math.max(0, ...[el, ...el.querySelectorAll('*')].map(shown).filter(Boolean).map((c) => over(c.r)));
+        const reach = (dx, dy, over) => {
+            let n = 0;
+            while (n < minTapPx && hits(x + dx * (n + 1), y + dy * (n + 1))) n++;
+            const px = x + dx * (n + 1);
+            const py = y + dy * (n + 1);
+            return n < minTapPx && (px < 0 || py < 0 || px >= w || py >= h) ? n + cutOff(over) : n;
+        };
+        return {
+            width: Math.max(s.r.width, 1 + reach(-1, 0, (r) => (r.right > 0 ? -r.left : 0)) + reach(1, 0, (r) => (r.left < w ? r.right - w : 0))),
+            height: Math.max(s.r.height, 1 + reach(0, -1, (r) => (r.bottom > 0 ? -r.top : 0)) + reach(0, 1, (r) => (r.top < h ? r.bottom - h : 0))),
+        };
     };
     // What a finger can hit: the control, or its label where that is larger. Null where size says nothing.
     const tapBox = (el, s) => {
-        const own = withContent(el, s);
+        const own = s.r.width < minTapPx || s.r.height < minTapPx ? hitBox(el, s) : s.r;
         const boxes = [...(el.labels || [])].map(shown).filter(Boolean).map((l) => l.r).concat(own);
         const best = boxes.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height))[0];
         const drawn = s.r.width > 1 && s.r.height > 1 && Number(s.st.opacity) > 0 && !/inset\(50%|rect\((?:0|1)px/.test(`${s.st.clipPath} ${s.st.clip}`);
