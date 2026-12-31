@@ -815,7 +815,7 @@ function assignedValues(segs) {
         const toks = text.split(/\s+/);
         let i = /^(?:export|declare|local|readonly|typeset)$/.test(toks[0]) ? 1 : 0;
         for (; i < toks.length; i++) {
-            const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/.exec(toks[i]);
+            const m = toks[i].match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/);
             if (!m) { if (toks[i].startsWith('-')) continue; break; }
             const [, name, appended, value] = m;
             if (!values.has(name)) values.set(name, []);
@@ -893,7 +893,9 @@ function judgeGit(text, here, mentionsPush, vars, guess) {
         return vars.holdsPush(text)
             ? { target: 'an unknown destination (shell expansion in a push)', dir: g.dir } : null;
     }
-    if (mentionsPush && (/[${}`]/.test(g.sub) || (g.sub === 'push' && g.args.some((a) => /[${}`]/.test(a) || a.includes(PROCESS_SUB))))) {
+    // `v1^{commit}` names the commit of a tag. Its braces expand to nothing.
+    const expands = (a) => /[${}`]/.test(a.replace(/\^\{\w*\}/g, '')) || a.includes(PROCESS_SUB);
+    if (mentionsPush && (expands(g.sub) || (g.sub === 'push' && g.args.some(expands)))) {
         return { target: 'an unknown destination (shell expansion in a push)', dir: g.dir };
     }
     // An alias kept in the config runs push under a name no later check can know.
@@ -968,7 +970,7 @@ function subagentDefaultPush(command, cwd, depth = 0) {
             }
             // A command word the shell fills in: judge each value this command gives it, or git when there is none.
             if (!/[$`*?]/.test(name) && !/^.*\[.+\]/.test(name)) continue;
-            const known = vars.values.get((/^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(toks[k]) || [])[1]) || ['$'];
+            const known = vars.values.get((toks[k].match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/) || [])[1]) || ['$'];
             if (vars.holdsPush(toks[k]) && known.some((v) => v.includes('$'))) return unreadable('shell expansion in a push');
             for (const value of new Set(known)) {
                 const guess = /[$`]/.test(value);
