@@ -172,7 +172,7 @@ execution, mutation measures verification.** A function can be entered on every 
 while nothing asserts anything about it.
 
 ```bash
-npm run gate              # THE GATE: npm test, then twelve more checks
+npm run gate -- --here    # THE GATE: npm test, then twelve more checks
 npm run gate:fast         # cheap steps and touched suites, enough to merge a PR
 npm test                  # every suite, then validate. Step 1 of the gate.
 npm run check:hooks       # wired hooks no suite drives — a hard gate in validate
