@@ -260,9 +260,14 @@ async function run() {
     const home = os.homedir();
     const written = writeReportArtifacts(tmpOut, { note: `path=${home}` }, `Log at ${home}\n`);
     const mdDisk = fs.readFileSync(written.mdPath, 'utf8');
-    check('writeReportArtifacts scrubs local home path from persisted artifacts',
-      !mdDisk.includes(home) && mdDisk.includes('~'),
-      mdDisk);
+    const jsonDisk = fs.readFileSync(written.jsonPath, 'utf8');
+    let parsedJson = null;
+    try { parsedJson = JSON.parse(jsonDisk); } catch { /* checked below */ }
+    check('writeReportArtifacts scrubs local home path from markdown and valid JSON artifacts',
+      !mdDisk.includes(home) && mdDisk.includes('~')
+      && !jsonDisk.includes(home) && !jsonDisk.includes(JSON.stringify(home).slice(1, -1))
+      && parsedJson && typeof parsedJson.note === 'string' && parsedJson.note.includes('~'),
+      `${mdDisk} | ${jsonDisk}`);
   } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
@@ -303,6 +308,10 @@ async function run() {
   let badBudgetThrew = false;
   try { parsePositiveNumber('$0.10', '--max-cost-usd'); } catch { badBudgetThrew = true; }
   check('parsePositiveNumber rejects NaN/non-positive budget values like "$0.10"', badBudgetThrew);
+
+  let unknownFlagThrew = false;
+  try { parseArgs(['evaluate', '--max-cost', '0.01']); } catch { unknownFlagThrew = true; }
+  check('parseArgs rejects unknown flags like typo "--max-cost"', unknownFlagThrew);
 
   let badOutBlocked = false;
   try { assertSafeOutDir(path.join(ROOT, process.platform === 'win32' || process.platform === 'darwin' ? 'Plugins' : 'plugins', 'foo')); } catch { badOutBlocked = true; }

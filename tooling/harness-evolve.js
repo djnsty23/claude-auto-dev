@@ -57,14 +57,19 @@ options:
 function parseArgs(argv) {
   const out = { _: [] };
   const boolFlags = new Set(['help', 'h', 'selftest', 'json', 'compose', 'contrastive-select', 'allow-cloud']);
+  const valuedFlags = new Set([
+    'tasks', 'candidates', 'executor', 'local-url', 'local-model', 'pc-free-cmd',
+    'cloud-url', 'cloud-model', 'max-tokens', 'max-cost-usd', 'out-dir',
+  ]);
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     if (tok === '-h') { out.help = true; continue; }
     if (!tok.startsWith('--')) { out._.push(tok); continue; }
     const key = tok.slice(2);
     if (boolFlags.has(key)) { out[key] = true; continue; }
+    if (!valuedFlags.has(key)) throw new Error(`unknown flag --${key}`);
     const val = argv[++i];
-    if (val === undefined) throw new Error(`flag --${key} requires a value`);
+    if (val === undefined || val.startsWith('--')) throw new Error(`flag --${key} requires a value`);
     out[key] = val;
   }
   return out;
