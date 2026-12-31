@@ -25,10 +25,10 @@
 //
 // WHY NOT RUN THE A/B IN THE HOOK. The question that decides whether a bypass
 // is right is whether the same red reproduces at the base branch. `[measured
-// 2026-09-08]` tooling/validate.js takes 1.8 s here at load 38, the PreToolUse
-// budget is 5 s shared with a worktree add, and load reached 162 the same
-// night; a timed-out hook drops the ask silently on exactly the case it
-// exists for. So the reason NAMES the check and the model runs it.
+// 2026-09-08]` tooling/validate.js takes 1.8 s here at load 38, a worktree add
+// comes on top, and load reached 162 the same night; a guard that runs out of
+// time stops the call, on exactly the case this ask exists for. So the reason
+// NAMES the check and the model runs it.
 //
 // WHAT IT MATCHES. A word in command position that is `git`, whose subcommand
 // is one of six, carrying `--no-verify` as a shell word; or `-n` in a short
