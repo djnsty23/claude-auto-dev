@@ -61,9 +61,8 @@ const scenes = {
   '/blank': { layout: { buttonsScanned: 0, headingsScanned: 0 }, els: {} },
   '/leaves': { els: { '#go': { click: (s) => { s.url = 'https://example.com/'; } }, '#delete': { click: () => console.log('CLICKED-OUTSIDE') } } },
   '/chaos-leaves': { els: {}, mouse: (s) => { s.url = 'https://example.com/'; } },
-  '/timer-gone': { tick: (s) => { delete s.els['#t']; }, els: { '#t': { text: '0:09' } } },
+  '/timer-gone': { tick: (s) => { if (++s.n > 1) delete s.els['#t']; }, els: { '#t': { text: '0:09' } } },
   '/timer-ok': { tick: (s) => { s.els['#t'].text = '0:0' + (++s.n); }, els: { '#t': { text: '0:00' } } },
-  '/falsy': { evaluate: false, els: {} },
   '/hides': { els: { '#tip': {}, '#x': { click: (s) => { delete s.els['#tip']; s.parts.BODY = 'b2'; } } } },
 };
 const { EventEmitter } = require('events');
@@ -91,7 +90,7 @@ function newPage() {
     },
     async waitForTimeout() { if (s.tick) s.tick(s); },
     async evaluate(fn) {
-      if (typeof fn === 'string') return s.evaluate !== false;
+      if (typeof fn === 'string') return (0, eval)(fn);
       if (fn.name === 'readPageState') return { url: s.url, parts: Object.assign({}, s.parts), storage: '' };
       return Object.assign({ overflow: false, smallTaps: [], overlays: [], wrapSamples: [], buttonsScanned: 1, overlaysScanned: 0, headingsScanned: 1, canvasesScanned: 0 }, s.layout);
     },
@@ -172,7 +171,7 @@ describe('qa-playtest run, scripted browser', () => {
             go('/hides', [{ action: 'assertVisible', selector: '#tip' }, { action: 'click', selector: '#x' }, { action: 'assertHidden', selector: '#tip' }]),
             go('/timer-gone', timer),
             go('/timer-ok', timer),
-            go('/falsy', [{ action: 'probeDom' }], { invariants: [{ name: 'i', expr: 'false' }] }),
+            go('/clean', [{ action: 'probeDom' }], { invariants: [{ name: 'no', expr: 'Promise.resolve(false)' }, { name: 'yes', expr: 'Promise.resolve(1)' }] }),
             go('/clean', [{ action: 'assertText', selector: '#typo', pattern: '.*' }]),
         ]);
         assert.equal(typo.code, 2, typo.said);
@@ -181,8 +180,9 @@ describe('qa-playtest run, scripted browser', () => {
         assert.equal(allowed.code, 0, allowed.said);
         assert.equal(hides.code, 0, hides.said);
         assert.deepEqual(gone.rules, ['TIMER-STALL']);
+        assert.match(gone.report.findings[0].detail, /disappeared/);
         assert.equal(ticks.code, 0, ticks.said);
-        assert.deepEqual(inv.rules, ['INVARIANT-VIOLATION']);
+        assert.deepEqual(inv.report.findings.map((f) => f.target), ['no'], inv.said);
         assert.deepEqual(text.rules, ['COLD-START-WALL']);
     });
 
