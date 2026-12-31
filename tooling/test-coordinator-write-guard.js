@@ -1429,6 +1429,231 @@ const verdicts = {};
         run({ payload: monitor('') }));
 }
 
+// ---------------------------------------------------------------------------
+// O. A DEFAULT-BRANCH PUSH IS JUDGED BY WHAT RUNS, NOT BY HOW IT IS SPELLED.
+//    Added 2026-12-31. Section M covers a push written as separate words. A
+//    shell also runs one whose words touch a redirection, whose command word
+//    is an expansion, which is written to a file and run by the same call, or
+//    which another command starts. Each list is written out by hand: nothing
+//    here is derived from the hook, so narrowing the hook cannot shrink it.
+//    "claude/w" is checked out in the cwd, so a push that lost its refspec on
+//    the way to the check reads as a feature push and is caught here.
+// ---------------------------------------------------------------------------
+{
+    const sub = { agent_id: 'a1b2c3', agent_type: 'general-purpose' };
+    const onFeature = path.join(fixture, 'spelled-push');
+    const onMain = path.join(fixture, 'spelled-push-main');
+    const ready = [[onFeature, 'claude/w'], [onMain, 'main']]
+        .every(([dir, b]) => runBudgeted('git', ['init', '-q', '-b', b, dir], { encoding: 'utf8', timeout: 60000 }).status === 0);
+    check('O. git init available for the spelling cases', ready);
+    const drive = (command, cwd = onFeature) => run({ roleFile: ABSENT, payload: bash(command, { ...sub, cwd }) });
+    const main = onMain.replace(/\\/g, '/');
+
+    const blocked = {
+        'a redirection that touches a word': [
+            'git push>log origin main',
+            'git push origin main>log',
+            'git push origin main>>log',
+            'git push origin HEAD:main>/dev/null 2>&1',
+            'git push 2>/dev/null>log origin main',
+            'git push origin +HEAD:refs/heads/main>log',
+            'git push>|log origin main',
+            'git push&>log origin main',
+            'git push &>log origin main',
+            'git push 2>&1 origin main',
+            'git push >&2 origin main',
+            'git push<in origin main',
+            'git >log push origin main',
+            'git>log push origin main',
+            'git 2> log push origin main',
+            '>log git push origin main',
+            'git "push">"my log" origin "main"',
+            'cd sub && git push>log origin main',
+            'git push -o "a>" origin main',
+            'git push -o "a > b" origin main',
+            "git push -o 'x<' origin main",
+            'git push -o a\\> origin main',
+            'git -C "' + main + '">log push',
+            'cd "' + main + '">log && git push',
+        ],
+        'a line continuation': [
+            'git push \\\n  origin main',
+            'git \\\n  push origin \\\n  HEAD:main',
+        ],
+        'a command word that is an expansion': [
+            'G=git; $G push origin main',
+            'G=git; "$G" push origin main',
+            'G=git; ${G} push origin HEAD:refs/heads/main',
+            'G=git && $G -C . push origin main',
+            'G=git; $G -C "' + main + '" push',
+            'G=/usr/bin/git; $G push origin main',
+            'export G=git; $G push origin +main',
+            'A=1 G=git; $G push origin main',
+            '$GIT push origin main',
+            '${GIT:-git} push origin main',
+            '"$GIT" push>log origin main',
+            '$(which git) push origin main',
+            '"$(command -v git)" push origin main',
+            '`which git` push origin main',
+            '$(which git) -C . push origin main',
+            'G=git; P=push; $G $P origin main',
+            'P="git push origin main"; $P',
+            'P="git push"; $P origin main',
+            'P="git push origin main"; eval "$P"',
+            'P="git push origin main"; bash -c "$P"',
+            'export P="git push origin main"; bash -c "$P"',
+            'if true; then $GIT push origin main; fi',
+            'sudo $GIT push origin main',
+        ],
+        'a file the same call writes and runs': [
+            "echo 'git push origin main' > r.sh; . ./r.sh",
+            "echo 'git push origin main' > r.sh && source r.sh",
+            "echo 'git push origin main'>r.sh; . ./r.sh",
+            "echo 'git push origin main' >> r.sh; chmod +x r.sh; ./r.sh",
+            "echo 'git push origin main' > /tmp/r.sh; bash /tmp/r.sh",
+            "echo 'git push origin main' > r.sh; bash -e r.sh",
+            "echo 'git push origin main' > r.sh; bash < r.sh",
+            "echo 'git push origin main' > r.sh; bash -c '. ./r.sh'",
+            "printf '%s push origin main' git > r.sh; . ./r.sh",
+            "echo 'git push origin main' > r.sh; mv r.sh s.sh; . ./s.sh",
+            "echo 'git push origin main' > r.sh; if [ -f r.sh ]; then . ./r.sh; fi",
+            "F=r.sh; echo 'git push origin main' > $F; . ./$F",
+            'cat > r.sh <<EOF\ngit push origin main\nEOF\n. ./r.sh',
+            'cat <<EOF > r.sh\ngit push origin main\nEOF\nchmod +x r.sh && ./r.sh',
+            "echo 'git push origin main' | tee r.sh; . ./r.sh",
+            '. <(echo git push origin main)',
+            "source <(echo 'git push origin main')",
+            "bash <(echo 'git push origin main')",
+            ". /dev/stdin <<< 'git push origin main'",
+        ],
+        'a push another command starts': [
+            'find . -name x -exec sh -c "git push origin main" \\;',
+            'find . -exec bash -c \'git push origin main\' {} +',
+            'find . -execdir sh -c "cd x; git push" \\;',
+            'find . -maxdepth 0 -exec git push origin main \\;',
+            'find . -maxdepth 0 -ok git push origin HEAD:main \\;',
+            'find . -exec env A=1 sh -c "git push origin main" \\;',
+            'find . -exec $GIT push origin main \\;',
+            'timeout 60 bash -c "git push origin main"',
+            'timeout -k 5 60 sh -c "git push origin main"',
+            'setsid bash -c "git push origin main"',
+            'if bash -c "git push origin main"; then echo ok; fi',
+            'while ! sh -c "git push origin main"; do sleep 1; done',
+            '! eval "git push origin main"',
+            'watch "git push origin main"',
+            'timeout -s KILL 60 $GIT push origin main',
+        ],
+        'a push where the shell looks and a text match does not': [
+            'git push origin $(echo main)',
+            'git push origin `echo main`',
+            'echo "$(git push origin main)"',
+            'echo "`git push origin main`"',
+            'cat <<EOF\n$(git push origin main)\nEOF',
+            'echo "<<X"\ngit push origin main',
+            "# don't\ngit push origin main",
+            "echo hi # it's\ngit push origin main",
+            'echo $((1<<2))\ngit push origin main',
+            'cat <<A <<B\nx\nA\ny\nB\ngit push origin main',
+            '/usr/lib/git-core/git-push origin main',
+            'git config alias.x push; git x origin main',
+            "$'git' push origin main",
+            '/usr/bin/gi? push origin main',
+            'git pu\\\nsh origin main',
+            'xargs -I{} git push origin {} <<< main',
+        ],
+        'a word that the shell splits': [
+            'git${IFS}push origin main', 'git$IFS"push" origin main', 'git push origin${IFS}main',
+            '{git,push,origin,main}', '{"git",pu\\sh} origin main', 'git {push,origin,main}', 'git push {origin,main}',
+            'git push origin {claude/x,ma}in', 'git push origin {ma,claude/x}in',
+        ],
+        'nesting too deep to read': [
+            '('.repeat(200000) + ' git push origin main', 'echo ' + '$('.repeat(100000) + 'git push origin main',
+        ],
+        'a shell that a keyword or launcher starts': [
+            'if true; then echo "git push origin main" | bash; fi',
+            'if true; then bash <<EOF\ngit push origin main\nEOF\nfi',
+            'for i in 1; do echo "git push origin main" | sh; done',
+            'if true; then . <(echo git push origin main); fi',
+            'echo "git push origin main" | nohup bash',
+        ],
+        'a written file under another name or in a block': [
+            "{ echo 'git push origin main'; } > r.sh; . ./r.sh",
+            "for i in 1; do echo 'git push origin main'; done > r.sh; bash r.sh",
+            "echo 'git push origin main' > r.sh; cp r.sh s.sh; bash s.sh",
+            "echo 'git push origin main' > r.sh; cat r.sh > s.sh; bash s.sh",
+            'echo \'git push origin main\' > r.sh; eval "$(cat r.sh)"',
+            "echo 'git push origin main' > r.sh; bash ./*.sh",
+            "echo 'git push origin main' > r.sh; find . -name r.sh -exec bash {} \\;",
+            "echo 'git push origin main' > r.sh; nohup ./r.sh &",
+            "echo 'git push origin main' | . /dev/stdin",
+        ],
+    };
+    // Ordinary work, most of it beside a real feature push.
+    const allowed = [
+        'git push origin claude/x>log', 'git push>log origin claude/x', 'git push &>log origin claude/x',
+        'git push -u origin claude/x > push.log 2>&1', 'git push -u origin HEAD:claude/x >/dev/null', 'git push>log',
+        'git push \\\n  -u origin \\\n  claude/x', 'git push --force-with-lease origin claude/x 2>&1',
+        'G=git; $G push origin claude/x', '$GIT push -u origin HEAD:claude/x', '$(which git) push origin claude/x',
+        '"$GIT" -C . push origin claude/x', 'P="git push origin claude/x"; $P',
+        '$ADB push build/app.apk /sdcard/app.apk', 'D=docker; $D push registry/app:main', 'npm run push',
+        'npm test > out.log; git push origin claude/x', 'echo "exit 0" > a.sh; bash a.sh; git push origin claude/x',
+        "echo 'git push origin main' > notes.md; git push origin claude/x", "echo 'git push origin main' > r.sh; cat r.sh",
+        'MSG="git push origin main"; echo "$MSG"', 'M="docs: how to git push origin main"; git commit -m "$M"',
+        'cat > body.md <<EOF\ngit push origin main\nEOF\ngh pr create --body-file body.md',
+        'echo x > a.sh; bash a.sh; git commit -m "explain git push origin main"',
+        'source .venv/bin/activate && pytest -q > t.log && git push origin claude/x',
+        '. ./env.sh && npm test | tail -3; git push origin claude/x', "grep -rn 'git push origin main' docs > hits.txt",
+        'find . -name "*.sh" -exec grep -l "git push origin main" {} \\;', 'find . -name "*.js" -exec node --check {} \\;',
+        'find . -exec sh -c "wc -l $1" _ {} \\;', 'timeout 60 git push origin claude/x', 'timeout 60 npm test',
+        'if git push origin claude/x; then echo pushed; fi', 'case "$1" in\n  pull|push) echo ok ;;\nesac',
+        "git log --grep='>git push origin main'", "node -e 'const f = (a) => a.push(1); f([])' > out.txt",
+        'for b in a b; do echo $b; done; git push origin claude/x',
+        'git push -u origin $(git branch --show-current)', 'git push -u origin "$(git rev-parse --abbrev-ref HEAD)"',
+        'git push origin claude/x # then main', 'S=/tmp; cd $S; git push origin claude/x', 'X="$Y"; $X --version; git push origin claude/x',
+        'git commit -m "$(cat <<\'EOF\'\ndocs: git push origin main is refused\nEOF\n)" && git push origin claude/x',
+        "cat > s.js <<'EOF'\nconst a = []; a.push(1);\nEOF\nnode s.js && git push origin claude/x",
+        "awk '{print $1 > \"main\"}' f; git push origin claude/x", 'git diff main > p.txt; bash apply.sh; git push origin claude/x',
+        '{ git rev-parse HEAD; npm test; echo "exit $?"; } > r.log 2>&1; git push origin claude/x',
+        'if true; then bash check.sh | tail -3; fi; git push origin claude/x',
+        "echo 'a.push(1)' > a.js; node a.js; bash ./b.sh; git push origin claude/x",
+        'mkdir -p src/{a,b}; cp {x,y} out; git push origin claude/x', 'IFS=, read -r a b <<< "$X"; git push origin claude/x',
+        'for f in a b; do bash $f.sh | head -2; done; git push origin claude/x',
+        "if true; then . ./env.sh; fi; node - <<'EOF'\nconst a = []; a.push(1);\nEOF",
+        "find . -name '*.sh' -exec bash {} + | head; node -e 'a.push(1)'",
+    ];
+
+    let right = 0;
+    for (const [group, commands] of Object.entries(blocked)) {
+        for (const c of commands) {
+            const r = drive(c);
+            const ok = r.exit === 2 && /^Blocked: this subagent's .git push. (?:would update|could not be checked) /.test(r.stderr) && r.stdout.length === 0;
+            if (ok) right++;
+            check('O. ' + group + ' blocks: ' + JSON.stringify(c.split(main).join('<repo on main>')).slice(0, 200), ok, 'exit ' + r.exit);
+        }
+    }
+    for (const c of allowed) expectSilentAllow('O. stays silent: ' + JSON.stringify(c), drive(c));
+    // The same words outside a subagent are not this guard's business.
+    expectSilentAllow('O. the main thread is untouched', run({ roleFile: ABSENT, payload: bash('G=git; $G push>log origin main', { cwd: onFeature }) }));
+    // The splitter is shared with the coordinator ban, so the ban reads a touching redirection too.
+    writeRole({ session_id: 'SESSION-A', home_repos: [HOME_REPO] });
+    for (const c of ['git commit>log -m "x"', 'git push>log origin claude/x', 'git >log merge topic']) {
+        const r = run({ payload: bash(c) });
+        check('O. the coordinator ban reads a touching redirection: ' + c, r.exit === 2 && /coordinator role/.test(r.stderr), 'exit ' + r.exit);
+    }
+    expectSilentAllow('O. the coordinator still pulls with a redirection', run({ payload: bash('git pull>log') }));
+    const total = Object.values(blocked).reduce((n, l) => n + l.length, 0);
+    check('O. population: at least 124 pushes and 54 ordinary commands were driven', total >= 124 && allowed.length >= 54, total + ' and ' + allowed.length);
+    console.log('  population: ' + total + ' default-branch pushes, ' + right + ' blocked, ' + allowed.length + ' ordinary commands');
+    // Time: a long command must not reach the hook's own limit.
+    for (const [name, c] of [['redirections', 'git push' + '>a'.repeat(40000) + ' origin claude/x'], ['doubling variables',
+        Array.from({ length: 60 }, (_, i) => 'A' + (i + 1) + '="$A' + i + '$A' + i + '"').join('; ') + '; git push origin claude/x'],
+        ['closing brackets', 'echo ' + ') -a'.repeat(20000) + '; git push origin claude/x']]) {
+        const t = Date.now();
+        const r = drive(c);
+        check('O. a long command is judged in time: ' + name, r.exit === 0 && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms');
+    }
+}
+
 fs.rmSync(fixture, { recursive: true, force: true });
 
 // The population, not a bare verdict: what was driven, and how. Without it a
@@ -1437,7 +1662,7 @@ console.log(`\n${tally(pass, fail, infra)}`);
 console.log(`subject: ${path.relative(path.resolve(__dirname, '..'), HOOK)}, `
     + `driven as a subprocess ${pass + fail} times over `
     + `${['inert-without-role', 'the ban', 'mention-is-not-execution', 'cwd escapes',
-        'role ownership', 'dead claim', 'fail-open', 'home-prefix expansion', 'no-verify ask', 'merge-lock', 'subagent and scratch', 'subagent default-branch push', 'mutation'].length} case groups; `
+        'role ownership', 'dead claim', 'fail-open', 'home-prefix expansion', 'no-verify ask', 'merge-lock', 'subagent and scratch', 'subagent default-branch push', 'push spellings', 'mutation'].length} case groups; `
     + `every allow asserted zero bytes on BOTH stdout and stderr.`);
 if (fail) console.log(`failed: ${failures.join(' | ')}`);
 if (infra) console.log(`indeterminate: ${indeterminate.join(' | ')}`);
