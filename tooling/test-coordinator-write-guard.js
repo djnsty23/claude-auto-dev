@@ -1790,7 +1790,36 @@ const verdicts = {};
         'grep -c "git push origin main" notes.txt', 'flock /tmp/l -c "npm test"; git push origin claude/x', 'npm exec -c "npm test"; git push origin claude/x',
         'git push --atomic origin claude/x', 'git commit -m "docs: git send-pack origin main"',
         'for b in claude/a claude/b; do git checkout $b && git rebase origin/main && git push --force-with-lease; done',
+        // A `-c` that belongs to the tool npm starts, and a file called script.
+        'npx vitest run -c vitest.config.ts src/push.test.ts', 'cd . && npx playwright test -c playwright.config.ts tests/push.spec.ts',
+        'npx eslint -c eslint.config.mjs src/lib/push.ts', 'npx prettier -c src/push.ts', 'npm test -- -c vitest.config.ts push',
+        'npx webpack -c webpack.config.js --env push', 'npx -p jest jest -c jest.config.js push', 'npm exec -- jest -c a.js push', 'python script -c push',
+        'git subtree push --prefix=d origin gh-pages', 'cd "' + main + '" && npm run dev & git push', 'cd "' + main + '" && npm test || true & git push -u origin HEAD',
+        'npm run dev & git push origin claude/x', 'git checkout claude/w -- && git push', 'git push --repo=origin claude/x', 'echo git-push; git push origin claude/x',
+        // Variables that do not reach git, or only leave a config file out.
+        'git_dir=$(git rev-parse --git-dir); cat "$git_dir/HEAD"; git push -u origin claude/x',
+        'GIT_DIR=$(git rev-parse --git-dir) && test ! -f "$GIT_DIR/MERGE_HEAD" && git push -u origin claude/x',
+        'export GIT_CONFIG_NOSYSTEM=1; git push origin claude/x', 'export GIT_CONFIG_GLOBAL=/dev/null; git push origin claude/x',
+        'GIT_CONFIG_NOSYSTEM=1 git push origin claude/x',
+        // A folder that is not there, one that the command leaves again, and a block that is over.
+        'if [ -d build ]; then cd build && ls; fi; git push origin HEAD', 'for d in a b; do cd pkgs/$d; npm test; cd -; done; git push -u origin HEAD',
+        'cd "' + main + '"; git log -1; cd -; git push', 'if [ -n "$X" ]; then cd "' + feature + '"; else cd "' + feature + '"; fi; git push',
+        'git config branch.claude/w.remote origin && git config branch.claude/w.merge refs/heads/claude/w && git push',
     ];
+
+    blocked['a string for a shell, behind its own options'] = ['npx -c "git push origin main"', 'npx -p foo -c "git push origin main"', 'npm exec -c "git push origin main"',
+        'npm x --package foo --call="git push origin main"', 'runuser -u bob -c "git push origin main"', 'su bob -c "git push origin main"', 'script -q -c "git push origin main" /dev/null'];
+    blocked['a variable that reaches git'] = ['export GIT_DIR=/x/.git; git push origin claude/x', 'GIT_DIR=/x/.git; export GIT_DIR; git push origin claude/x',
+        'declare -x GIT_WORK_TREE=/x; git push origin claude/x', 'set -a; GIT_DIR=/x/.git; git push origin claude/x', 'export GIT_CONFIG_GLOBAL=/x/cfg; git push origin claude/x'];
+    blocked['a push under another spelling'] = ['git push --rep=origin main', 'git push --rep origin main', 'git subtree push --prefix d origin main',
+        'git subtree push --prefix=d origin refs/heads/main', 'git-send-pack origin main', '/usr/lib/git-core/git-push origin main',
+        'echo "git send-pack origin main" > p.sh; bash p.sh', 'git checkout main -- && git push', 'git switch main -- && git push'];
+    blocked['a folder that a background command had'] = ['cd "' + main + '"; cd "' + feature + '" && npm run dev & git push', 'cd "' + main + '" && git push &',
+        'cd "' + main + '" && (git push) &', 'cd "' + main + '" && npm test && git push & wait'];
+    blocked['a folder that is only possible'] = ['if [ -n "$X" ]; then cd "' + main + '"; fi; git push', 'for d in a; do cd "' + main + '"; done; git push',
+        'if [ -n "$X" ]; then cd "' + main + '"; else cd "' + feature + '"; fi; git push', 'cd "' + main + '"; cd "' + feature + '"; cd -; git push',
+        'if true; then git clone u fresh; cd fresh; fi; git push', 'for d in a; do cd $d; git push; done',
+        'git config branch.claude/w.merge refs/heads/main && git push', 'git config branch.claude/w.remote other && git push'];
 
     let right = 0;
     for (const [group, commands] of Object.entries(blocked)) {
@@ -1802,6 +1831,21 @@ const verdicts = {};
         }
     }
     for (const c of allowed) expectSilentAllow('O. stays silent: ' + JSON.stringify(c), drive(c));
+    // From main, a folder change that may not happen leaves main possible. Inside its block it did happen.
+    for (const c of ['if [ -n "$WT" ]; then cd "' + feature + '"; fi; git push', 'if [ -n "$WT" ]; then cd "' + feature + '"; git push; exit; fi; git push']) {
+        const r = drive(c, onMain);
+        check('O. a folder change that may not happen blocks on main: ' + c.split(feature).join('<feature repo>'), r.exit === 2 && /would update main/.test(r.stderr), 'exit ' + r.exit);
+    }
+    expectSilentAllow('O. a push inside the block that moved to a feature folder', drive('if [ -n "$WT" ]; then cd "' + feature + '" && git push; fi', onMain));
+    // More branch names than the default 1 MB of output holds.
+    const crowded = path.join(fixture, 'crowded');
+    const git = (...args) => runBudgeted('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', timeout: 60000 });
+    git('init', '-q', '-b', 'main', crowded);
+    git('-C', crowded, 'commit', '-q', '--allow-empty', '-m', 'x');
+    const at = git('-C', crowded, 'rev-parse', 'HEAD').stdout.trim();
+    fs.writeFileSync(path.join(crowded, '.git', 'packed-refs'), '# pack-refs with: peeled fully-peeled sorted \n'
+        + Array.from({ length: 9000 }, (_, i) => at + ' refs/heads/claude/' + String(i).padStart(5, '0') + 'x'.repeat(120) + '\n').join('') + at + ' refs/heads/claude/z\n');
+    expectSilentAllow('O. a branch is found among 9000', drive('git checkout claude/z && git push', crowded));
     // The same words outside a subagent are not this guard's business.
     expectSilentAllow('O. the main thread is untouched', run({ roleFile: ABSENT, payload: bash('G=git; $G push>log origin main', { cwd: onFeature }) }));
     // The splitter is shared with the coordinator ban, so the ban reads a touching redirection too.
@@ -1827,20 +1871,31 @@ const verdicts = {};
         run({ payload: bash('if true; then cd "' + homeDir + '"; git commit -m x; fi', { cwd: onFeature }) }));
     expectSilentAllow('O. a folder change in a subshell stays there for the coordinator',
         run({ payload: bash('X="$(cd / && pwd)"; git commit -m x', { cwd: HOME_REPO }) }));
+    expectSilentAllow('O. a folder that is not there does not move the coordinator',
+        run({ payload: bash('if [ -d ../nope ]; then cd ../nope; fi; git commit -m x', { cwd: HOME_REPO }) }));
+    {
+        const r = run({ payload: bash('if false; then cd "' + homeDir + '"; fi; git commit -m x', { cwd: onFeature }) });
+        check('O. a folder change that may not happen does not license a coordinator write', r.exit === 2 && /coordinator role/.test(r.stderr), 'exit ' + r.exit);
+    }
     // A home of its own: a marker in a shared home would reach other cases.
     const armed = path.join(fixture, 'armed-home');
     fs.mkdirSync(path.join(armed, '.claude', 'autodev'), { recursive: true });
     fs.writeFileSync(path.join(armed, '.claude', 'autodev', 'merge-lock.enforce'), '');
     const merging = (c) => run({ roleFile: ABSENT, payload: bash(c), env: { HOME: armed, USERPROFILE: armed } });
-    for (const c of ['gh pr comment 5 -b "see `#12`" && gh pr merge 5', 'x=${x#{}; gh pr merge 5', 'if true; then gh pr merge 5; fi',
+    for (const c of ['gh pr comment 5 -b "see `#12`" && gh pr merge 5', 'eval "gh pr merge 5"', 'echo 5 | xargs gh pr merge', 'flock /tmp/l gh pr merge 5', 'npx gh pr merge 5', 'x=${x#{}; gh pr merge 5', 'if true; then gh pr merge 5; fi',
         'timeout 60 gh pr merge 5', 'echo "open; gh pr merge 5', 'bash -c "gh pr merge 5"', 'bash -c "cd x && gh pr merge 5 --squash"']) {
         const r = merging(c);
         check('O. the merge check reads past text and launchers: ' + c, r.exit === 2 && /merge-lock enforcement/.test(r.stderr), 'exit ' + r.exit);
     }
-    for (const c of ['gh pr comment 5 -b "how to gh pr merge `#12`"', 'if true; then gh pr view 5; fi; echo merge', 'bash -c "gh pr view 5; echo merge"']) {
+    for (const c of ['gh pr comment 5 -b "how to gh pr merge `#12`"', 'if true; then gh pr view 5; fi; echo merge', 'bash -c "gh pr view 5; echo merge"', 'echo bash -c "gh pr merge 5"', 'ls | xargs echo gh pr merge', 'eval "gh pr view 5; echo merge"']) {
         expectSilentAllow('O. the merge check stays silent: ' + c, merging(c));
     }
     const total = Object.values(blocked).reduce((n, l) => n + l.length, 0);
+    {
+        const t = Date.now();
+        const r = merging('bash -c '.repeat(3000) + 'gh pr merge 5');
+        check('O. the merge check reads nested shells in time', r.exit === 2 && Date.now() - t < 3000, 'exit ' + r.exit + ' in ' + (Date.now() - t) + ' ms');
+    }
     check('O. population: at least 230 pushes and 110 ordinary commands were driven', total >= 230 && allowed.length >= 110, total + ' and ' + allowed.length);
     console.log('  population: ' + total + ' default-branch pushes, ' + right + ' blocked, ' + allowed.length + ' ordinary commands');
     // Time: a long command must not reach the hook's own limit.
@@ -1857,6 +1912,8 @@ const verdicts = {};
         ['branch names', Array.from({ length: 60 }, (_, i) => 'git checkout claude/b' + i).join('; ') + '; git push'],
         ['repeated git words', 'git '.repeat(40000) + 'push origin claude/x'],
         ['repeated wrappers', 'env -C a '.repeat(5000) + 'git '.repeat(5000) + 'push origin claude/x'],
+        ['runner words', 'npm '.repeat(20000) + '; ' + 'su '.repeat(20000) + '; git push origin claude/x'],
+        ['blocks', 'if true; then cd .; fi; '.repeat(3000) + 'git push origin claude/x'],
         ['git words as text', 'echo ' + 'git '.repeat(30000) + '; git push origin claude/x']]) {
         const t = Date.now();
         const r = drive(c);

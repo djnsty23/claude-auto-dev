@@ -177,7 +177,7 @@
         "git-write: git init, commit, push, fetch, worktree, merge, rebase, cherry-pick, checkout, am, config, switch, branch (a fixture repo is initialised; every call must target it)",
         "npm: spawns npm"
       ],
-      "sha256": "972550b5744469915ae22001950bab9cb80cc9d3bbeb27e1fb297d635303f82b"
+      "sha256": "92efeb488af487375b5ad50671330362cdfcad4d513731f7dfba05d297791db5"
     },
     "test-cpu-telemetry.js": {
       "isolation": "parallel",
