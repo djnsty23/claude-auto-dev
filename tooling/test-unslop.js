@@ -68,14 +68,14 @@ const TOUCH_RULES = [CODES.NO_GUTTER, CODES.TAP_TARGET];
 // ------------------------------------------------------------ fixtures are real
 
 const files = fs.existsSync(SNAPS) ? fs.readdirSync(SNAPS).filter((f) => f.endsWith('.json')) : [];
-check('45 component snapshots are committed (3 pages x 4 widths + 14 plants + false-positives + honeypot + ragged-group + 16 page bars)', files.length === 45, files.length);
+check('66 component snapshots are committed (3 pages x 4 widths + 14 plants + false-positives + honeypot + ragged-group + 37 page bars)', files.length === 66, files.length);
 const shas = new Set();
 const probeShas = new Set();
 for (const f of files) {
     const s = JSON.parse(fs.readFileSync(path.join(SNAPS, f), 'utf8'));
     shas.add(s.components && s.components.sha);
     probeShas.add(s.probeSha);
-    check(`${f}: carries a component harvest`, s.components && Array.isArray(s.components.elements) && s.components.elements.length > 10, s.components && s.components.recorded);
+    check(`${f}: carries a component harvest`, s.components && Array.isArray(s.components.elements) && s.components.elements.length > (/^bar-/.test(f) ? 5 : 10), s.components && s.components.recorded);
     check(`${f}: was served from loopback, so it records no local path`, /^http:\/\/127\.0\.0\.1:\d+\//.test(s.viewport.url), s.viewport.url);
 }
 check('every component snapshot was taken by the CURRENT harvestComponents (re-run tooling/capture-component-fixtures.js after editing it)',
@@ -164,22 +164,46 @@ for (const code of CHECKS.COMPONENT_CODES) {
     const EXPECT = {
         'cut-2200': 'sticky fires bottom border',
         'cut-footer-2200': 'footer fires background',
-        'cut-inner-2200': 'header fires bottom border',
+        'cut-inner-2200': 'header fires background+bottom border',
         'cut-shadow-2200': 'fixed fires shadow',
         'cut-1440': 'sticky fullWidth bottom border',
         'full-2200': 'sticky fullWidth bottom border',
         'full-1440': 'sticky fullWidth bottom border',
         'full-inner-2200': 'header fullWidth background',
-        'bleed-2200': 'header bleeds bottom border',
+        'bleed-2200': 'header bleeds background+bottom border',
         'card-2200': 'header card top border+bottom border',
         'floating-2200': 'fixed card bottom border',
-        'column-2200': 'sticky column bottom border',
-        'panel-2200': 'sticky panel background+bottom border',
+        'column-2200': 'sticky panel background+bottom border',
+        'panel-2200': 'sticky card bottom border',
         'article-2200': '',
         'same-colour-2200': '',
+        // bar-shapes.html. Its colour goes on past the container, in the bar's own colour or another.
+        'pseudo-translate-2200': '',
+        'pseudo-other-colour-2200': 'header bleeds background',
+        'child-layer-2200': 'header bleeds background | header fullWidth background',
+        // What lies past its ends is not white: nobody can say, the same dark, or a dark hero under a white bar.
+        'body-gradient-2200': 'sticky unseen',
+        'fixed-layer-2200': '',
+        'scheme-dark-2200': '',
+        'over-hero-2200': 'fixed fires background',
+        'body-capped-2200': 'header fires background',
+        'foot-at-end-2200': 'footer fires background',
+        // It belongs to a dialog, a list, a table, a form or a column of the page.
+        'dialog-head-2200': 'header card background',
+        'list-heading-2200': '',
+        'table-head-2200': '',
+        'save-bar-2200': '',
+        'middle-column-2200': 'sticky column background',
+        'float-head-2200': 'header card background+shadow',
+        'float-foot-2200': 'footer card background',
+        'title-rule-2200': 'header line bottom border',
+        'sticky-rule-2200': 'sticky fires bottom border',
+        'wide-wrapper-2200': 'header fires background',
+        'body-margin-2200': 'header fires background',
+        'side-nav-2200': 'sticky fires background',
     };
     const barsOf = (s) => CHECKS.pageBars(s.components.elements, CHECKS.DEFAULTS, s.viewport.clientWidth, s.viewport.clientHeight)
-        .map((b) => `${b.kind} ${b.fires ? 'fires' : b.exempt} ${b.paint.join('+')}`).join(' | ');
+        .map((b) => `${b.kind} ${b.fires ? 'fires' : b.exempt} ${b.paint.join('+')}`.trim()).join(' | ');
     for (const [name, want] of Object.entries(EXPECT)) {
         const s = load('bar-' + name);
         check(`bar-${name}: ${want || 'no page bar with anything to see'}`, barsOf(s) === want, barsOf(s));
@@ -198,7 +222,7 @@ for (const code of CHECKS.COMPONENT_CODES) {
     const same = load('bar-same-colour-2200');
     const hdr = same.components.elements.find((e) => e.tag === 'header');
     check('bar-same-colour: the browser computed oklab() and the harvest resolved it', /^oklab/.test(hdr.bgc) && hdr.vis.bg.join() === '8,8,10,0.92' && hdr.vis.behind.join() === '8,8,10', hdr.vis);
-    hdr.vis.behind = [60, 60, 60];
+    hdr.vis.ends.out = [[60, 60, 60], [60, 60, 60]];
     check('bar-same-colour: over a lighter page the same bar fires', barsOf(same) === 'sticky fires background', barsOf(same));
 
     // One fact changed at a time on a real capture, one per part of the rule.
@@ -212,24 +236,68 @@ for (const code of CHECKS.COMPONENT_CODES) {
         ['round corners make it a card', 'cut-2200', (h) => { h.br = [12, 12, 12, 12]; }, 'sticky card bottom border'],
         ['side borders make it a card', 'cut-2200', (h) => { h.bw = [0, 1, 1, 1]; }, 'sticky card bottom border'],
         ['a spread shadow that reaches the edges carries it', 'cut-2200', (h) => { h.ring = 400; }, 'sticky bleeds bottom border'],
-        ['role=banner on a plain div is a page bar', 'cut-2200', (h) => { h.tag = 'div'; h.pos = 'static'; h.role = 'banner'; }, 'banner fires bottom border'],
-        ['a dialog is a page of its own, wherever it is mounted', 'cut-2200', (h, els, by) => { h.pos = 'static'; by('dialog').p = els.length; els.push(Object.assign({}, h, { i: els.length, p: null, tag: 'main' })); }, 'header fires bottom border'],
+        ['role=banner on a plain div is a page bar', 'cut-2200', (h) => { h.tag = 'div'; h.pos = 'static'; h.role = 'banner'; h.vis.bg = [60, 60, 60, 1]; }, 'banner fires background+bottom border'],
+        ['a dialog is a page of its own, wherever it is mounted', 'cut-2200', (h, els, by) => { h.pos = 'static'; by('dialog').p = els.length; els.push(Object.assign({}, h, { i: els.length, p: null, tag: 'main' })); }, 'header line bottom border'],
         ['a sticky table head is not a page bar', 'cut-2200', (h) => { h.tag = 'thead'; }, ''],
         ['a bar narrower than 900px is a column heading', 'cut-2200', (h) => { h.box.l = 660; h.box.r = 1540; h.box.w = 880; }, ''],
         ['a tall sticky box is not a bar', 'cut-2200', (h) => { h.box.h = 400; h.box.b = 400; }, ''],
         ['a background picture is paint', 'cut-2200', (h) => { h.img = true; h.bw = [0, 0, 0, 0]; }, 'sticky fires background image'],
-        ['inside a card with padding, away from both sides of the window', 'cut-2200', (h, els, by) => { const d = by('dialog').box; d.l = 100; d.r = 2100; }, 'sticky panel bottom border'],
+        ['inside a wrapper narrower than the window', 'cut-2200', (h, els, by) => { const d = by('dialog').box; d.l = 100; d.r = 2100; }, 'sticky fires bottom border'],
+        ['a wrapper with side borders between it and the page', 'cut-2200', (h, els) => { els[h.p].bw = [0, 1, 0, 1]; }, 'sticky panel bottom border'],
+        ['a wrapper with a shadow between it and the page', 'cut-2200', (h, els) => { els[h.p].vis.shadow = [0, 0, 0, 0.5]; }, 'sticky panel bottom border'],
+        // Each limit, one step on both sides of it. 5% of 2200 is 110.
+        ['the page goes on 109px: a gutter', 'cut-2200', (h) => { h.box.l = 109; h.box.r = 2091; h.box.w = 1982; }, 'sticky fullWidth bottom border'],
+        ['the page goes on 111px', 'cut-2200', (h) => { h.box.l = 111; h.box.r = 2089; h.box.w = 1978; }, 'sticky fires bottom border'],
+        ['it reaches one side of the window', 'cut-2200', (h) => { h.box.l = 0; h.box.w = h.box.r; }, 'sticky fullWidth bottom border'],
+        ['900px is wide enough', 'cut-2200', (h) => { h.box.l = 650; h.box.r = 1550; h.box.w = 900; }, 'sticky fires bottom border'],
+        ['200px is still a bar', 'cut-2200', (h) => { h.box.h = 200; h.box.b = 200; }, 'sticky fires bottom border'],
+        ['201px is not', 'cut-2200', (h) => { h.box.h = 201; h.box.b = 201; }, ''],
+        ['corners of 4px are square', 'cut-2200', (h) => { h.br = [4, 4, 4, 4]; }, 'sticky fires bottom border'],
+        ['corners of 5px are not', 'cut-2200', (h) => { h.br = [0, 0, 5, 5]; }, 'sticky card bottom border'],
+        ['8 steps of colour are seen', 'same-colour-2200', (h) => { h.vis.bg = [16, 8, 10, 1]; }, 'sticky fires background'],
+        ['7 are not', 'same-colour-2200', (h) => { h.vis.bg = [15, 8, 10, 1]; }, ''],
+        ['its colour goes on at the right', 'same-colour-2200', (h) => { h.vis.ends.out[0] = [60, 60, 60]; }, ''],
+        ['a picture past one end', 'cut-2200', (h) => { h.vis.ends.out[1] = null; }, 'sticky unseen'],
+        ['a bar that something covered', 'cut-2200', (h) => { h.vis.ends = null; }, 'sticky unseen bottom border'],
+        ['the same edge goes on below at both ends', 'cut-2200', (h) => { h.vis.ends.below.c = [[0, 0, 0], [30, 30, 30], [30, 30, 30], [0, 0, 0]]; }, 'sticky panel bottom border'],
+        ['and below at one end only', 'cut-2200', (h) => { h.vis.ends.below.c = [[0, 0, 0], [30, 30, 30], [30, 30, 30], [30, 30, 30]]; }, 'sticky fires bottom border'],
+        ['a sticky bar at the foot of the window is read from above', 'cut-2200', (h) => { const e = h.vis.ends; e.low = true; e.above = { c: [[0, 0, 0], [30, 30, 30], [30, 30, 30], [0, 0, 0]], gap: false }; }, 'sticky panel bottom border'],
+        ['a gap above a bar at the top: it floats', 'cut-2200', (h) => { h.vis.ends.above = { c: [null, null, null, null], gap: true }; }, 'sticky card bottom border'],
+        ['a gap above a footer is only the space before it', 'cut-footer-2200', (h, els, by) => { by('footer').vis.ends.above.gap = true; }, 'footer fires background'],
+        ['a sticky bar inside main belongs to main', 'cut-2200', (h, els, by) => { by('dialog').tag = 'main'; }, ''],
+        ['the row is most of the sticky box around it', 'cut-inner-2200', (h, els) => { const row = els.find((e) => e.p === h.i && e.vis); h.box.h = row.box.h / 0.9; h.vis.bg = [0, 0, 0, 0]; }, 'header fires background+bottom border'],
+        ['the row is one of several in its header', 'cut-inner-2200', (h, els) => { const row = els.find((e) => e.p === h.i && e.vis); h.box.h = row.box.h / 0.89; }, ''],
         ['a capped line inside a painted bar that goes on is a detail', 'cut-inner-2200', (h, els) => {
             h.tag = 'div';
             h.vis.bg = [60, 60, 60, 1];
             els.find((e) => e.p === h.i).pos = 'sticky';
-        }, 'sticky panel bottom border'],
+        }, 'sticky panel background+bottom border'],
     ];
     for (const [what, name, edit, want] of EDITS) check(`CUT-BAR: ${what}`, edited(name, edit) === want, edited(name, edit));
 
     // Too narrow a window to ask in: null, never 0.
     check('CUT-BAR at 390 is n/a, not 0', CHECKS.analyse(load('components-clean-390')).counts.components.cutBar === null);
     check('CUT-BAR at 1280 is asked', CHECKS.analyse(load('components-clean-1280')).counts.components.cutBar === 0);
+    // A capture from before the rule has no colours in it: nobody asked, so null again.
+    const old = load('bar-cut-2200');
+    for (const e of old.components.elements) delete e.vis;
+    check('CUT-BAR on a capture without colours is n/a, not 0', CHECKS.analyse(old).counts.components.cutBar === null);
+
+    // Two scorecards, one from before the rule or from a width where one run moved no slider.
+    const card = (rules, more) => ({ routes: [{ route: '/', state: 'signed-out', widths: { 2200: Object.assign({ status: 'MEASURED', rules, menuPanels: 1 }, more) } }] });
+    const asked = { barsAsked: true, drove: true };
+    const first = SWEEP.compareScorecards(card({ RHYTHM: 1 }), card({ 'CUT-BAR': 2 }, asked));
+    check('compare: a baseline from before CUT-BAR is not a regression, and is named unmeasured', first.verdict === 'COUNTS' && first.unmeasured.some((u) => / CUT-BAR$/.test(u.key)), first);
+    const next = SWEEP.compareScorecards(card({ RHYTHM: 1 }, asked), card({ 'CUT-BAR': 2 }, asked));
+    check('compare: a new cut bar is a regression once the baseline asked', next.verdict !== 'COUNTS', next.verdict);
+    for (const code of ['SLIDER-DRIFT', 'OVERLAY-UNREACHABLE']) {
+        const still = SWEEP.compareScorecards(card({ [code]: 2 }), card({}, { barsAsked: true, drove: false }));
+        check(`compare: ${code} that this run did not measure is not a fix`, still.verdict !== 'COUNTS' && still.unmeasured.some((u) => u.key.endsWith(code)), still);
+        const gone = SWEEP.compareScorecards(card({ [code]: 2 }), card({}, asked));
+        check(`compare: ${code} that this run measured as gone is a fix`, gone.verdict === 'COUNTS', gone);
+    }
+    const score = SWEEP.scoreOf ? SWEEP.scoreOf(CHECKS.analyse(load('bar-cut-2200'))) : null;
+    check('the scorecard says that page bars were asked for at 2200 and not at 390', score && score.barsAsked === true && SWEEP.scoreOf(CHECKS.analyse(load('components-clean-390'))).barsAsked === false, score);
     check('the sweep looks at a window of at least 2200px by default', SWEEP.parseViewports().some((v) => v.width >= 2200), SWEEP.parseViewports().map((v) => v.key));
 }
 

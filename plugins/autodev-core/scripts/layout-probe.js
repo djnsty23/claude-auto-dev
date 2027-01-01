@@ -619,7 +619,7 @@ function harvestComponents(opt) {
         if (!pixel) {
             var cv = doc.createElement('canvas');
             cv.width = cv.height = 1;
-            pixel = cv.getContext('2d', { willReadFrequently: true });
+            try { pixel = cv.getContext('2d', { willReadFrequently: true }); } catch (e) { pixel = null; }
         }
         if (!pixel) return [0, 0, 0, 0];
         pixel.clearRect(0, 0, 1, 1);
@@ -644,6 +644,86 @@ function harvestComponents(opt) {
             for (var q = 0; q < 3; q++) out[q] = layers[k][q] * layers[k][3] + out[q] * (1 - layers[k][3]);
         }
         return out.map(Math.round);
+    }
+    // What is painted at one point of the window, and by what. Asking the page
+    // for the stack there sees a layer behind everything, a dimmed dialog and a
+    // pseudo-element however it is placed, which no walk up the parents does.
+    // `c` is null over a picture or a gradient: then nobody can say.
+    function paintAt(x, y) {
+        if (x < 0 || y < 0 || x >= vw || y >= window.innerHeight) return null;
+        var stack = doc.elementsFromPoint(x, y);
+        var layers = [];
+        var picture = false;
+        var add = function (cs) {
+            if (!cs || picture) return;
+            if (cs.backgroundImage !== 'none') { picture = true; return; }
+            var c = rgba(cs.backgroundColor);
+            if (c[3] > 0) layers.push(c);
+        };
+        for (var s = 0; s < stack.length && !picture; s++) {
+            var el = stack[s];
+            // The page's own background covers the whole window, however narrow
+            // the element is that declares it.
+            if (el === de || el === doc.body) continue;
+            var r = el.getBoundingClientRect();
+            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) add(getComputedStyle(el));
+            else {
+                // Hit outside its own box: by a pseudo-element or a backdrop.
+                ['::before', '::after', '::backdrop'].forEach(function (w) {
+                    if (w === '::backdrop' && el.tagName !== 'DIALOG') return;
+                    var ps = getComputedStyle(el, w);
+                    if (w === '::backdrop' || (ps.content !== 'none' && ps.content !== 'normal')) add(ps);
+                });
+            }
+            if (layers.length && layers[layers.length - 1][3] >= 1) break;
+        }
+        var root = getComputedStyle(de);
+        var page = rgba(root.backgroundColor)[3] > 0 || root.backgroundImage !== 'none' || !doc.body ? root : getComputedStyle(doc.body);
+        if (!(layers.length && layers[layers.length - 1][3] >= 1)) add(page);
+        if (picture) return { c: null, stack: stack };
+        var out = /dark/.test(root.colorScheme) && !/light/.test(root.colorScheme) ? [18, 18, 18] : [255, 255, 255];
+        for (var k = layers.length - 1; k >= 0; k--) {
+            for (var q = 0; q < 3; q++) out[q] = layers[k][q] * layers[k][3] + out[q] * (1 - layers[k][3]);
+        }
+        return { c: out.map(Math.round), stack: stack };
+    }
+    // What a reader sees around a wide box that plays a page bar: the colour
+    // just past each end, whether the bar's own paint goes on there, and the
+    // colours on both sides of each end just above and just below the box.
+    function endsOf(el, host) {
+        var r = el.getBoundingClientRect();
+        if (r.top < 0 || r.bottom > window.innerHeight) {
+            window.scrollTo({ top: window.scrollY + r.top - (window.innerHeight - r.height) / 2, behavior: 'instant' });
+            r = el.getBoundingClientRect();
+        }
+        var mid = (Math.max(r.top, 0) + Math.min(r.bottom, window.innerHeight)) / 2;
+        var inner = paintAt(r.left + 4, mid);
+        // Covered by something else, or out of reach in a panel that scrolls.
+        if (!inner || !inner.stack.some(function (s) { return s === el || el.contains(s); })) return null;
+        var ownPaint = function (p) {
+            return !!p && p.stack.some(function (s) {
+                if (!host.contains(s)) return false;
+                var b = s.getBoundingClientRect();
+                return b.left > p.x || b.right <= p.x || alphaOf(getComputedStyle(s).backgroundColor) >= 0.05 || getComputedStyle(s).backgroundImage !== 'none';
+            });
+        };
+        var L = paintAt(r.left - 4, mid);
+        var R = paintAt(r.right + 4, mid);
+        if (!L || !R) return null;
+        L.x = r.left - 4;
+        R.x = r.right + 4;
+        var strip = function (y) {
+            var p = [r.left - 4, r.left + 4, r.right - 5, r.right + 4].map(function (x) { return paintAt(x, y); });
+            if (p.some(function (q) { return !q; })) return null;
+            var m = paintAt((r.left + r.right) / 2, y);
+            return {
+                c: p.map(function (q) { return q.c; }),
+                // Nothing but what the bar itself lies in: a gap. Below the
+                // end of a short page there is no page to leave one in.
+                gap: y < de.getBoundingClientRect().bottom && m.stack.every(function (s) { return s.contains(el); }),
+            };
+        };
+        return { out: [L.c, R.c], bleeds: ownPaint(L) && ownPaint(R), above: strip(r.top - 6), below: strip(r.bottom + 6), low: mid > window.innerHeight / 2 };
     }
     // The colour of the drop shadow a reader sees best: outer, blurred or
     // offset (a zero-blur spread is the ring above), by alpha. Null for none.
@@ -797,8 +877,9 @@ function harvestComponents(opt) {
             role: el.getAttribute('role') || null,
             bw: borderWidths(cs),
             // What shows where the box ends, as [r, g, b, a]: its background,
-            // top and bottom border and drop shadow, and the colour behind it.
-            // Recorded for wide boxes only, the ones CUT-BAR reads.
+            // top and bottom border and drop shadow, and the colour of the
+            // parents behind it. Recorded for wide boxes only, the ones
+            // CUT-BAR reads, which get `ends` below.
             vis: rect.width >= 600 ? {
                 bg: rgba(cs.backgroundColor), top: rgba(cs.borderTopColor), bottom: rgba(cs.borderBottomColor),
                 shadow: dropShadowOf(cs), behind: backdropOf(el),
@@ -844,6 +925,23 @@ function harvestComponents(opt) {
         while (pe && !index.has(pe)) pe = pe.parentElement;
         recs[index.get(e2)].p = pe ? index.get(pe) : null;
     }
+    // Last, because it may scroll the page to a footer and back.
+    var BAR = 'header,footer,[role=banner],[role=contentinfo]';
+    var sx = window.scrollX;
+    var sy = window.scrollY;
+    var asked = 0;
+    index.forEach(function (n, el) {
+        var rec = recs[n];
+        if (!rec.vis || rec.box.l <= 20 || vw - rec.box.r <= 20 || asked >= 40) return;
+        if (!(rec.bg > 0 || rec.img || rec.bw[0] || rec.bw[2] || rec.vis.shadow)) return;
+        for (var host = el, d = 0; host && d < 4; host = host.parentElement, d++) {
+            if (host.matches(BAR) || /fixed|sticky/.test(getComputedStyle(host).position)) break;
+        }
+        if (!host || d === 4) return;
+        asked++;
+        rec.vis.ends = endsOf(el, host);
+    });
+    if (window.scrollX !== sx || window.scrollY !== sy) window.scrollTo({ left: sx, top: sy, behavior: 'instant' });
     return {
         schema: 'autodev.components/1',
         sha: o.componentSha || null,

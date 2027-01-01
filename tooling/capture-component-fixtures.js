@@ -50,6 +50,10 @@ const PLANTS = CHECKS.COMPONENT_CODES.map((c) => c.toLowerCase());
 const plantWidth = (p) => (p === 'cut-bar' ? 2200 : 390);
 // The page bars of cut-bar.html, all at 2200, and the two that matter at 1440.
 const BAR_CASES = ['cut', 'cut-footer', 'cut-inner', 'cut-shadow', 'full', 'full-inner', 'bleed', 'card', 'floating', 'article', 'column', 'panel', 'same-colour', 'marked'];
+// bar-shapes.html: the ordinary ways to build one, all at 2200.
+const BAR_SHAPES = ['pseudo-translate', 'pseudo-other-colour', 'child-layer', 'body-gradient', 'fixed-layer', 'scheme-dark', 'over-hero', 'body-capped',
+    'foot-at-end', 'dialog-head', 'list-heading', 'table-head', 'save-bar', 'middle-column', 'float-head', 'float-foot', 'title-rule', 'sticky-rule',
+    'wide-wrapper', 'body-margin', 'side-nav'];
 
 /** The capture list: [name, page path, width]. */
 function plan(layout) {
@@ -71,6 +75,7 @@ function plan(layout) {
     // A wrapping action row assembled from parts beside six shapes that are not.
     list.push(['ragged-group-390', '/ragged-group.html', 390]);
     for (const c of BAR_CASES) list.push([`bar-${c}-2200`, `/cut-bar.html?case=${c}`, 2200]);
+    for (const c of BAR_SHAPES) list.push([`bar-${c}-2200`, `/bar-shapes.html?case=${c}`, 2200]);
     for (const c of ['cut', 'full']) list.push([`bar-${c}-1440`, `/cut-bar.html?case=${c}`, 1440]);
     return list;
 }
