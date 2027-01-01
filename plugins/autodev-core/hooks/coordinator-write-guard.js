@@ -206,6 +206,7 @@ function scanCommand(command) {
     out.open = false;
     // The text of each `${...}` and each brace list that became a `$`.
     out.lost = '';
+    out.functions = false;
     let depth = 0;
     let heredocs = [];
     let scope = { parent: null, owner: null, first: false };
@@ -468,7 +469,14 @@ function scanCommand(command) {
                 continue;
             }
             joined = joined && !cur.text.trim() && c !== '(';
-            if (c === '(') { i++; flush(); subshell(() => list(')')); continue; }
+            if (c === '(') {
+                i++;
+                // `f()`: what the commands of a function print goes where its caller sends it.
+                if (cur.text.trim() && /^\s*\)/.test(s.slice(i, i + 20))) out.functions = true;
+                flush();
+                subshell(() => list(')'));
+                continue;
+            }
             // `{` and `}` group commands only as words of their own.
             if (atStart && ((c === '{' && /\s/.test(next || ' ')) || c === '}')) {
                 i++;
@@ -1278,14 +1286,19 @@ function onlyMentionsPush(text) {
     const segs = scanCommand(text);
     return !segs.open && segs.every(onlyReads);
 }
-/** Whether a loop, an `if`, a function or an `exec` can send what the commands here print somewhere else. */
+/** Words that stand before a command and do not change where it prints. */
+const BEFORE = '(?:(?:if|then|elif|else|do|while|until|time|!)\\s+)*';
+const DEFINES = new RegExp(`^${BEFORE}(?:function|coproc)\\s`);
+const bareWords = (text) => wordsOf(text).map((t) => unescapeWord(unwrap(t)).replace(/["']/g, ''));
+/** Whether a loop, an `if`, a function or an `exec` can send what the commands here print somewhere else.
+ *  Any function counts, and `exec`, `eval` or a sourced file wherever it stands: each can move the output. */
 function printsElsewhere(segs) {
+    if (segs.functions) return true;
     const sizes = new Map();
     for (const seg of segs) sizes.set(seg.group, (sizes.get(seg.group) || 0) + 1);
-    return segs.some((seg, i) => (/^(?:done|fi|esac)\b/.test(seg.text) && (seg.writes.some(keeps) || sizes.get(seg.group) > 1))
-        || (/^exec\b/.test(seg.text) && seg.writes.length > 0)
-        // `f() for i in 1`: only the name of the function stands before the next word.
-        || (!seg.pipes && i + 1 < segs.length && segs[i + 1].group === seg.group && wordsOf(seg.text).length === 1));
+    return segs.some((seg) => (/^(?:done|fi|esac)\b/.test(seg.text) && (seg.writes.some(keeps) || sizes.get(seg.group) > 1))
+        || DEFINES.test(seg.text)
+        || (!onlyReads(seg) && !/^git (?:commit|log|grep|status)\b/.test(seg.text) && bareWords(seg.text).some((word) => /^(?:exec|eval|source|script|\.)$/.test(word))));
 }
 /** Whether what `segs[i]` prints goes to the terminal: every command it pipes on to only reads. */
 function endsInReaders(segs, i) {
@@ -1312,8 +1325,11 @@ function saysStray(text, methods) {
 }
 /** Whether a push stands anywhere in this command other than in the harmless kinds. */
 function strayPush(segs) {
-    // A commit keeps its message, and `git log` can hand it on.
-    const told = segs.some((seg, i) => /COMMIT_EDITMSG/.test(seg.text) || (/^git\b/.test(seg.text) && (seg.scope.parent || !endsInReaders(segs, i))));
+    // A commit keeps its message, and `git log` or a file below .git can hand it on. So a message counts
+    // only when every command that names git prints to the terminal and no pipe here feeds anything but a reader.
+    const told = segs.some((seg, i) => (seg.pipes && !(i + 1 < segs.length && onlyReads(segs[i + 1])))
+        || (/git/i.test(unescapeWord(unwrap(seg.text)).replace(/["']/g, '')) && (!endsInReaders(segs, i) || /--out/.test(seg.text)))
+        || (!/^git commit\b/.test(seg.text) && /COMMIT_E|\.g\S*\/|\.gi/i.test(seg.text)));
     return saysStray(segs.lost) || segs.some((seg, i) => {
         if (seg.reads.some((name) => saysStray(name))) return true;
         const methods = !runsShell(seg);
@@ -1337,14 +1353,22 @@ function isNote(segs, seg) {
     const name = (file.match(/[\w.-]+\.(?:md|txt|log)$/) || [])[0];
     if (!name || seg.text.trim() !== 'cat' || seg.scope.parent || seg.pipes || saysStray(seg.writes[0]) || writesPush(seg.stdin)) return false;
     const folder = file.slice(0, -name.length).replace(/^(?:\.\/)+|\/$/g, '');
-    const says = (text) => text.toLowerCase().includes(name);
-    const holds = (word) => {
-        const at = unwrap(word).replace(/\\/g, '/').toLowerCase().replace(/^(?:\.\/)+(?=.)|\/$/g, '');
-        return at === '.' || (at !== '' && (folder === at || folder.startsWith(`${at}/`) || folder.endsWith(`/${at}`)));
-    };
+    const last = folder.split('/').pop();
+    // A backslash is a folder mark in one shell and nothing in the other, so both readings count.
+    const readings = (text) => { const t = text.toLowerCase().replace(/["']/g, ''); return [t.replace(/\\/g, '/'), t.replace(/\\/g, '')]; };
+    const says = (text) => readings(text).some((t) => t.includes(name));
+    // Any word with the last folder in it, or one above it, can lead to the note: `--dir=steps`, `../feat/steps`, `..`.
+    const holds = (word) => readings(word).some((t) => {
+        const at = t.replace(/^(?:\.\/)+(?=.)|\/$/g, '');
+        return /(?:^|[\/=])\.{1,2}$/.test(at) || (last !== '' && t.includes(last)) || (at !== '' && folder.startsWith(`${at}/`));
+    });
     if (name.endsWith('.txt') && !segs.some((other) => /^git commit\b/.test(other.text) && says(other.text))) return false;
-    return segs.every((other) => other === seg || onlyReads(other) || /^git (?:commit|add|log|status|diff|push)\b/.test(other.text)
-        || !(says(other.text) || other.reads.length || other.writes.some(says) || /[*?[$`]/.test(other.text) || (runsShell(other) && wordsOf(other.text).some(holds))));
+    return segs.every((other, k) => {
+        if (other === seg || /^git (?:commit|add)\b/.test(other.text)) return true;
+        const names = says(other.text) || other.reads.length > 0 || other.writes.some(says) || /[*?[$`]/.test(other.text) || wordsOf(other.text).some(holds);
+        // A command that only reads may name the note, as long as what it prints goes to the terminal.
+        return !names || ((onlyReads(other) || /^git (?:log|status|diff|push)\b/.test(other.text)) && endsInReaders(segs, k));
+    });
 }
 /** Whether the command word is a shell: `A=1 timeout 60 bash x.sh`. */
 const runsShell = (seg) => { const toks = wordsOf(seg.text); return SHELL.test(commandName(toks[commandStart(toks, 0)] || '')); };
