@@ -37,6 +37,10 @@ budget in `hooks.json` is 5 s and would be shared with a worktree add; load reac
 the same night. A timed-out hook drops the ask silently on the case it exists for. The
 reason names the check and the model runs it.
 
+Update 2027-01-01: the budget is 20 s now, and a guard that runs out of time stops the
+call instead of dropping the ask. The decision stands: 1.8 s and a worktree add on every
+such call is still too much.
+
 ## D4. A PostToolUse record note, because an ask can be answered by nobody
 
 The Brain's context mid-build: with self-resolving panels the ask auto-takes the
