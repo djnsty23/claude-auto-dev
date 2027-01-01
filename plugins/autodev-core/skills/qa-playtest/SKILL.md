@@ -77,13 +77,13 @@ What `run` checks on every viewport and journey:
 |---|---|
 | `DEAD-CLICK` | Clicking a visible button or canvas coordinate changes nothing in the page and its own frames, storage, cookies, address or canvas, puts the caret in no field, asks for no required field, and causes no request, dialog, popup, download or file chooser |
 | `PAGE-FROZEN` | The page stops answering. The rest of that viewport is skipped |
-| `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there |
-| `OVERFLOW` | The page scrolls sideways |
-| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. A label counts for its control, and the size is the area a finger can hit, so an image inside a link or a pseudo-element that enlarges it counts, and a label off screen does not |
+| `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there. For `assertVisible`, one that is fully transparent, parked outside the page or folded away is not there either, and one you can scroll to is |
+| `OVERFLOW` | The page scrolls sideways. Content that reaches past the edge of a page that cannot scroll there is not reported |
+| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. The run has a mouse, not a finger, so controls that a page enlarges only under `@media (pointer: coarse)` are measured at their mouse size. A label counts for its control, and the size is the area a finger can hit, so an image inside a link or a pseudo-element that enlarges it counts, and a label off screen does not |
 | `CLICK-FATIGUE` | Manual clicks in a journey exceed `budgetMaxClicks` |
 | `TIMER-STALL` | Active countdown or timer text stays unchanged over `waitMs` |
 | `ORPHAN-OVERLAY` | Transient pill, stop control, or modal stays visible after changing screen or mode |
-| `OVERLAY-COLLISION` | Floating HUD elements or banners overlap or touch at mobile widths |
+| `OVERLAY-COLLISION` | HUD elements or banners overlap at mobile widths, or two that float separately touch. Blocks that follow each other in the page do not count as touching |
 | `ORPHAN-WRAP` | Heading or compact button strands a 1-2 character word on a trailing line |
 | `INVARIANT-VIOLATION` | Declared safety or data-isolation invariant fails after journeys or chaos fuzzing |
 | `CHAOS-CRASH` | Uncaught `pageerror` or unexpected console error at any time, once per distinct error |
