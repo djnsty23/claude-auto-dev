@@ -282,6 +282,7 @@ function png(width, height, channels, colour) {
         edit(els.find((e) => e.tag === 'header'), els, (tag) => els.find((e) => e.tag === tag));
         return barsOf(s);
     };
+    const wordsAbove = (h, els) => Object.assign(JSON.parse(JSON.stringify(h)), { i: els.length, tag: 'p', role: null, pos: 'static', txt: 'Words', vis: null, bw: [0, 0, 0, 0], box: { l: 400, r: 600, t: -20, b: 0, w: 200, h: 20 } });
     const EDITS = [
         ['round corners make it a card', 'cut-2200', (h) => { h.br = [12, 12, 12, 12]; }, 'sticky card bottom border'],
         ['side borders make it a card', 'cut-2200', (h) => { h.bw = [0, 1, 1, 1]; }, 'sticky card bottom border'],
@@ -319,6 +320,9 @@ function png(width, height, channels, colour) {
         ['a capture from before the screen was read', 'cut-2200', (h) => { delete h.vis.px; }, 'sticky fires bottom border'],
         ['a picture past the bar at one end, and no edge there at the other', 'cut-2200', (h) => { h.vis.ends.below.c = [null, [8, 8, 10], [8, 8, 10], [8, 8, 10]]; }, 'sticky fires bottom border'],
         ['a picture past the bar on both sides of each end', 'cut-2200', (h) => { h.vis.ends.below.c = [null, null, null, null]; }, 'sticky fires bottom border'],
+        ['a shadow shows just outside the bar, not in its own rows', 'cut-shadow-2200', (h, els) => { els.find((e) => e.pos === 'fixed').vis.px = { box: [0, 0], near: [20, 20] }; }, 'fixed fires shadow'],
+        ['words above a sticky bar in its column make it a heading', 'cut-2200', (h, els) => { els.push(wordsAbove(h, els)); }, 'sticky column bottom border'],
+        ['words above a fixed bar do not', 'cut-2200', (h, els) => { h.pos = 'fixed'; els.push(wordsAbove(h, els)); }, 'fixed fires bottom border'],
         ['a tall footer is still a band across the page', 'cut-footer-2200', (h, els, by) => { const b = by('footer').box; b.t = b.b - 600; b.h = 600; }, 'footer fires background'],
         ['a heading row of a table built from roles', 'cut-2200', (h) => { h.role = 'row'; }, ''],
         ['a sticky box inside a table built from roles', 'cut-2200', (h, els) => { els[h.p].role = 'table'; }, ''],
