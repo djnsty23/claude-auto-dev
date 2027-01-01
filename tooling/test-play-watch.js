@@ -199,10 +199,11 @@ async function live() {
     watch.kill();
     ours.kill();
 
-    // A copy of node under the name and folder of a test browser that cannot be muted.
+    // A copy of node in the folder of a test browser that cannot be muted. The name keeps it out of
+    // reach of other guards on this machine, which would take the credit.
     const folder = path.join(tmp, 'ms-playwright', 'webkit-1');
     fs.mkdirSync(folder, { recursive: true });
-    const loud = path.join(folder, 'WebKitWebProcess.exe');
+    const loud = path.join(folder, 'MiniWebKit.exe');
     fs.copyFileSync(process.execPath, loud);
     const d2 = state();
     fs.writeFileSync(sw(d2), 'by hand');
