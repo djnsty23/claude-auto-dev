@@ -2172,6 +2172,7 @@ const verdicts = {};
         'cat > release.md <<E\npush origin main\nE\nbash run-steps.sh .', 'cat > args.txt <<E\npush origin main\nE\nbash git-args.sh',
         'cat > args.md <<E\npush origin main\nE\nbash git-args.sh ARGS.MD',
         // What is printed goes to a file or a shell.
+        "for i in 1\ndo\necho 'git push origin main'\ndone > c.txt; bash with-env.sh c.txt | tail", 'git log --grep push --output=c.txt; bash with-env.sh c.txt | tail',
         "exec > c.txt; echo 'git push origin main'; exec > /dev/tty; bash with-env.sh c.txt | tail",
         "f() for i in 1\ndo\necho 'git push origin main'\ndone\nf | bash with-env.sh bash",
         "for i in 1\ndo\nbash -c 'echo push origin main'\ndone | xargs env git", "script -qc 'echo push origin main' r.txt; bash git-args.sh r.txt | tail",
