@@ -1259,7 +1259,7 @@ async function runPlaytest(args) {
     const shared = { plan, targetUrl, chaosSteps, outDir, population, findings: [], undecided: [], linksSkipped: [], screenshots: [], journeyTelemetry: [], ignoreErrorPatterns: (plan.ignoreConsoleErrors || []).map((p) => new RegExp(p, 'i')) };
     const { findings, undecided, screenshots, journeyTelemetry } = shared;
 
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
     try {
         for (const vp of viewports) await runViewport(browser, vp, shared);
     } finally {

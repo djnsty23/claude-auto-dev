@@ -62,11 +62,21 @@ class Config
     public List<string> ownFolders = new List<string>();
     public List<string> games = new List<string>();
     public List<string> notGames = new List<string>();
+    // Full folders that hold nothing but test browsers: what plays from there is muted, game or not.
+    public List<string> muteFolders = new List<string>();
 
-    // Into the same object, so the running rule sees new settings. False when the file does not parse.
+    // Into the same object, so the running rule sees new settings. What the file no longer
+    // names goes back to its default. False when the file does not parse.
     public bool Load(string file)
     {
-        try { Fill(file); return true; } catch (Exception) { return false; }
+        try
+        {
+            var c = new Config();
+            c.Fill(file);
+            foreach (var f in typeof(Config).GetFields()) f.SetValue(this, f.GetValue(c));
+            return true;
+        }
+        catch (Exception) { return false; }
     }
     void Fill(string file)
     {
@@ -752,18 +762,48 @@ static class PlayWatch
         return 0;
     }
 
+    static readonly List<string> muteNews = new List<string>();
+    static void MuteLoop()
+    {
+        List<string> set = null, whole = null;
+        string failed = null;
+        for (;; Thread.Sleep(1000))
+        {
+            try
+            {
+                if (set != config.muteFolders)
+                {
+                    set = config.muteFolders;
+                    whole = Mute.Whole(set);
+                    if (whole.Count < set.Count) lock (muteNews) muteNews.Add((set.Count - whole.Count) + " of muteFolders left out: each has to be a full path, two folders deep, and hold test browsers only");
+                }
+                if (whole.Count == 0) continue;
+                int n = Mute.Look(whole, null, true);
+                if (n > 0) lock (muteNews) muteNews.Add("muted " + n + " test browser sounds");
+                failed = null;
+            }
+            catch (Exception e)
+            {
+                // Once per kind, not once per second.
+                if (failed != e.GetType().Name) lock (muteNews) muteNews.Add("cannot mute: " + e.GetType().Name + " " + e.Message);
+                failed = e.GetType().Name;
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] a)
     {
         string replay = null;
         double seconds = 0;
         int every = 5000;
-        bool once = false, restore = false;
+        bool once = false, restore = false, sounds = false;
         dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".claude\autodev\state");
         for (int i = 0; i < a.Length; i++)
         {
             if (a[i] == "--once") once = true;
             else if (a[i] == "--restore") restore = true;
+            else if (a[i] == "--sounds") sounds = true;
             else if (i + 1 >= a.Length) return 2;
             else if (a[i] == "--state") dir = a[++i];
             else if (a[i] == "--replay") replay = a[++i];
@@ -781,6 +821,14 @@ static class PlayWatch
         bool read = config.Load(configFile);
         games = new Games(config);
         if (replay != null) return Replay(replay);
+        if (sounds)
+        {
+            // What plays now, and whether it is muted. Changes nothing.
+            var heard = new List<string>();
+            Mute.Look(Mute.Whole(config.muteFolders), heard, false);
+            foreach (var l in heard) Console.WriteLine(l);
+            return 0;
+        }
         games.Refresh();
         if (once)
         {
@@ -811,11 +859,15 @@ static class PlayWatch
         if (sw.State() == "play") { rule.Playing = true; rule.LastSign = 0; rule.Why = "the switch was on when this watcher started"; }
         if (!read) Log("settings cannot be read, defaults are used");
         Log("watcher started, switch: " + sw.State() + ", games known to Windows: " + games.Seen.Count);
+        // On a thread of its own: sound cannot wait for the next look at the programs, and a sound
+        // service that hangs must not stop the watch.
+        new Thread(MuteLoop) { IsBackground = true }.Start();
         while (seconds == 0 || clock.Elapsed.TotalSeconds < seconds)
         {
             double t = clock.Elapsed.TotalSeconds;
             try
             {
+                lock (muteNews) { foreach (var m in muteNews) Log(m); muteNews.Clear(); }
                 var at = File.GetLastWriteTimeUtc(configFile);
                 if (at != configAt) { configAt = at; Log(config.Load(configFile) ? "settings read again" : "settings cannot be read, the old ones stay"); }
                 if (t - listed > 300) { listed = t; games.Refresh(); }

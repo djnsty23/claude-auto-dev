@@ -393,7 +393,7 @@ async function liveTests() {
     const port = server.address().port;
     let browser = null;
     try {
-        browser = await pw.chromium.launch({ headless: true });
+        browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
         for (const page of PAGES) {
             for (const w of WIDTHS) {
                 const ctx = await browser.newContext(SWEEP.contextOptions(w));

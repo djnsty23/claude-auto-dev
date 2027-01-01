@@ -176,7 +176,7 @@ not silently install arbitrary versions into the project.
 
 Standalone, no MCP needed:
 ```bash
-npx --no-install lighthouse "$PAGE_URL" --only-categories=performance --chrome-flags="--headless" --output=json --output-path=.claude/lighthouse.json
+npx --no-install lighthouse "$PAGE_URL" --only-categories=performance --chrome-flags="--headless --mute-audio" --output=json --output-path=.claude/lighthouse.json
 node -e "const r=require('./.claude/lighthouse.json');console.log('Perf:',r.categories.performance.score*100,'LCP:',r.audits['largest-contentful-paint'].displayValue)"
 ```
 

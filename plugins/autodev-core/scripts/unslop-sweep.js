@@ -857,7 +857,7 @@ async function sweep(args) {
     login.passwordPresent = login.requested && !!process.env[args['password-env']];
     const loginPath = args['login-path'] || '/login';
 
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
     const captures = [];
     const log = (s) => { if (!args.quiet) process.stderr.write(s + '\n'); };
     try {

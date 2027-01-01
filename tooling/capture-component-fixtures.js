@@ -100,7 +100,7 @@ function serve(port, dir) {
 async function captureSliders(pw, port) {
     const out = path.join(SLIDER_DIR, 'records');
     const server = await serve(port, SLIDER_DIR);
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
     fs.mkdirSync(out, { recursive: true });
     let n = 0;
     try {
@@ -130,7 +130,7 @@ async function captureSliders(pw, port) {
 /** --overlays: one opened-menu record per case and viewport, all in records.json. */
 async function captureOverlays(pw, port) {
     const server = await serve(port, OVERLAY_DIR);
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
     const records = {};
     try {
         for (const name of OVERLAY_CASES) {
@@ -174,7 +174,7 @@ async function main(argv) {
     const port = pi >= 0 ? Number(argv[pi + 1]) : (layout ? 7391 : 7392);
     const out = layout ? path.join(LAYOUT_DIR, 'snapshots') : OUT;
     const server = await serve(port, layout ? LAYOUT_DIR : DIR);
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
     fs.mkdirSync(out, { recursive: true });
     let n = 0;
     try {
