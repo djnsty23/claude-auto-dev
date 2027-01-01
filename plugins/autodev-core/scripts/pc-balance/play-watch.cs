@@ -800,6 +800,7 @@ static class PlayWatch
         var sw = new Switch(dir);
         var clock = Stopwatch.StartNew();
         double before = 0, listed = 0, wrote = -99;
+        int errors = 0;
         DateTime configAt = File.GetLastWriteTimeUtc(configFile);
         // A switch left by an earlier run of this program goes off after the usual wait, counted from now.
         if (sw.State() == "play") { rule.Playing = true; rule.LastSign = 0; rule.Why = "the switch was on when this watcher started"; }
@@ -832,8 +833,15 @@ static class PlayWatch
                 }
                 else if (lowered.Count > 0) Log("gave " + Restore() + " programs their priority back");
                 if (changed || did != null || t - wrote >= 30) { wrote = t; Status(rule, state); }
+                errors = 0;
             }
-            catch (Exception e) { Log("watcher error: " + e.GetType().Name + " " + e.Message); Thread.Sleep(10000); }
+            catch (Exception e)
+            {
+                Log("watcher error: " + e.GetType().Name + " " + e.Message);
+                // Out of memory once can leave a part of .NET unusable until the program starts anew. The task does that.
+                if (++errors >= 3) return 1;
+                Thread.Sleep(10000);
+            }
             int rest = every - (int)((clock.Elapsed.TotalSeconds - t) * 1000);
             if (rest > 0) Thread.Sleep(rest);
         }

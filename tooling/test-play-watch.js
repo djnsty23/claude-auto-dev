@@ -217,7 +217,8 @@ async function live() {
         const a = await ours(node, '60');
         const h = await his(node);
         check('control: a program without a session could be started', h > 0);
-        fs.writeFileSync(front, `${h} 0`);
+        // The suite itself stands in front: the window in front is never lowered, so neither program may be it.
+        fs.writeFileSync(front, `${process.pid} 0`);
         const t0 = Date.now();
         const watch = spawn(exe, ['--state', d, ...reach, '--front', front, '--seconds', '90'], { windowsHide: true, stdio: 'ignore' });
         await until(8000, () => fs.existsSync(path.join(d, 'pc-play.json')));
@@ -234,7 +235,7 @@ async function live() {
 
         fs.writeFileSync(front, `${a} 1`);
         check('our own game, lowered behind another window, gets its priority back when he plays it', await until(10000, () => pr(a) === normal), pr(a));
-        fs.writeFileSync(front, `${h} 0`);
+        fs.writeFileSync(front, `${process.pid} 0`);
         await sleep(4000);
         check('and keeps it while he looks at a chat', pr(a) === normal, pr(a));
 
