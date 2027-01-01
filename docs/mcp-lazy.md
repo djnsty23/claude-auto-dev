@@ -22,8 +22,18 @@ the whole process tree after the handshake and `tools/list`:
 - The session gave up on a server after 30 s, so under load the Python servers
   were missing from sessions altogether. A saved handshake avoids that.
 - A used server costs its old memory plus the 20 MB.
-- Claude Code 2.1.356 connected through it and listed all 29 browser tools. A
-  real `list_pages` call answered from a headless Chrome.
+- A first call waits for the start: 2.5 to 16 s here, against about 1 s.
+
+The same three servers in one real Claude Code 2.1.356 thread, one run each:
+
+| | As today | Behind `mcp-lazy.js` |
+|---|---|---|
+| Ready after | 34.4 s | 7.8 s |
+| Connected | 2 of 3, Analytics gave up | 3 of 3 |
+| Memory of the servers | 346 MB | 66 MB |
+
+One tool of each server was called by a plain client, both ways, and answered.
+No model made a call: the account for unattended runs was signed out.
 
 ## Use it
 
@@ -44,6 +54,12 @@ options in front of the command that is there now, and leave `env` as it is:
   Use it only for a server that keeps nothing between calls. A browser server
   would lose its open pages.
 
+- `--prime 2025-11-25` writes the saved file without a client and leaves. That is
+  the protocol version Claude Code asks for now. Run it once for a server that
+  needs more than the 30 s a session waits.
+- `--max-age-h 24` is how old a saved file may get. An older one is still served,
+  and one session refreshes it behind the client.
+
 To go back, restore the old `command` and `args`. Nothing else was changed.
 
 ## What it does when something is off
@@ -51,10 +67,13 @@ To go back, restore the old `command` and `args`. Nothing else was changed.
 | Case | Result |
 |---|---|
 | no saved file, or a damaged one | the real server starts at once, as without the script |
-| the command or a file it names changed | same |
-| the client asks for another protocol version | same |
-| the real server has other tools than the saved list | the client gets `tools/list_changed`, and the file is updated |
+| the command, an argument or a file they name changed | same |
+| the client asks for another protocol version | same, each version has its own file |
+| a package runner fetched a new release | seen at the next start, or within a day |
+| the real server has other tools, prompts or resources | the client gets `list_changed`, and the file is updated |
+| the client probes with `server/discover` | refused, and nothing starts |
+| a call is cancelled while the server starts | it never reaches the server |
 | the real server stops or cannot start | the open request gets an error, and the next one tries again |
 
-The saved file holds the server's own answers. It holds no argument and no
-environment value.
+The saved file holds the server's own answers and one digest of the command line.
+It holds no argument and no environment value.
