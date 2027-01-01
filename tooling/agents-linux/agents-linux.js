@@ -32,6 +32,7 @@ const TOTAL_MEM = '14G';
 const TOTAL_CPU = '1200%';
 const DISK_MAX = '24GB';
 const KEEP_FREE_C_GB = 36;
+const RUN_NEEDS_C_GB = 2; // the swap file that all Linux systems share lies on C, and one run may grow it
 const TICK_MS = 5000;
 const STALE_MS = 30000;
 
@@ -258,6 +259,8 @@ async function run(kind, repo, ref, command) {
   if (!/^[0-9a-f]{40}$/.test(sha) || !top) { console.error(`No commit ${ref} in ${repo}.`); return 2; }
   const w = watcher();
   if (!w) { console.error('The agents Linux is off. Switch it on first: on'); return 2; }
+  const c = freeGb('C:\\');
+  if (c === null || c < KEEP_FREE_C_GB + RUN_NEEDS_C_GB) { console.error(`Drive C has ${c} GB free. A run needs ${RUN_NEEDS_C_GB} and ${KEEP_FREE_C_GB} must stay free. Not started.`); return 75; }
   const name = path.basename(path.dirname(top)).replace(/[^\w.-]/g, '_');
   const bad = send(repo, sha, name);
   if (bad) { console.error(bad); return 2; }
