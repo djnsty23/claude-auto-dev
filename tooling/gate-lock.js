@@ -185,13 +185,14 @@ function acquire(lockPaths, body, what, opts) {
                 // A deferral keeps the tickets while it can still resolve. A
                 // tripped breaker needs an operator, and one past the wait
                 // cannot: both leave the queues and end INDETERMINATE.
-                capSince = r.capacity ? (capSince === null ? Date.now() : capSince) : null;
-                if (r.capacity && (r.capacity.breaker || Date.now() - capSince >= capacityWaitMs)) {
+                // The quiet switch is a person's wish, not a shortage, so its wait has no limit.
+                capSince = r.capacity && !r.capacity.quiet ? (capSince === null ? Date.now() : capSince) : null;
+                if (capSince !== null && (r.capacity.breaker || Date.now() - capSince >= capacityWaitMs)) {
                     queue.leaveQueues(lockPaths, pid);
                     resolve({ capacity: r.capacity, waitedMs: Date.now() - capSince });
                     return;
                 }
-                const capKind = r.capacity ? (r.capacity.resuming ? 'resuming' : r.capacity.unknown ? 'unknown' : 'short') : '';
+                const capKind = r.capacity ? (r.capacity.quiet ? 'quiet' : r.capacity.resuming ? 'resuming' : r.capacity.unknown ? 'unknown' : 'short') : '';
                 const seen = `${r.lockPath}|${r.position}|${r.holder ? r.holder.text : ''}|${r.reserved ? 'reserved' : ''}|${capKind}`;
                 const now = Date.now();
                 if (seen !== lastSeen || now - lastReport >= reportMs) {

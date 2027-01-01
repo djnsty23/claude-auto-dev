@@ -66,6 +66,8 @@ const suiteEnv = () => {
   const env = { ...process.env };
   for (const k of LEAKY_ENV) delete env[k];
   if (!env.AUTODEV_LEDGER_DIR) env.AUTODEV_LEDGER_DIR = LEDGER_DIR;
+  // A game started on this machine must not turn a suite red: suites see no quiet switch but their own.
+  if (!env.AUTODEV_STATE_DIR) env.AUTODEV_STATE_DIR = path.join(LEDGER_DIR, 'state');
   return env;
 };
 

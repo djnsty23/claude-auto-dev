@@ -93,6 +93,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { heldBack } = require(path.join(__dirname, 'where-to-run.js'));
 
 const TAG = 'fast-lane:';
 const KIND = 'autodev-fast-lane-receipt';
@@ -574,6 +575,8 @@ function main() {
         return;
     }
     if (!a.out) return fail('run needs --out FILE');
+    const held = heldBack('a fast lane run');
+    if (held) { console.error(`${TAG} ${held}`); process.exitCode = 2; return; }
     process.exitCode = run({ dir, head, baseRef: a.base, out: path.resolve(a.out) });
 }
 

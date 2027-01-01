@@ -1333,7 +1333,7 @@ function printStatus(s, json) {
 /** A deferral's kind, for deciding when a waiting line is worth printing again. */
 function capacityKind(c) {
     if (!c) return '';
-    return c.breaker ? 'breaker' : c.resuming ? 'resuming' : c.unknown ? 'unknown' : 'short';
+    return c.quiet ? 'quiet' : c.breaker ? 'breaker' : c.resuming ? 'resuming' : c.unknown ? 'unknown' : 'short';
 }
 
 /** The repo cap in one line: the default, its source and any per-repository settings. */
@@ -1539,8 +1539,9 @@ async function main() {
         // A capacity deferral keeps the ticket while it waits. A tripped crash
         // breaker needs an operator, and a deferral past the capacity wait
         // cannot resolve: both give up as INDETERMINATE (exit 2).
-        capSince = r.capacity ? (capSince === null ? Date.now() : capSince) : null;
-        const capStuck = r.capacity && (r.capacity.breaker || Date.now() - capSince >= cap.waitMs(env));
+        // The quiet switch is a person's wish, not a shortage, so its wait has no limit.
+        capSince = r.capacity && !r.capacity.quiet ? (capSince === null ? Date.now() : capSince) : null;
+        const capStuck = capSince !== null && (r.capacity.breaker || Date.now() - capSince >= cap.waitMs(env));
         if (capStuck) {
             leaveQueues(lockPaths, pid);
             console.error(`${TAG} gave up, INDETERMINATE: capacity admission deferred this gate for ${Math.round((Date.now() - capSince) / 1000)} s: ${r.capacity.why}; ticket removed, lock NOT taken`);
