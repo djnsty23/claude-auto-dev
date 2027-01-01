@@ -666,7 +666,10 @@ function harvestComponents(opt) {
             // the element is that declares it.
             if (el === de || el === doc.body) continue;
             var r = el.getBoundingClientRect();
-            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) add(getComputedStyle(el));
+            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+                if (/^(img|video|canvas|svg|iframe|object|embed)$/i.test(el.tagName)) picture = true;
+                else add(getComputedStyle(el));
+            }
             else {
                 // Hit outside its own box: by a pseudo-element or a backdrop.
                 ['::before', '::after', '::backdrop'].forEach(function (w) {
@@ -929,18 +932,20 @@ function harvestComponents(opt) {
     var BAR = 'header,footer,[role=banner],[role=contentinfo]';
     var sx = window.scrollX;
     var sy = window.scrollY;
-    var asked = 0;
+    var wanted = [];
     index.forEach(function (n, el) {
         var rec = recs[n];
-        if (!rec.vis || rec.box.l <= 20 || vw - rec.box.r <= 20 || asked >= 40) return;
+        if (!rec.vis || rec.box.l <= 20 || vw - rec.box.r <= 20) return;
         if (!(rec.bg > 0 || rec.img || rec.bw[0] || rec.bw[2] || rec.vis.shadow)) return;
         for (var host = el, d = 0; host && d < 4; host = host.parentElement, d++) {
             if (host.matches(BAR) || /fixed|sticky/.test(getComputedStyle(host).position)) break;
         }
         if (!host || d === 4) return;
-        asked++;
-        rec.vis.ends = endsOf(el, host);
+        wanted.push({ rec: rec, el: el, host: host, first: host.matches(BAR) ? 0 : 1 });
     });
+    // Headers and footers first: a long list has a sticky heading per letter.
+    wanted.sort(function (a, b) { return a.first - b.first; });
+    wanted.slice(0, 40).forEach(function (w) { w.rec.vis.ends = endsOf(w.el, w.host); });
     if (window.scrollX !== sx || window.scrollY !== sy) window.scrollTo({ left: sx, top: sy, behavior: 'instant' });
     return {
         schema: 'autodev.components/1',

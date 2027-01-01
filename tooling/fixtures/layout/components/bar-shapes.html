@@ -27,7 +27,12 @@
     'pseudo-translate': ['header{background:#eee;position:relative}header::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;transform:translateX(-50%);background:#eee;z-index:-1}', head + text],
     'pseudo-other-colour': ['header{background:#eee;position:relative}header::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;margin-left:-50vw;background:#ccd;z-index:-1}', head + text],
     'child-layer': ['header{background:#eee;position:relative}.bg{position:absolute;inset:0 calc(50% - 50vw);background:#dde;z-index:-1}', '<header class="cap row"><div class="bg"></div>' + nav + '</header>' + text],
+    // It goes on, and the styles under the pointer do not say so.
+    'click-through': ['header{background:#eee;position:relative}header::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;transform:translateX(-50%);background:#eee;z-index:-1;pointer-events:none}', head + text],
+    'border-image': ['footer{background:#223;color:#fff;padding:40px;border-image:conic-gradient(#223 0 0) fill 0//0 100vw}', text + foot],
     // The page is not white where the bar ends.
+    'picture-layer': ['body{color:#eee}.page{position:fixed;inset:0;z-index:-1;width:100%;height:100%;object-fit:cover}header{background:rgba(11,11,18,.9);position:sticky;top:0}', '<img class="page" alt="" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'10\' height=\'10\'%3E%3Crect width=\'10\' height=\'10\' fill=\'%230b0b12\'/%3E%3C/svg%3E">' + head + text],
+    'boxed-picture': ['body{background:#ddd}.page{max-width:1200px;margin:0 auto;background:#fff}header{background:#223;color:#fff}.hero{height:400px;background:linear-gradient(red,blue)}', '<div class="page"><header class="row">' + nav + '</header><div class="hero"></div><p class="text">Words</p></div>'],
     'body-gradient': ['body{background:linear-gradient(#0b0b12,#12121c);color:#eee;min-height:100vh}header{background:#0b0b12;position:sticky;top:0}', head + text],
     'fixed-layer': ['body{color:#eee}.page{position:fixed;inset:0;z-index:-1;background:#0b0b12}header{background:rgba(11,11,18,.9);position:sticky;top:0}', '<div class="page"></div>' + head + text],
     'scheme-dark': ['html{color-scheme:dark}body{background:none;color:#eee}header{background:#121212}', head + text],
@@ -40,6 +45,9 @@
     'table-head': ['.r{display:grid;grid-template-columns:1fr 1fr;height:44px}.h{position:sticky;top:0;background:#eee}', '<div class="cap" role="table"><div role="row" class="r h"><span>Id</span><span>Name</span></div><div role="row" class="r"><span>1</span><span>Ann</span></div></div>'],
     'save-bar': ['.s{position:sticky;bottom:0;background:#eee}', '<form class="cap"><h1>Settings</h1><div class="s row"><span>Unsaved</span><button>Save</button></div></form>'],
     'middle-column': ['.g{display:grid;grid-template-columns:1fr minmax(0,1000px) 1fr}aside{padding:24px}.top{position:sticky;top:0;background:#eee}', '<div class="g"><aside><p>Inbox</p></aside><div><div class="top row"><h1>Feed</h1><a href="#">New</a></div><p class="text">Posts</p></div><aside><p>Trends</p></aside></div>'],
+    'list-in-div': ['.s{position:sticky;top:0;background:#eee;padding:4px 16px}', '<div class="cap"><h1>Directory</h1><div><h2 class="s">A</h2><p>Ann</p></div></div>'],
+    'fixed-sides': ['.l,.r{position:fixed;top:0;bottom:0;padding:16px;background:#fff}.l{left:0;width:260px;border-right:1px solid #999}.r{right:0;width:300px;border-left:1px solid #999}.m{margin:0 300px 0 260px}.top{position:sticky;top:0;background:#fff;border-bottom:1px solid #999}', '<div class="l"><p>Library</p></div><div class="m"><div class="top row">' + nav + '</div><p class="text">Words</p></div><div class="r"><p>Members</p></div>'],
+    'many-headings': ['.s{position:sticky;top:0;background:#eee}footer{background:#223;color:#fff;padding:40px}', '<main class="cap"><h1>Directory</h1>' + new Array(51).join('<div><h2 class="s">A</h2><p>Ann</p></div>') + '</main>' + foot],
     // Floating on purpose, with square corners.
     'float-head': ['.page{background:#f3f4f6;padding-top:24px}header{background:#fff;box-shadow:0 4px 12px rgba(0,0,0,.15)}', '<div class="page">' + head + text + '</div>'],
     'float-foot': ['.page{background:#f3f4f6;padding-bottom:32px}footer{background:#fff;border-radius:4px;padding:32px}', '<div class="page">' + text + foot + '</div>'],

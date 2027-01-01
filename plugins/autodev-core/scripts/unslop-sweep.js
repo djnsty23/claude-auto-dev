@@ -46,6 +46,7 @@ const CHECKS = require('./layout-checks.js');
 const PROBE = require('./layout-probe.js');
 const SLIDERS = require('./slider-drift.js');
 const OVERLAYS = require('./overlay-reach.js');
+const PIXELS = require('./bar-pixels.js');
 
 // The last one is a wide desktop window: a container capped at 1440 or 1920 only
 // shows its edges there.
@@ -302,8 +303,11 @@ function scoreOf(result, extra) {
         menuPanels: result.counts && result.counts.overlays ? result.counts.overlays.panels : null,
         // Whether the window was wide enough to ask for page bars.
         barsAsked: !!(result.counts && result.counts.components && result.counts.components.cutBar != null),
-        // Whether this run moved sliders and opened menus here.
-        drove: !!(result.counts && (result.counts.sliders || result.counts.overlays)),
+        // Page bars that nobody could judge. One that moves in here was not fixed.
+        barsUnseen: (result.counts && result.counts.components && result.counts.components.exempt && result.counts.components.exempt.barUnseen) || 0,
+        // Whether this run moved the sliders here, and opened the menus.
+        slid: !!(result.counts && result.counts.sliders),
+        opened: !!(result.counts && result.counts.overlays),
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
         ooc,
@@ -481,19 +485,19 @@ function compareScorecards(before, after, target) {
             delete aRules['OVERLAY-UNREACHABLE'];
         }
         const bRules = Object.assign({}, b.rules);
-        // The same for page bars, and for sliders at a width where only one of
-        // the two runs moved them: neither a fix nor a new fault.
-        if (!b.barsAsked && aRules['CUT-BAR'] != null) {
-            unmeasured.push({ key: `${k} CUT-BAR`, before: 'not measured', after: aRules['CUT-BAR'] });
-            delete aRules['CUT-BAR'];
-        }
-        if (b.drove !== false && a.drove === false && bRules['SLIDER-DRIFT'] != null) {
-            unmeasured.push({ key: `${k} SLIDER-DRIFT`, before: bRules['SLIDER-DRIFT'], after: 'not measured' });
-            delete bRules['SLIDER-DRIFT'];
-        }
-        if (b.drove !== false && a.drove === false && bRules['OVERLAY-UNREACHABLE'] != null) {
-            unmeasured.push({ key: `${k} OVERLAY-UNREACHABLE`, before: bRules['OVERLAY-UNREACHABLE'], after: 'not measured' });
-            delete bRules['OVERLAY-UNREACHABLE'];
+        // The same for whatever only one of the two runs measured at this width:
+        // neither a fix nor a new fault. A scorecard from before these fields
+        // had moved the sliders and opened the menus, and knew no page bars.
+        const both = {
+            'CUT-BAR': !!b.barsAsked && !!a.barsAsked && !((a.barsUnseen || 0) > (b.barsUnseen || 0) && (aRules['CUT-BAR'] || 0) < (bRules['CUT-BAR'] || 0)),
+            'SLIDER-DRIFT': b.slid !== false && a.slid !== false,
+            'OVERLAY-UNREACHABLE': b.opened !== false && a.opened !== false,
+        };
+        for (const code of Object.keys(both)) {
+            if (both[code] || (aRules[code] == null && bRules[code] == null)) continue;
+            unmeasured.push({ key: `${k} ${code}`, before: bRules[code] == null ? 'none or not measured' : bRules[code], after: aRules[code] == null ? 'none or not measured' : aRules[code] });
+            delete aRules[code];
+            delete bRules[code];
         }
         const tb = sumRules(bRules, t.codes);
         const ta = sumRules(aRules, t.codes);
@@ -721,6 +725,11 @@ async function capture(page, url, width, opts) {
     const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: o.timeoutMs || 60000 });
     await settle(page);
     const snapshot = await page.evaluate(PROBE.probeSource({ requestedWidth: width, label: o.label || null }));
+    const parts = snapshot && snapshot.components && snapshot.components.elements;
+    if (parts) {
+        const fires = CHECKS.pageBars(parts, CHECKS.DEFAULTS, snapshot.viewport.clientWidth, snapshot.viewport.clientHeight).filter((b) => b.fires);
+        await PIXELS.lookAtBars(page, parts, fires);
+    }
     let axe = null;
     let axeById = null;
     if (o.axeSource) {
@@ -1058,6 +1067,8 @@ function printReport(data, opts) {
         lines.push(`  ${w}: ${oc.length ? ['found', 'refused', 'opened', 'panels', 'noPanel', 'skipped', 'unmeasured', 'unreachable'].map(sum).join(' / ') : 'not run'} over ${oc.length} of ${at.length} captures`);
     }
     if (!panels) lines.push('  NO PANEL WAS JUDGED: OVERLAY-UNREACHABLE says nothing about this site, which is not a pass');
+    const unseen = measured.reduce((n, c) => n + ((c.result.counts && c.result.counts.components && c.result.counts.components.exempt && c.result.counts.components.exempt.barUnseen) || 0), 0);
+    if (unseen) lines.push('', `${unseen} page bar(s) NOT JUDGED by CUT-BAR: one ends over a picture, or was covered. Look at the 2200 screenshot.`);
     const rows = rankFindings(caps);
     lines.push('');
     lines.push(`top ${Math.min(o.top || 10, rows.length)} of ${rows.length} distinct findings (rule x selector), ranked by weight x captures:`);
