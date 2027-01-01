@@ -214,6 +214,7 @@ async function join() {
         // Told first: if this cannot be written, the name stays where it is.
         await write({ from: name, to: 'all', kind: 'ping', text: `Another session speaks as ${name} from now on. What it says does not come from the one before.` });
         writeWhole(path.join(THREADS, replaced), JSON.stringify({ lost: name }));
+        unwatched(name);
     }
     writeWhole(path.join(THREADS, `${session}.json`), JSON.stringify({ name, project: arg('--project') || null, desktop: arg('--desktop') || null, joined: new Date().toISOString() }));
     // Only what is written from now on is news. Older entries can be looked up.
@@ -223,7 +224,9 @@ async function join() {
 
 function leave() {
     const s = mySession();
+    const t = thread(s);
     for (const f of [path.join(THREADS, `${s}.json`), cursorFile(s)]) fs.rmSync(f, { force: true });
+    if (t && NAME.test(t.name || '')) unwatched(t.name);
     console.log('left the shared log');
 }
 
@@ -477,6 +480,12 @@ function waiting() {
     if (!open.length) console.log('nobody waits');
 }
 
+/** Takes away the sign that somebody watches for `name`, or only the one `pid` left. */
+function unwatched(name, pid) {
+    const beat = path.join(STATE, `${name}.watch`);
+    try { if (pid === undefined || fs.readFileSync(beat, 'utf8') === String(pid)) fs.rmSync(beat, { force: true }); } catch { /* none there */ }
+}
+
 /** Under Monitor. The first urgent entry at once, later ones within ten minutes together. */
 function watchLog(me) {
     if (!NAME.test(me || '')) throw new Error('log watch <name>');
@@ -490,9 +499,18 @@ function watchLog(me) {
     let last = -Infinity;
     let timer = null;
     const tick = () => {
-        // The name went to another session: a watcher that stayed would take its calls.
-        const now = record(session);
-        if (now && now.lost) { console.log(lostLine(now.lost)); clearInterval(timer); return; }
+        // Only the session that holds the name watches for it: one that stayed would take the calls of its successor.
+        let now;
+        try { now = JSON.parse(fs.readFileSync(path.join(THREADS, `${session}.json`), 'utf8')); } catch (e) {
+            if (e.code !== 'ENOENT') return; // busy or half written: the next look decides
+            now = {};
+        }
+        if (!now || now.name !== me) {
+            clearInterval(timer);
+            unwatched(me, process.pid);
+            console.log(now && now.lost ? lostLine(now.lost) : `[shared log] This session is no longer ${me} in the log, so its watcher ends.`);
+            return;
+        }
         try {
             fs.writeFileSync(beat, String(process.pid));
             if (Date.now() - last < gap) return;
