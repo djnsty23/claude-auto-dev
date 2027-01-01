@@ -619,10 +619,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         const at = [];
         for (let e = el; e; e = e.assignedSlot || e.parentElement || e.getRootNode().host) at.push([e, e.scrollLeft, e.scrollTop]);
         const hush = window.__qaPlaytestHush;
-        if (hush) {
-            hush.now++;
-            requestAnimationFrame(() => requestAnimationFrame(() => { hush.now--; }));
-        }
+        if (hush) hush.twoFrames();
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
         const again = hitBox(el);
         for (const [e, left, top] of at) if (e.scrollLeft !== left || e.scrollTop !== top) e.scrollTo({ left, top, behavior: 'instant' });
@@ -706,6 +703,8 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
 const tapLimit = (probeCfg) => (Number.isFinite(probeCfg.minTapPx) ? probeCfg.minTapPx : 44);
 
 async function runDomQualityProbes(page, vp, probeCfg) {
+    // Measuring scrolls, and that would cut a smooth scroll short.
+    await askPage(() => page.evaluate(() => window.__qaPlaytestHush && window.__qaPlaytestHush.scrollEnds()));
     return askPage(() => page.evaluate(readPageLayout, {
         vw: vp.width,
         overlaySelectors: probeCfg.overlaySelectors || ['[role="status"]', '[role="alert"]', '[role="banner"]', '[aria-live]'],
@@ -763,9 +762,20 @@ async function guardPopups(ctx, mainPage, onPopup) {
 
 /** Runs in the page before its own scripts, so this listener is the first: it keeps a scroll made to measure from the page. */
 function hushScroll() {
-    const hush = { now: 0 };
+    // Taken now: a page can replace these two later.
+    const frame = window.requestAnimationFrame.bind(window), later = window.setTimeout.bind(window);
+    const nap = (ms) => new Promise((ok) => later(ok, ms));
+    let now = 0, last = -Infinity;
+    const hush = {
+        twoFrames() { now++; frame(() => frame(() => { now--; })); },
+        /** Waits, at most 2 s, until a scroll of the page's own has ended. */
+        async scrollEnds() {
+            await nap(50);
+            for (const end = performance.now() + 2000; performance.now() < end && performance.now() - last < 100;) await nap(20);
+        },
+    };
     Object.defineProperty(window, '__qaPlaytestHush', { value: hush });
-    for (const type of ['scroll', 'scrollend']) window.addEventListener(type, (e) => { if (hush.now) e.stopImmediatePropagation(); }, { capture: true, passive: true });
+    for (const type of ['scroll', 'scrollend']) window.addEventListener(type, (e) => { if (now) e.stopImmediatePropagation(); else last = performance.now(); }, { capture: true, passive: true });
 }
 
 /** In the page, before its own scripts: seed storage on the local page only, never in a frame of another host. */
