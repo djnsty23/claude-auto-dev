@@ -193,10 +193,11 @@ async function live() {
     // The name keeps it out of reach of other guards on this machine, which would take the credit.
     const loud = path.join(folder, 'MiniWebKit.exe');
     fs.copyFileSync(process.execPath, loud);
-    // busy.js PIDFILE SECONDS [CHILD-PIDFILE LEAVE-MS]: busy, ends by itself. With a child it starts one and leaves.
+    // busy.js PIDFILE SECONDS [CHILD-PIDFILE GO-FILE [PROGRAM]]: busy, ends by itself. Once GO-FILE exists it starts a
+    // child and leaves, or stays when the child is another PROGRAM.
     const busy = path.join(tmp, 'busy.js');
-    fs.writeFileSync(busy, "const fs=require('fs'),[,,pid,sec,child,leave]=process.argv;fs.writeFileSync(pid,String(process.pid));const e=Date.now()+sec*1000;" +
-        "if(child)setTimeout(()=>{require('child_process').spawn(process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();process.exit()},Number(leave));" +
+    fs.writeFileSync(busy, "const fs=require('fs'),[,,pid,sec,child,go,other]=process.argv;fs.writeFileSync(pid,String(process.pid));const e=Date.now()+sec*1000;" +
+        "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
         'const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60);else process.exit()};f();');
     const started = [];
     const pidOf = async (f) => { await until(15000, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
@@ -240,10 +241,12 @@ async function live() {
         check('and keeps it while he looks at a chat', pr(a) === normal, pr(a));
 
         const child = path.join(tmp, 'child.pid');
-        const parent = await ours(node, '60', child, '6000');
-        check('a parent is lowered', await until(5000, () => pr(parent) === LOW), pr(parent));
+        const leave = path.join(tmp, 'leave');
+        const parent = await ours(node, '60', child, leave);
+        check('a parent is lowered', await until(20000, () => pr(parent) === LOW), pr(parent));
+        fs.writeFileSync(leave, '');
         const c = await pidOf(child);
-        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(5000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent)]);
+        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(20000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent)]);
         await sleep(2500);
         fs.unlinkSync(sw(d));
         check('when the switch is gone the child gets a normal priority too', await until(10000, () => pr(c) === normal), pr(c));
@@ -261,6 +264,24 @@ async function live() {
         check('control: a watcher that is ended leaves the program lowered', pr(last) === LOW, pr(last));
         spawnSync(exe, ['--state', d, ...reach, '--restore'], { windowsHide: true, timeout: 20000 });
         check('the removal step of the installer gives it back while the switch is on', pr(last) === normal && has(d), pr(last));
+
+        // A store game in front without real input: played when he started it, a test when the fleet did.
+        const shop = path.join(mine, 'steamapps', 'common', 'G');
+        fs.mkdirSync(shop, { recursive: true });
+        const game = path.join(shop, 'game.exe');
+        fs.copyFileSync(process.execPath, game);
+        const inFront = async (pid) => {
+            const s = state();
+            const f = path.join(s, 'front.txt');
+            fs.writeFileSync(f, `${pid} 0`);
+            spawnSync(exe, ['--state', s, ...reach, '--front', f, '--seconds', '7'], { windowsHide: true, timeout: 40000 });
+            return has(s);
+        };
+        const tested = path.join(tmp, 'tested.pid');
+        fs.writeFileSync(path.join(tmp, 'start'), '');
+        await ours(node, '60', tested, path.join(tmp, 'start'), game);
+        check('a store game the fleet started for a test is not play', !(await inFront(await pidOf(tested))));
+        check('control: the same game, started by him, is', await inFront(await his(game)));
 
         const d2 = state();
         fs.writeFileSync(sw(d2), 'by hand');

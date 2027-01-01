@@ -414,7 +414,12 @@ static class PlayWatch
         // In its first moments a program's memory is not ready to read, so the answer no is asked again.
         if (p.Tries < 3 && p.Pid > 4) { p.Tries++; if (HasSession(p.Pid)) return p.Ours = true; }
         var up = ParentOf(p);
-        for (int i = 0; up != null && i < 30; i++, up = ParentOf(up)) if (up.Ours) return p.Ours = true;
+        for (int i = 0; up != null && i < 30; i++, up = ParentOf(up))
+        {
+            // Parents are asked too, so a store game the fleet starts for a test is known without opening the game.
+            if (!up.Ours && up.Tries < 3 && up.Pid > 4 && !His.IsMatch(up.Name) && !(games.Is(Full(up)) && !games.Own(up.Path))) { up.Tries++; up.Ours = HasSession(up.Pid); }
+            if (up.Ours) return p.Ours = true;
+        }
         return false;
     }
 
