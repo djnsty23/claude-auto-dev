@@ -36,8 +36,10 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   if (m.id === undefined) return;
   if (m.method === 'initialize') return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, serverInfo: { name: 'fake', version: '1' }, capabilities: { tools: {}, ...(full ? { prompts: {}, resources: {}, logging: {} } : {}) } } }), Number(env.FAKE_SLOW || 0));
   if (full && m.method === 'prompts/list') return out({ jsonrpc: '2.0', id: m.id, result: { prompts: [{ name: 'p' + tools.length }] } });
+  if (full && env.FAKE_PAGED === '1' && m.method === 'resources/list') { const c = (m.params || {}).cursor; return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, ...(c && c !== 'p' + process.pid ? { error: { code: -32602, message: 'unknown cursor' } } : { result: { resources: [], ...(c ? {} : { nextCursor: 'p' + process.pid }) } }) }), 150); }
   if (full && m.method === 'resources/list') return out({ jsonrpc: '2.0', id: m.id, result: { resources: [] } });
   if (full && m.method === 'logging/setLevel') return out({ jsonrpc: '2.0', id: m.id, result: {} });
+  if (m.method === 'tools/list' && env.FAKE_MUTE === '1') return;
   if (m.method === 'tools/list') return out({ jsonrpc: '2.0', id: m.id, result: { tools } });
   if (m.method === 'tools/call' && m.params.name === 'crash') process.exit(3);
   if (m.method === 'tools/call' && m.params.name === 'hang') return;
@@ -261,6 +263,8 @@ const cases = {
             check(`probe (${primed ? 'saved' : 'first'}): it starts nothing`, f.pids().length === base, f.pids());
             await s.open();
             await s.ask('tools/list');
+    await s.ask('server/discover');
+            await sleep(200);
             check(`probe (${primed ? 'saved' : 'first'}): starts after the handshake`, f.pids().length === 1, f.pids());
             check(`probe (${primed ? 'saved' : 'first'}): it still leaves with the client`, await s.close() === 0);
         }
@@ -301,6 +305,38 @@ const cases = {
         check('old file: the server leaves again', await until(() => f.pids().length === 2 && !alive(f.pids()[1])), f.pids());
         const t = session(f); await t.open(); const l = await t.ask('tools/list'); await t.close(); await s.close();
         check('old file: the next session has the new list without a start', l.result && l.result.tools.length === 2 && f.pids().length === 2, f.pids());
+    },
+    async 'half refresh'() {
+        const f = fixture();
+        await prime(f);
+        const file = path.join(f.cache, 'fake.v1.json');
+        const old = new Date(Date.now() - 25 * 3600000);
+        fs.utimesSync(file, old, old);
+        const s = session(f, { env: { FAKE_MUTE: '1' } });
+        await s.open();
+        await until(() => f.heard().filter((m) => m === 'tools/list').length === 2);
+        await sleep(300);
+        const age = Date.now() - fs.statSync(file).mtimeMs;
+        check('half refresh: a server that gives no list leaves the file old', age > 23 * 3600000, age);
+        await s.close();
+    },
+    async 'paged list'() {
+        const f = fixture();
+        const o = { env: { FAKE_FULL: '1', FAKE_PAGED: '1' } };
+        await prime(f, o);
+        const s = session(f, o);
+        await s.open();
+        // A list in pages is never saved, so this request starts the server, which then has nothing else to do.
+        const mine = s.post('resources/list');
+        const end = Date.now() + 15000;
+        while (Date.now() < end && !s.got.some((m) => m.id === mine)) await sleep(50);
+        const r = s.got.find((m) => m.id === mine);
+        check('paged list: a list that is not in the file is answered', r && r.result && r.result.nextCursor, r);
+        await sleep(300);
+        const two = await s.ask('resources/list', { cursor: r && r.result && r.result.nextCursor });
+        check('paged list: the next page comes from the same server', !!two.result && f.pids().length === 2, two);
+        await s.close();
+        check('paged list: the server leaves with the session', await until(() => f.pids().every((p) => !alive(p))), f.pids());
     },
     async 'odd lines'() {
         const f = fixture();

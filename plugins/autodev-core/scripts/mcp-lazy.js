@@ -90,7 +90,9 @@ function resolveCommand(command) {
 
 /** One digest over the command, every argument, and size and date of those that are files. */
 function fingerprint(command, args) {
-    const seen = [resolveCommand(command), ...args].map((p) => {
+    const program = resolveCommand(command);
+    // Windows finds one file under many spellings, and two sessions can hold PATH in different letter cases.
+    const seen = [process.platform === 'win32' ? program.toLowerCase() : program, ...args].map((p) => {
         try {
             const st = fs.statSync(p);
             return st.isFile() ? [p, st.size, Math.trunc(st.mtimeMs)] : [p];
@@ -130,6 +132,7 @@ function run(opts) {
     let closing = false;
     let idleTimer = null;
     let serial = 0;
+    let listed = false;     // the running server gave its tool list
     let used = false;       // the client needed the real server, so it is not only here for a refresh
     let level = null;       // the last logging/setLevel, which a later server has to hear again
     const waiting = new Map(); // id -> method, requests the real server has not answered
@@ -159,7 +162,8 @@ function run(opts) {
     }
 
     function store() {
-        if (!fresh || !fresh.initialize || !fresh.lists['tools/list']) return;
+        // A late start carries the old lists, and its handshake alone must not make the old file look new.
+        if (!fresh || !fresh.initialize || !fresh.lists['tools/list'] || !listed) return;
         const temp = `${file}.${process.pid}.tmp`;
         try {
             fs.mkdirSync(opts.cacheDir, { recursive: true });
@@ -171,6 +175,7 @@ function run(opts) {
     }
 
     function keep(method, result) {
+        if (method === 'tools/list' && !result.nextCursor) listed = true;
         if (method === 'initialize') fresh.initialize = result;
         else if (LISTS.includes(method) && !result.nextCursor) fresh.lists[method] = result;
         else return;
@@ -237,7 +242,8 @@ function run(opts) {
 
     /** Ends a server that only came to refresh the file, and a --prime run, once the lists are in. */
     function settle() {
-        if (used || !ready || [...waiting.keys()].some((id) => String(id).startsWith(INTERNAL))) return;
+        // The client can be waiting too: a list that is not in the file started this server.
+        if (used || !ready || waiting.size || queue.length) return;
         if (opts.prime) leave();
         else stop(child);
     }
@@ -271,11 +277,13 @@ function run(opts) {
                     send({ jsonrpc: '2.0', method: `notifications/${KIND[method]}/list_changed` });
                 }
             }
-            settle();
         } else {
+            // The mark for the next page may mean something only to this process.
+            if (message.result && message.result.nextCursor) used = true;
             send(message);
             if (message.id === clientInit) { clientInit = null; becomeReady(); }
         }
+        settle();
         armIdle();
     }
 
@@ -290,6 +298,7 @@ function run(opts) {
             return false;
         }
         child = target;
+        listed = false;
         ready = false;
         target.stdin.on('error', () => { /* `exit` reports it */ });
         target.on('error', (e) => lost(target, `did not start (${e.code || 'error'})`));
@@ -307,7 +316,7 @@ function run(opts) {
 
     function fromClient(message) {
         if (message.method === 'ping' && !(child && ready)) { send({ jsonrpc: '2.0', id: message.id, result: {} }); return; }
-        if (!initParams && message.method !== 'initialize') {
+        if (message.method === 'server/discover' || (!initParams && message.method !== 'initialize')) {
             // Before the handshake there is nothing a server may be asked, and the client's probe must not start one.
             if (isRequest(message)) send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
             return;
@@ -349,7 +358,7 @@ function run(opts) {
         }
         // The server of this session said its own `initialized`, and a second one could confuse it.
         if (message.method === 'notifications/initialized' && saved) return;
-        if (isRequest(message)) used = true;
+        if (isRequest(message) && !LISTS.includes(message.method)) used = true;
         if (child && ready) { toServer(message); return; }
         // Without a server there is nobody to notify, and a new one gets its own handshake.
         if (!child && !isRequest(message)) return;
