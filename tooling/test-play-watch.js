@@ -208,7 +208,7 @@ async function live() {
     // child and leaves, or stays when the child is another PROGRAM.
     const busy = path.join(tmp, 'busy.js');
     fs.writeFileSync(busy, "const fs=require('fs'),[,,pid,sec,child,go,other]=process.argv;fs.writeFileSync(pid,String(process.pid));const e=Date.now()+sec*1000;" +
-        "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
+        "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'120'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
         'const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60);else process.exit()};f();');
     const started = [];
     const pidOf = async (f, ms = 15000) => { await until(ms, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
@@ -258,7 +258,7 @@ async function live() {
         fs.writeFileSync(leave, '');
         // It begins at the lowest priority: on a PC at full load it can take a while to get a turn.
         const c = await pidOf(child, 60000);
-        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(20000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent), c, parent, a, fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').slice(-700)]);
+        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(60000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent), c, parent, a, fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').slice(-700)]);
         await sleep(2500);
         fs.unlinkSync(sw(d));
         check('when the switch is gone the child gets a normal priority too', await until(10000, () => pr(c) === normal), pr(c));
