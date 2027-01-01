@@ -50,6 +50,15 @@ const OVERLAYS = require('./overlay-reach.js');
 // The last one is a wide desktop window: a container capped at 1440 or 1920 only
 // shows its edges there.
 const DEFAULT_WIDTHS = [390, 414, 1280, 2200];
+/**
+ * Are sliders and menus driven at this width? They are most of a capture's
+ * time, and a window of 2200 or more shows the same desktop controls as a
+ * narrower one, so with both swept only the narrower one drives them. Swept on
+ * its own, the wide window does. The report prints "not run" where skipped.
+ */
+function drivesControls(width, views) {
+    return width < 2200 || !views.some((v) => v.width >= 1024 && v.width < 2200);
+}
 const DEFAULT_HEIGHT = 844;
 // Phone heights with Safari's bars showing. A menu that fits 844 can run off these.
 const SHORT_VIEWPORTS = ['390x664', '414x736'];
@@ -831,6 +840,7 @@ async function sweep(args) {
             for (const { key, width, height } of views) {
                 // Carried on a capture only at a short height, so a plain width reads as before.
                 const short = key === width ? {} : { viewport: key };
+                const drives = drivesControls(width, views);
                 const ctx = await browser.newContext(contextOptions(width, height));
                 if (initStorage) {
                     await ctx.addInitScript((kv) => { try { for (const k of Object.keys(kv)) localStorage.setItem(k, kv[k]); } catch (e) { /* storage blocked */ } }, initStorage);
@@ -860,7 +870,7 @@ async function sweep(args) {
                         const url = new URL(r.path, base);
                         // "//other.host/x" in a sitemap is a path to parse and a host to visit.
                         if (url.host !== new URL(base).host) throw new Error(`not opened, it leaves the site for ${url.host}`);
-                        cap = await capture(page, url.href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'], overlays: !args['no-overlays'] });
+                        cap = await capture(page, url.href, width, { label, axeSource, shotPath, sliders: !args['no-sliders'] && drives, overlays: !args['no-overlays'] && drives });
                     } catch (e) {
                         captures.push({ route: r.path, state: st.name, width, ...short, label, result: { status: 'UNMEASURED', reason: 'capture failed: ' + String(e.message || e).split('\n')[0], findings: [] } });
                         log(`  ${label}: capture failed`);

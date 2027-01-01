@@ -59,6 +59,11 @@ finding, and overridable on `rendered-layout-gate.js` as `--<name> <n>`.
 | `OVERLAY-UNREACHABLE` | a menu, drawer, sheet or dropdown is opened and its first or last item cannot be scrolled on screen and tapped | cut by > `overlayTolPx` 2, or covered. Triggers, opened and judged panels are printed per viewport, and no panel judged is not a pass. `--no-overlays` skips it |
 | `DOC-SCROLL`, `OVERFLOW-CULPRIT`, `CLIPPED-TEXT`, `TEXT-OCCLUDED` | the existing overflow and occlusion checks | see `rendered-layout-gate.js --how` |
 
+Sliders and menus are driven at 390, 414, 1280 and the two short heights. The
+2200 window measures the page and skips them, because it shows the same desktop
+controls and driving them is most of a capture's time. Swept as the only desktop
+width, it drives them too.
+
 Correct shapes that look like defects are exempt and **counted**: a segmented
 button group (consistent, or with one selected segment joined by square corners), a pill or avatar (radius), a centred accent
 (narrow), a progress fill (track), a horizontal rail, a full-bleed band, a link

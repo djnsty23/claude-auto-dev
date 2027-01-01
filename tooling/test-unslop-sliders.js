@@ -330,6 +330,19 @@ module.exports = { chromium: { launch: async () => ({
     check('sweep report: SLIDER-DRIFT has its own row, judged on both captures', /SLIDER-DRIFT\s+0\s+0\s+2/.test(rep.stdout), rep.stdout.slice(0, 1500));
     const res2 = await SWEEP.sweep({ base: 'http://localhost:3999', out: path.join(tmp, 'sweep2'), 'routes-file': list, playwright: fake, 'no-axe': true, 'no-sliders': true, quiet: true, widths: '390' });
     check('sweep --no-sliders: the slider leg reads n/a, not 0', res2.captures[0].result.counts.sliders === null, res2.captures[0].result.counts.sliders);
+    // A wide window repeats the desktop controls, so it drives them only when no
+    // narrower desktop width does. It is still measured, and says "not run".
+    const legs = async (widths) => {
+        const dir = path.join(tmp, 'wide-' + widths.replace(/,/g, '-'));
+        const r = await SWEEP.sweep({ base: 'http://localhost:3999', out: dir, 'routes-file': list, playwright: fake, 'no-axe': true, quiet: true, widths });
+        return { dir, by: r.captures.map((x) => `${x.width} ${x.result.status} ${x.result.counts.sliders ? 'sliders' : '-'} ${x.result.counts.overlays ? 'overlays' : '-'}`).join(' | ') };
+    };
+    const both = await legs('390,1280,2200');
+    check('sweep 390,1280,2200: 2200 is measured without driving the controls again', both.by === '390 MEASURED sliders overlays | 1280 MEASURED sliders overlays | 2200 MEASURED - -', both.by);
+    const wideRep = spawnSync(process.execPath, [SWEEP_CLI, 'report', both.dir], { encoding: 'utf8' }).stdout;
+    check('sweep report: the wide window reads "not run" for both, never 0', (wideRep.match(/2200: not run over 0 of 1 captures/g) || []).length === 2, wideRep.slice(-900));
+    const phone = await legs('390,2200');
+    check('sweep 390,2200: with no other desktop width, 2200 drives them', phone.by === '390 MEASURED sliders overlays | 2200 MEASURED sliders overlays', phone.by);
     check('RULE_WEIGHT ranks SLIDER-DRIFT', SWEEP.RULE_WEIGHT['SLIDER-DRIFT'] === 3);
 
     // capture(): the URL is read before the slider leg, and a leg that throws
