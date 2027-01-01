@@ -67,7 +67,7 @@ A plan names one route and the journeys to play on it. Journeys run in order in 
 | `checkTimer` | `selector`, `waitMs` |
 | `probeDom`, `screenshot` | none, or `name` |
 
-An assertion looks at every element its selector finds: `assertVisible` needs one that a person can see, `assertHidden` needs none, `assertText` needs one that can be seen and fits, and `checkTimer` reads the first that can be seen. It waits up to one second, or `waitMs`, for what it expects. `canvasClick` waits up to a second for its canvas to appear, and up to three more for a hidden one to show. `checkTimer` waits up to a second for its text.
+An assertion looks at every element its selector finds: `assertVisible` needs one that a person can see, `assertHidden` needs none, `assertText` needs one that can be seen and fits, and `checkTimer` reads the first that can be seen. Text that only a screen reader gets does not count, and neither does a section that fades in once someone scrolls to it. It waits up to one second, or `waitMs`, for what it expects. `canvasClick` waits up to a second for its canvas to appear, and up to three more for a hidden one to show. `checkTimer` waits up to a second for its text.
 
 Before a `checkDeadClick` click the page is watched for over a second, to learn what moves by itself. A dead click cannot be judged by the whole page while a clock or an animation runs on it. The run then says `INDETERMINATE` and exits 2. Set `watch` to the CSS selector of what that click should change. Some limits remain. Something that moves less often than once a second can still pass for an answer, and so can a one-off change that happens to follow the click, such as an attribute the control sets when it gets focus, or a class a field loses when the click takes the caret out of it. A control that only prints, plays a sound, copies text or writes to IndexedDB changes nothing the run can see, so click it without `checkDeadClick`.
 
@@ -83,7 +83,7 @@ What `run` checks on every viewport and journey:
 | `CLICK-FATIGUE` | Manual clicks in a journey exceed `budgetMaxClicks` |
 | `TIMER-STALL` | Active countdown or timer text stays unchanged over `waitMs` |
 | `ORPHAN-OVERLAY` | Transient pill, stop control, or modal stays visible after changing screen or mode |
-| `OVERLAY-COLLISION` | HUD elements or banners overlap, or two that float separately touch. A bar pinned over content that the page can scroll free does not count. Blocks that follow each other in the page do not count as touching |
+| `OVERLAY-COLLISION` | HUD elements or banners overlap, or two that float separately touch. A `position: fixed` bar over content that the page can scroll free does not count, a sticky one does. Blocks that follow each other in the page do not count as touching |
 | `ORPHAN-WRAP` | Heading or compact button strands a 1-2 character word on a trailing line |
 | `INVARIANT-VIOLATION` | Declared safety or data-isolation invariant fails after journeys or chaos fuzzing |
 | `CHAOS-CRASH` | Uncaught `pageerror` or unexpected console error at any time, once per distinct error |
