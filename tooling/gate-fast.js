@@ -92,6 +92,7 @@ const { createTail } = require('./gate-steps.js');
 const touchedSuites = require('./touched-suites.js');
 const coverageDiff = require('./coverage-diff.js');
 const suitePins = require('./suite-pins.js');
+const { heldBack } = require('../plugins/autodev-core/scripts/where-to-run.js');
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
@@ -200,6 +201,8 @@ const suiteEnv = () => {
     const env = { ...process.env };
     for (const k of LEAKY_ENV) delete env[k];
     if (!env.AUTODEV_LEDGER_DIR) env.AUTODEV_LEDGER_DIR = LEDGER_DIR;
+    // A game started on this machine must not turn a suite red: suites see no quiet switch but their own.
+    if (!env.AUTODEV_STATE_DIR) env.AUTODEV_STATE_DIR = path.join(LEDGER_DIR, 'state');
     return env;
 };
 const SUITE_CONCURRENCY = Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
@@ -444,6 +447,8 @@ async function main() {
         return;
     }
     if (has('--selftest')) { selftest(); return; }
+    const held = heldBack('the fast gate');
+    if (held) { console.error('gate:fast: ' + held); process.exitCode = 2; return; }
 
     const root = path.resolve(val('--root', path.join(__dirname, '..')));
     const steps = gateStepNames(root);

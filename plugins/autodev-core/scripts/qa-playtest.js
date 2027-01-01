@@ -29,6 +29,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { heldBack } = require(path.join(__dirname, 'where-to-run.js'));
 
 const DEFAULT_RUBRIC = path.join(__dirname, 'qa-playtest-rubric.json');
 // Rules a project adds. Beside the project, not in the plugin, whose folder is replaced by an update.
@@ -1473,6 +1474,8 @@ async function main(argv = process.argv.slice(2)) {
         return;
     }
     if (cmd === 'run') {
+        const held = heldBack('a browser playtest');
+        if (held) throw new Bail(2, held);
         await runPlaytest(args);
         return;
     }

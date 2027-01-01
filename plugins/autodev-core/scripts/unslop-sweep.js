@@ -47,6 +47,7 @@ const PROBE = require('./layout-probe.js');
 const SLIDERS = require('./slider-drift.js');
 const OVERLAYS = require('./overlay-reach.js');
 const PIXELS = require('./bar-pixels.js');
+const { heldBack } = require(path.join(__dirname, 'where-to-run.js'));
 
 // The last one is a wide desktop window: a container capped at 1440 or 1920 only
 // shows its edges there.
@@ -1202,6 +1203,8 @@ async function main(argv) {
         return 0;
     }
     if (cmd === 'sweep') {
+        const held = heldBack('a layout sweep');
+        if (held) { console.error(held); return 2; }
         const res = await sweep(args);
         const data = { meta: res.meta, captures: res.captures };
         console.log(printReport(data, { top: Number(args.top) || 10 }));

@@ -33,6 +33,11 @@
  * (`node capacity.js clear-breaker --class <cls>`), and every deferral names it.
  * An exit code alone never trips it and never diagnoses memory exhaustion.
  *
+ * QUIET. While the quiet switch is on (where-to-run.js: a person plays a game, or
+ * somebody set it by hand), gate, frontier and verify defer with `quiet: true`.
+ * That is no shortage: it starts no recovery samples, and the waiting loops do
+ * not count it toward AUTODEV_CAPACITY_WAIT_MS.
+ *
  * RESUME. After a deferral, a class is admitted again only after three
  * consecutive healthy samples at least 30 s apart. Every admit() call while the
  * class is recovering is a sample; an unhealthy one starts the count again.
@@ -74,9 +79,12 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const records = require(path.join(__dirname, 'gate-records.js'));
+const whereToRun = require(path.join(__dirname, 'where-to-run.js'));
 
 const GIB = 1024 * 1024 * 1024;
 const CLASSES = ['gate', 'worker', 'judge', 'frontier', 'archive', 'verify'];
+/** What the quiet switch holds back: the classes that load the processor. The others mostly wait for a model. */
+const QUIET_CLASSES = ['gate', 'frontier', 'verify'];
 
 // Default request sizes per class, in bytes. They start conservative and are
 // calibrated from observed peaks: once a class's peaks are measured, set
@@ -110,6 +118,8 @@ const DEFAULT_POLL_MS = 30000;
 function defaultBase(env = process.env) {
     return path.resolve(env.AUTODEV_GATE_LOCK_PATH || path.join(os.homedir(), '.claude', 'autodev', 'locks', 'full-gate.lock'));
 }
+/** The switch lives beside the locks directory, so a suite with its own lock has its own switch. */
+function quietDir(base, env = process.env) { return env.AUTODEV_STATE_DIR ? path.resolve(env.AUTODEV_STATE_DIR) : path.join(path.dirname(base), '..', 'state'); }
 function stem(base) { return /\.lock$/.test(base) ? base.replace(/\.lock$/, '') : base; }
 function ledgerPath(base) { return `${stem(base)}.capacity.json`; }
 function configPath(base, env = process.env) { return env.AUTODEV_CAPACITY_CONFIG ? path.resolve(env.AUTODEV_CAPACITY_CONFIG) : `${stem(base)}.capacity-config.json`; }
@@ -401,6 +411,11 @@ function admit(req, opts = {}) {
     if (isOff(env)) return { admitted: true, id: null, off: true, why: 'AUTODEV_CAPACITY=off: admitted without a reservation', probe: null };
     const base = opts.base || defaultBase(env);
     const now = opts.now || Date.now;
+    if (QUIET_CLASSES.includes(cls)) {
+        const q = whereToRun.quiet(quietDir(base, env), now());
+        // No recovery samples afterwards: the machine was never short, it was kept free.
+        if (q.on) return { admitted: false, quiet: true, why: `${q.why}, so nothing heavy starts on this machine. where-to-run.js says whether the Mac takes it`, probe: null };
+    }
     const isAlive = livenessFor(opts);
     const probeFn = opts.probe || ((p) => sample(p, env));
     const cfg = readConfig(base, env);
