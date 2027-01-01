@@ -298,15 +298,15 @@ async function main() {
     const entry = JSON.stringify({ id: 'x', t: new Date().toISOString(), from: 'one', to: 'three', kind: 'ping', text: 'y'.repeat(200) });
     fs.writeFileSync(path.join(f.root, 'log', `${new Date().toISOString().slice(0, 7)}.jsonl`), `${entry}\n`.repeat(40000));
     f.hook('two');
-    // Taken in turns, so a busy machine slows both the same.
+    // Taken in turns, and the fastest of each counts: a busy machine only ever adds time.
     const input = JSON.stringify({ session_id: f.ids.two, hook_event_name: 'PostToolUse' });
     const took = (args) => { const a = process.hrtime.bigint(); spawnSync(process.execPath, args, { env: f.env('two'), input, windowsHide: true }); return Number(process.hrtime.bigint() - a) / 1e6; };
     const bare = [];
     const hook = [];
     for (let i = 0; i < 21; i++) { bare.push(took(['-e', 'process.stdin.resume()'])); hook.push(took([CLI, 'log', 'hook'])); }
-    const mid = (t) => t.sort((a, b) => a - b)[10];
-    console.log(`        measured with 40,000 entries: ${mid(hook).toFixed(0)} ms, of which node itself ${mid(bare).toFixed(0)} ms`);
-    check('nothing unread: the hook takes less than twice what node needs to start', mid(hook) < 2 * mid(bare), [mid(hook), mid(bare)]);
+    const best = (t) => Math.min(...t);
+    console.log(`        measured with 40,000 entries: ${best(hook).toFixed(0)} ms, of which node itself ${best(bare).toFixed(0)} ms`);
+    check('nothing unread: the hook takes less than twice what node needs to start', best(hook) < 2 * best(bare), [best(hook), best(bare)]);
 
     console.log(`\n${pass} passed, ${fail} failed`);
     fs.rmSync(tmp, { recursive: true, force: true });
