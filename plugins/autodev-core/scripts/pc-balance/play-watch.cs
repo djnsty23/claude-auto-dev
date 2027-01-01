@@ -38,6 +38,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 // One look at the computer. Everything the rule may use is in here, so a file of looks can replay it.
 class Look
@@ -186,7 +187,9 @@ class Switch
 {
     public const string Mark = "<!-- set by play-watch -->";
     readonly string file, memo;
-    bool removedByHand;
+    string removedFor;        // the game during which somebody removed it
+    // The last answer that was certain. A file another program holds open says nothing new.
+    public string Known = "none";
     string mine;              // hash of what this program wrote, kept across a restart
     public Switch(string dir)
     {
@@ -196,14 +199,17 @@ class Switch
     }
     static string Hash(byte[] b) { using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(b)).Replace("-", ""); }
 
-    // "none", "play" (ours, unchanged) or "hand"
+    // "none", "play" (ours, unchanged), "hand", or "unknown" while the file cannot be read.
     public string State()
     {
-        try { return !File.Exists(file) ? "none" : mine != null && Hash(File.ReadAllBytes(file)) == mine ? "play" : "hand"; }
-        catch (FileNotFoundException) { return "none"; }
-        catch (IOException) { return "hand"; }
-        catch (UnauthorizedAccessException) { return "hand"; }
+        try { return Known = !File.Exists(file) ? "none" : mine != null && Hash(File.ReadAllBytes(file)) == mine ? "play" : "hand"; }
+        catch (FileNotFoundException) { return Known = "none"; }
+        catch (IOException) { return "unknown"; }
+        catch (UnauthorizedAccessException) { return "unknown"; }
     }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string f, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int what, ref byte value, int size);
 
     static string Text(string game)
     {
@@ -219,37 +225,47 @@ class Switch
     public string Apply(bool playing, bool started, string game)
     {
         string s = State();
+        if (s == "unknown") return null;       // the next look is seconds away
         if (playing)
         {
-            if (started) removedByHand = false;
+            if (started || game != removedFor) removedFor = null;
             if (s == "hand") { Forget(); return started ? "a switch set by hand is there and stays" : null; }
             if (s == "play") return null;
-            if (mine != null && !started) { Forget(); removedByHand = true; return "the switch was removed by hand, it stays off until this game is over"; }
-            if (removedByHand) return null;
+            if (mine != null && !started) { Forget(); removedFor = game; return "the switch was removed by hand, it stays off until this game is over"; }
+            if (removedFor != null) return null;
             var b = new UTF8Encoding(false).GetBytes(Text(game));
-            // The memo first: a stop between the two leaves no file that looks hand-set.
-            mine = Hash(b);
-            File.WriteAllText(memo, mine);
-            try { using (var f = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None)) f.Write(b, 0, b.Length); }
-            catch (IOException) { Forget(); return "somebody set the switch by hand at the same moment, it stays"; }
+            // Whole on the disk before it gets its name, so a stop leaves no half file that looks hand-set.
+            string h = Hash(b), part = file + ".new";
+            using (var f = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None)) { f.Write(b, 0, b.Length); f.Flush(true); }
+            File.WriteAllText(memo, h);
+            mine = h;
+            try { File.Move(part, file); }
+            catch (IOException)
+            {
+                Forget();
+                File.Delete(part);
+                if (File.Exists(file)) return "somebody set the switch by hand at the same moment, it stays";
+                throw;
+            }
             return "switch on";
         }
         if (mine == null) return null;
         if (s == "none") { Forget(); return "the switch was already gone"; }
         if (s == "hand") { Forget(); return "the switch was edited by hand, it stays"; }
-        // Held open without write access for others, so what is deleted is what was compared.
-        try
+        // Compared and deleted through one handle. While it is open nobody can write, rename or replace the file.
+        using (var h = CreateFile(file, 0x80010000, 1, IntPtr.Zero, 3, 0, IntPtr.Zero))
         {
-            using (var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            if (h.IsInvalid) return null;      // somebody has it open: the next look tries again
+            using (var f = new FileStream(h, FileAccess.Read))
             {
                 var b = new byte[f.Length];
                 int n = 0, r;
                 while (n < b.Length && (r = f.Read(b, n, b.Length - n)) > 0) n += r;
                 if (Hash(b) != mine) { Forget(); return "the switch was edited by hand, it stays"; }
-                File.Delete(file);
+                byte yes = 1;
+                if (!SetFileInformationByHandle(h, 4, ref yes, 1)) return null;
             }
         }
-        catch (IOException) { return null; }   // somebody has it open: the next look tries again
         Forget();
         return "switch off";
     }
@@ -288,7 +304,7 @@ static class PlayWatch
         public string Name, Path;
         public bool Asked, Ours;
     }
-    class Lowered { public int Pid; public long Created; public uint Was; public string Name; }
+    class Lowered { public int Pid; public long Created, Ended; public uint Was; public string Name; }
 
     static Dictionary<int, Proc> live = new Dictionary<int, Proc>();
     static List<Lowered> lowered = new List<Lowered>();
@@ -297,9 +313,12 @@ static class PlayWatch
     static string dir, log;
     static Config config;
     static Games games;
+    static string only;       // test: nothing outside this folder is lowered or ended
+    static string frontFile;  // test: "pid real" in place of the window in front
+    static long quietSince;   // when this quiet time began, as a file time
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
     // Programs he would notice slowing down. Playwright's own copies of a browser are not his.
-    static readonly Regex His = new Regex(@"^(claude|spotify|chrome|msedge|msedgewebview2|firefox|brave|whatsapp.*|discord|steam.*|explorer|obs64|logi.*|dwm|audiodg)\.exe$", RegexOptions.IgnoreCase);
+    static readonly Regex His = new Regex(@"^(claude|spotify|chrome|msedge|msedgewebview2|firefox|brave|whatsapp.*|discord|slack|teams|ms-teams|zoom|steam.*|explorer|obs64|logi.*|dwm|audiodg|code|cursor|devenv|windowsterminal|notepad|notepad\+\+)\.exe$", RegexOptions.IgnoreCase);
     static readonly Regex Loud = new Regex(@"\\ms-playwright\\webkit-\d+\\", RegexOptions.IgnoreCase);
 
     static List<Proc> Snapshot()
@@ -381,15 +400,26 @@ static class PlayWatch
         return p.Parent != 0 && live.TryGetValue(p.Parent, out up) && up.Created <= p.Created && up != p ? up : null;
     }
 
+    static string Full(Proc p)
+    {
+        if (!p.Asked) { p.Asked = true; p.Path = PathOf(p.Pid) ?? "\\" + p.Name; }
+        return p.Path;
+    }
+
     static bool Ours(Proc p)
     {
         if (p.Ours) return true;
+        // The memory of a store game is never opened: its protection could take that for an attack.
+        if (p.Tries < 3 && games.Is(Full(p)) && !games.Own(p.Path)) p.Tries = 3;
         // In its first moments a program's memory is not ready to read, so the answer no is asked again.
         if (p.Tries < 3 && p.Pid > 4) { p.Tries++; if (HasSession(p.Pid)) return p.Ours = true; }
         var up = ParentOf(p);
         for (int i = 0; up != null && i < 30; i++, up = ParentOf(up)) if (up.Ours) return p.Ours = true;
         return false;
     }
+
+    // Started by the fleet, and within reach of this run.
+    static bool Mine(Proc p) { return (only == null || Full(p).StartsWith(only, StringComparison.OrdinalIgnoreCase)) && Ours(p); }
 
     static void Update(double seconds)
     {
@@ -471,7 +501,10 @@ static class PlayWatch
             var s = new byte[16];
             try { if (XInputGetState(i, s) != 0) continue; } catch (DllNotFoundException) { return false; }
             uint p = BitConverter.ToUInt32(s, 0);
-            if (packets[i] != 0 && packets[i] != p) used = true;
+            // A worn stick moves a little by itself, so only a button, a trigger or a real push counts.
+            bool pushed = BitConverter.ToUInt16(s, 4) != 0 || s[6] > 40 || s[7] > 40;
+            for (int k = 8; k < 16; k += 2) if (Math.Abs((int)BitConverter.ToInt16(s, k)) > 9000) pushed = true;
+            if (pushed && packets[i] != 0 && packets[i] != p) used = true;
             packets[i] = p;
         }
         return used;
@@ -490,18 +523,22 @@ static class PlayWatch
         return ear.Real;
     }
 
-    static int frontPid;
+    static int frontPid, gamePid;
+    static long gameCreated;
+    // The game that is being played. It stays known while he looks at another window.
+    static void Played(Proc p) { gamePid = p.Pid; gameCreated = p.Created; }
     static Look See(double t)
     {
         var l = new Look { T = t };
         int pid;
-        GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        bool planted = frontFile != null, touched = false;
+        if (planted) { var w = File.ReadAllText(frontFile).Trim().Split(' '); pid = int.Parse(w[0], CultureInfo.InvariantCulture); touched = w[1] == "1"; }
+        else GetWindowThreadProcessId(GetForegroundWindow(), out pid);
         frontPid = pid;
-        Proc front;
+        Proc front = null;
         if (pid > 4 && live.TryGetValue(pid, out front))
         {
-            if (!front.Asked) { front.Asked = true; front.Path = PathOf(pid) ?? "\\" + front.Name; }
-            l.Front = front.Path;
+            l.Front = Full(front);
             l.Ours = Ours(front) || games.Own(front.Path);
         }
         var i = new LastInput { Size = 8 };
@@ -510,18 +547,18 @@ static class PlayWatch
         l.Full = SHQueryUserNotificationState(out state) == 0 && state == 3;
         if (l.Ours && !games.Excluded(l.Front))
         {
-            l.Gpu = Gpu(pid);
-            if (games.Is(l.Front) || l.Full || l.Gpu >= config.busyGpu) l.Real = RealInput(1000);
+            l.Gpu = planted ? 100 : Gpu(pid);
+            if (games.Is(l.Front) || l.Full || l.Gpu >= config.busyGpu) l.Real = planted ? touched : RealInput(1000);
+            if (l.Real) Played(front);
             return l;
         }
-        if (games.Is(l.Front)) return l;
+        if (games.Is(l.Front)) { Played(front); return l; }
         // A store game that is not in front: the one that uses the most processor.
         Proc back = null;
         foreach (var p in live.Values)
         {
             if (p.Cores < 0.05 || p.Pid <= 4) continue;
-            if (!p.Asked) { p.Asked = true; p.Path = PathOf(p.Pid) ?? "\\" + p.Name; }
-            if (games.Is(p.Path) && !games.Own(p.Path) && (back == null || p.Cores > back.Cores) && !Ours(p)) back = p;
+            if (games.Is(Full(p)) && !games.Own(p.Path) && (back == null || p.Cores > back.Cores) && !Ours(p)) back = p;
         }
         if (back != null) { l.Back = back.Path; l.BackGpu = Gpu(back.Pid); }
         else if (gpuPid != 0) Gpu(0);
@@ -537,10 +574,10 @@ static class PlayWatch
     static bool Same(IntPtr h, long created) { long c, e, k, u; return GetProcessTimes(h, out c, out e, out k, out u) && c == created; }
 
     // The game itself, what started it and what it started keep their priority, also when the fleet started it.
-    static bool BelongsToFront(Proc p)
+    static bool BelongsToGame(Proc p)
     {
         Proc f;
-        if (!live.TryGetValue(frontPid, out f)) return false;
+        if (!live.TryGetValue(gamePid, out f) || f.Created != gameCreated) return false;
         var at = f;
         for (int i = 0; at != null && i < 30; i++, at = ParentOf(at)) if (at == p) return true;
         at = p;
@@ -548,52 +585,104 @@ static class PlayWatch
         return false;
     }
 
-    static int Calm()
+    static bool IsHis(Proc p) { return His.IsMatch(p.Name) && Full(p).IndexOf("\\ms-playwright\\", StringComparison.OrdinalIgnoreCase) < 0; }
+
+    static bool SetClass(int pid, long created, uint onlyFrom, uint to)
     {
+        IntPtr h = OpenProcess(0x1200, false, pid);
+        if (h == IntPtr.Zero) return false;
+        bool ok = Same(h, created) && (onlyFrom == 0 || GetPriorityClass(h) == onlyFrom) && SetPriorityClass(h, to);
+        CloseHandle(h);
+        return ok;
+    }
+
+    // A program started by a lowered one begins at the lowest priority too, so it has to be known to
+    // be given it back, also when its parent has left. Ended parents are kept for a minute for that.
+    static int Adopt()
+    {
+        long now = DateTime.UtcNow.ToFileTimeUtc();
+        foreach (var x in lowered) { Proc p; if (x.Ended == 0 && (!live.TryGetValue(x.Pid, out p) || p.Created != x.Created)) x.Ended = now; }
+        lowered.RemoveAll(x => x.Ended != 0 && now - x.Ended > 60 * 10000000L);
+        var have = new HashSet<int>();
+        foreach (var x in lowered) if (x.Ended == 0) have.Add(x.Pid);
         int n = 0;
-        var have = new Dictionary<int, Lowered>();
-        lowered.RemoveAll(x => { Proc p; return !live.TryGetValue(x.Pid, out p) || p.Created != x.Created; });
-        foreach (var x in lowered) have[x.Pid] = x;
-        foreach (var p in live.Values)
+        for (bool more = true; more;)
         {
-            if (p.Pid <= 4 || have.ContainsKey(p.Pid)) continue;
-            bool child = p.Base <= 4 && have.ContainsKey(p.Parent);      // it took over a lowered parent's priority
-            if (!child && (p.Cores < 0.1 || p.Base <= 4)) continue;
-            if (!Ours(p) || BelongsToFront(p)) continue;
-            if (!p.Asked) { p.Asked = true; p.Path = PathOf(p.Pid) ?? "\\" + p.Name; }
-            if (His.IsMatch(p.Name) && p.Path.IndexOf("\\ms-playwright\\", StringComparison.OrdinalIgnoreCase) < 0) continue;
-            IntPtr h = OpenProcess(0x1200, false, p.Pid);
-            if (h == IntPtr.Zero) continue;
-            if (Same(h, p.Created))
+            more = false;
+            foreach (var p in live.Values)
             {
-                uint was = child ? have[p.Parent].Was : GetPriorityClass(h);
-                if (was != 0 && (child || SetPriorityClass(h, 0x40)))
-                {
-                    var x = new Lowered { Pid = p.Pid, Created = p.Created, Was = was, Name = p.Name };
-                    lowered.Add(x);
-                    have[p.Pid] = x;
-                    n++;
-                }
+                if (p.Pid <= 4 || p.Base > 4 || have.Contains(p.Pid)) continue;
+                var from = lowered.Find(x => x.Pid == p.Parent && x.Created <= p.Created && (x.Ended == 0 || p.Created <= x.Ended));
+                // Parent never seen: it came and went between two looks of this quiet time.
+                bool orphan = from == null && quietSince != 0 && p.Created >= quietSince && ParentOf(p) == null;
+                if ((from == null && !orphan) || !Mine(p) || IsHis(p)) continue;
+                lowered.Add(new Lowered { Pid = p.Pid, Created = p.Created, Was = from == null ? 0x20 : from.Was, Name = p.Name });
+                have.Add(p.Pid);
+                n++;
+                more = true;
             }
-            CloseHandle(h);
         }
-        if (n > 0) SaveLowered();
         return n;
     }
 
+    static int Calm(out int raised)
+    {
+        int up = 0, n = Adopt(), adopted = n;
+        // Ours was lowered while another window was in front, and now he plays it.
+        lowered.RemoveAll(x =>
+        {
+            Proc p;
+            if (x.Ended != 0 || !live.TryGetValue(x.Pid, out p) || !BelongsToGame(p)) return false;
+            if (SetClass(x.Pid, x.Created, 0x40, x.Was)) up++;
+            return true;
+        });
+        raised = up;
+        var have = new HashSet<int>();
+        foreach (var x in lowered) if (x.Ended == 0) have.Add(x.Pid);
+        foreach (var p in live.Values)
+        {
+            if (p.Pid <= 4 || p.Pid == frontPid || p.Cores < 0.1 || p.Base <= 4 || have.Contains(p.Pid)) continue;
+            if (!Mine(p) || BelongsToGame(p) || IsHis(p)) continue;
+            IntPtr h = OpenProcess(0x1200, false, p.Pid);
+            if (h == IntPtr.Zero) continue;
+            uint was = Same(h, p.Created) ? GetPriorityClass(h) : 0;
+            if (was != 0 && was != 0x40 && SetPriorityClass(h, 0x40)) { lowered.Add(new Lowered { Pid = p.Pid, Created = p.Created, Was = was, Name = p.Name }); n++; }
+            CloseHandle(h);
+        }
+        if (n > 0 || up > 0) SaveLowered();
+        return n - adopted;
+    }
+
+    // In rounds: a program started just before its parent got the priority back shows up in the next list.
     static int Restore()
     {
         int n = 0;
-        foreach (var x in lowered)
+        var done = new HashSet<Lowered>();
+        for (int round = 0; round < 5; round++)
         {
-            IntPtr h = OpenProcess(0x1200, false, x.Pid);
-            if (h == IntPtr.Zero) continue;
-            if (Same(h, x.Created) && GetPriorityClass(h) == 0x40 && SetPriorityClass(h, x.Was)) n++;
-            CloseHandle(h);
+            int now = 0;
+            Adopt();
+            foreach (var x in lowered)
+                if (x.Ended == 0 && done.Add(x)) { now++; if (SetClass(x.Pid, x.Created, 0x40, x.Was)) n++; }
+            if (round > 0 && now == 0) break;
+            Update(0);
         }
         lowered.Clear();
+        quietSince = 0;
         SaveLowered();
         return n;
+    }
+
+    static void ReadLowered()
+    {
+        string f = Path.Combine(dir, "pc-play-lowered.json");
+        try
+        {
+            if (!File.Exists(f)) return;
+            lowered = json.Deserialize<List<Lowered>>(File.ReadAllText(f)) ?? lowered;
+            if (lowered.Count > 0) quietSince = File.GetCreationTimeUtc(f).ToFileTimeUtc();
+        }
+        catch (Exception) { }
     }
 
     static int EndLoud()
@@ -603,7 +692,7 @@ static class PlayWatch
         {
             if (p.Name.IndexOf("WebKit", StringComparison.OrdinalIgnoreCase) < 0 && !p.Name.Equals("Playwright.exe", StringComparison.OrdinalIgnoreCase)) continue;
             string path = PathOf(p.Pid);
-            if (path == null || !Loud.IsMatch(path) || !Ours(p)) continue;
+            if (path == null || !Loud.IsMatch(path) || !Mine(p)) continue;
             IntPtr h = OpenProcess(0x1001, false, p.Pid);
             if (h == IntPtr.Zero) continue;
             if (Same(h, p.Created) && TerminateProcess(h, 1)) n++;
@@ -653,7 +742,8 @@ static class PlayWatch
             string did = sw.Apply(rule.Playing, changed && rule.Playing, rule.Game);
             if (changed || did != null) Console.WriteLine(l.T.ToString(CultureInfo.InvariantCulture) + "\t" + (rule.Playing ? "playing" : "not playing") + "\t" + rule.Why + "\t" + (did ?? "-"));
         }
-        Status(rule, sw.State());
+        sw.State();
+        Status(rule, sw.Known);
         return 0;
     }
 
@@ -663,14 +753,17 @@ static class PlayWatch
         string replay = null;
         double seconds = 0;
         int every = 5000;
-        bool once = false;
+        bool once = false, restore = false;
         dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".claude\autodev\state");
         for (int i = 0; i < a.Length; i++)
         {
             if (a[i] == "--once") once = true;
+            else if (a[i] == "--restore") restore = true;
             else if (i + 1 >= a.Length) return 2;
             else if (a[i] == "--state") dir = a[++i];
             else if (a[i] == "--replay") replay = a[++i];
+            else if (a[i] == "--only") only = Path.GetFullPath(a[++i]).TrimEnd('\\') + "\\";
+            else if (a[i] == "--front") frontFile = a[++i];
             else if (a[i] == "--every-ms") every = int.Parse(a[++i], CultureInfo.InvariantCulture);
             else if (a[i] == "--seconds") seconds = double.Parse(a[++i], CultureInfo.InvariantCulture);
             else return 2;
@@ -695,10 +788,16 @@ static class PlayWatch
         bool first;
         var one = new Mutex(true, "play-watch-" + dir.ToLowerInvariant().Replace('\\', '/'), out first);
         if (!first) return 3;
+        ReadLowered();
+        if (restore)
+        {
+            // For the installer: no watcher runs any more, whatever the switch says.
+            Update(0);
+            if (lowered.Count > 0) Log("gave " + Restore() + " programs their priority back, on request");
+            return 0;
+        }
         var rule = new Rule(config, games);
         var sw = new Switch(dir);
-        string saved = Path.Combine(dir, "pc-play-lowered.json");
-        try { if (File.Exists(saved)) lowered = json.Deserialize<List<Lowered>>(File.ReadAllText(saved)) ?? lowered; } catch (Exception) { }
         var clock = Stopwatch.StartNew();
         double before = 0, listed = 0, wrote = -99;
         DateTime configAt = File.GetLastWriteTimeUtc(configFile);
@@ -721,11 +820,14 @@ static class PlayWatch
                 string did = sw.Apply(rule.Playing, changed && rule.Playing, rule.Game);
                 if (changed) Log(rule.Playing ? "playing " + rule.Game + ": " + rule.Why : "not playing: " + rule.Why);
                 if (did != null) Log(did);
-                string state = sw.State();
+                sw.State();
+                string state = sw.Known;
                 if (state != "none")
                 {
-                    int n = Calm(), e = config.endLoud ? EndLoud() : 0;
+                    if (quietSince == 0) quietSince = DateTime.UtcNow.ToFileTimeUtc();
+                    int up, n = Calm(out up), e = config.endLoud ? EndLoud() : 0;
                     if (n > 0) Log("lowered " + n + " programs the fleet started");
+                    if (up > 0) Log("gave " + up + " programs of the game that is played their priority back");
                     if (e > 0) Log("ended " + e + " test browser programs that cannot be muted");
                 }
                 else if (lowered.Count > 0) Log("gave " + Restore() + " programs their priority back");
@@ -735,6 +837,7 @@ static class PlayWatch
             int rest = every - (int)((clock.Elapsed.TotalSeconds - t) * 1000);
             if (rest > 0) Thread.Sleep(rest);
         }
+        if (lowered.Count > 0) Log("watcher ends and gave " + Restore() + " programs their priority back");
         GC.KeepAlive(one);
         return 0;
     }

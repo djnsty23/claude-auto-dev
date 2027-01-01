@@ -3,7 +3,7 @@
 // play-watch.exe: the quiet switch goes on for a person's game, off after it, and never
 // touches a switch set by hand. Planted looks are replayed through the built program, so
 // the rule that runs live is the rule graded here. The live part starts small busy
-// programs of its own and looks at their priority. Windows only: it is a Windows program.
+// programs of its own, keeps the watcher inside their folder and looks at their priority. Windows only: it is a Windows program.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -21,7 +21,7 @@ if (process.platform !== 'win32' || !fs.existsSync(CSC)) {
     process.exitCode = 0;
 } else main().catch((e) => { console.log(`  FAIL  suite threw: ${e.stack}`); process.exitCode = 1; });
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-watch-'));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'play-watch-')));
 let exe;
 let n = 0;
 function state(config) {
@@ -53,7 +53,7 @@ function replay(d, looks) {
 }
 const firstOn = (ev) => { const e = ev.find((x) => x.playing); return e ? e.t : null; };
 
-function rules() {
+async function rules() {
     console.log('\ngame on, game off');
     let d = state();
     let ev = replay(d, span(0, 60, { Front: STEAM }));
@@ -157,6 +157,24 @@ function rules() {
     replay(d, span(0, 60, { Front: STEAM }));
     replay(d, span(0, 5, {}));
     check('control: our own, unchanged, is known again after a restart and goes off', !has(d));
+    const removed = span(0, 60, { Front: STEAM });
+    removed[8].RemovedByHand = true;
+    d = state();
+    ev = replay(d, [...removed, ...span(60, 300, {}), ...span(360, 60, { Front: 'D:\\SteamLibrary\\steamapps\\common\\Other\\other.exe' })]);
+    check('removed by hand in one game, another game minutes later still turns it on', has(d), ev);
+    d = state();
+    replay(d, span(0, 60, { Front: STEAM }));
+    const on = path.join(d, 'held');
+    const go = path.join(d, 'let-go');
+    const hold = spawn('powershell.exe', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${sw(d)}','Open','ReadWrite','None'); Set-Content '${on}' 1; for($i=0;$i -lt 300 -and -not (Test-Path '${go}');$i++){Start-Sleep -Milliseconds 100}; $f.Close()`], { windowsHide: true, stdio: 'ignore' });
+    const gone = new Promise((r) => hold.on('exit', r));
+    const held = await until(20000, () => fs.existsSync(on));
+    ev = replay(d, span(0, 900, {}));
+    check('a program that holds the file open does not make it look hand-set', held && ev.length === 0 && has(d) && fs.existsSync(path.join(d, 'pc-play-switch.txt')), ev);
+    fs.writeFileSync(go, '');
+    await gone;
+    replay(d, span(0, 5, {}));
+    check('once it lets go, the switch goes off', !has(d));
 }
 
 const pr = (pid) => { try { return os.getPriority(pid); } catch { return 'gone'; } };
@@ -164,66 +182,101 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(ms, f) { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await sleep(200); } return f(); }
 
 async function live() {
-    console.log('\nlive, on programs this suite starts');
+    console.log('\nlive, on copies of node in a folder of this suite. Nothing outside that folder is touched');
     const b = fs.readFileSync(exe);
     check('the program has no console, so no window can open', b.readUInt16LE(b.readUInt32LE(0x3c) + 24 + 68) === 2);
-    const d = state();
-    // Each ends by itself after 40 s, whatever happens here.
-    const busy = path.join(tmp, 'busy.js');
-    fs.writeFileSync(busy, 'const e=Date.now()+40000;if(process.argv[2])require("fs").writeFileSync(process.argv[2],String(process.pid));const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60)};f();');
-    const ours = spawn(process.execPath, [busy], { windowsHide: true, stdio: 'ignore', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '00000000-0000-0000-0000-000000000000' } });
-    // Started by Windows itself, so neither it nor a parent has a session.
-    const pidFile = path.join(tmp, 'his.pid');
-    const made = spawnSync('powershell.exe', ['-NoProfile', '-Command', `$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0}; (Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine='"${process.execPath}" "${busy}" "${pidFile}"'; ProcessStartupInformation=$s}).ReturnValue`], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
-    await until(10000, () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8'));
-    const his = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0;
-    check('control: a program without a session could be started', his > 0, made.stdout + made.stderr);
-    const t0 = Date.now();
-    const watch = spawn(exe, ['--state', d, '--every-ms', '1000', '--seconds', '60'], { windowsHide: true, stdio: 'ignore' });
-    await until(8000, () => fs.existsSync(path.join(d, 'pc-play.json')));
-    await sleep(2500);
-    const normal = pr(ours.pid);
-    check('without a switch nothing is lowered', normal !== 19 && !fs.existsSync(path.join(d, 'pc-play-lowered.json')), normal);
-    fs.writeFileSync(sw(d), 'by hand');
-    check('with a switch, the program the fleet started goes to the lowest priority', await until(10000, () => pr(ours.pid) === 19), pr(ours.pid));
-    check('the one it did not start keeps its own', pr(his) === normal, pr(his));
-    check('both are still running', pr(ours.pid) !== 'gone' && pr(his) !== 'gone');
-    const second = spawnSync(exe, ['--state', d, '--seconds', '1'], { windowsHide: true, timeout: 20000 });
-    check('a second watcher leaves at once', second.status === 3, second.status);
-    fs.unlinkSync(sw(d));
-    check('when the switch is gone it gets its old priority back', await until(10000, () => pr(ours.pid) === normal), pr(ours.pid));
-    const cost = spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${watch.pid}).TotalProcessorTime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)`], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
-    const share = Number(cost.stdout) / ((Date.now() - t0) / 1000) / os.cpus().length;
-    check('it uses under 1% of the processor, looking 5 times as often as it does in use', Number(cost.stdout) > 0 && share < 0.01, { seconds: cost.stdout.trim(), share });
-    console.log(`        measured: ${(share * 100).toFixed(3)}% of the processor`);
-    watch.kill();
-    ours.kill();
-
-    // A copy of node in the folder of a test browser that cannot be muted. The name keeps it out of
-    // reach of other guards on this machine, which would take the credit.
-    const folder = path.join(tmp, 'ms-playwright', 'webkit-1');
+    const mine = path.join(tmp, 'mine');
+    const folder = path.join(mine, 'ms-playwright', 'webkit-1');
     fs.mkdirSync(folder, { recursive: true });
+    const node = path.join(mine, 'busy.exe');
+    fs.copyFileSync(process.execPath, node);
+    // The name keeps it out of reach of other guards on this machine, which would take the credit.
     const loud = path.join(folder, 'MiniWebKit.exe');
     fs.copyFileSync(process.execPath, loud);
-    const d2 = state();
-    fs.writeFileSync(sw(d2), 'by hand');
-    const start = () => spawn(loud, [busy], { windowsHide: true, stdio: 'ignore', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '00000000-0000-0000-0000-000000000000' } });
-    const look = () => spawnSync(exe, ['--state', d2, '--every-ms', '1000', '--seconds', '4'], { windowsHide: true, timeout: 30000 });
-    const a = start();
-    look();
-    check('a test browser is not ended unless the settings say so', pr(a.pid) !== 'gone');
-    fs.writeFileSync(path.join(d2, 'pc-balance.json'), JSON.stringify({ play: { endLoud: true } }));
-    const hisLoud = path.join(tmp, 'hisloud.pid');
-    spawnSync('powershell.exe', ['-NoProfile', '-Command', `$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0}; (Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine='"${loud}" "${busy}" "${hisLoud}"'; ProcessStartupInformation=$s}).ReturnValue`], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
-    await until(10000, () => fs.existsSync(hisLoud) && fs.readFileSync(hisLoud, 'utf8'));
-    const other = fs.existsSync(hisLoud) ? Number(fs.readFileSync(hisLoud, 'utf8')) : 0;
-    look();
-    await sleep(300);
-    check('with the setting, one the fleet started is ended', pr(a.pid) === 'gone');
-    check('the same browser started by somebody else is not', other > 0 && pr(other) !== 'gone', other);
-    try { process.kill(a.pid); } catch { /* ended */ }
-    try { process.kill(other); } catch { /* ended */ }
-    try { process.kill(his); } catch { /* ended by itself */ }
+    // busy.js PIDFILE SECONDS [CHILD-PIDFILE LEAVE-MS]: busy, ends by itself. With a child it starts one and leaves.
+    const busy = path.join(tmp, 'busy.js');
+    fs.writeFileSync(busy, "const fs=require('fs'),[,,pid,sec,child,leave]=process.argv;fs.writeFileSync(pid,String(process.pid));const e=Date.now()+sec*1000;" +
+        "if(child)setTimeout(()=>{require('child_process').spawn(process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();process.exit()},Number(leave));" +
+        'const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60);else process.exit()};f();');
+    const started = [];
+    const pidOf = async (f) => { await until(15000, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
+    const ourEnv = { ...process.env, CLAUDE_CODE_SESSION_ID: '00000000-0000-0000-0000-000000000000' };
+    const ours = (program, ...args) => { const f = path.join(tmp, `p${++n}.pid`); spawn(program, [busy, f, ...args], { windowsHide: true, stdio: 'ignore', env: ourEnv }); return pidOf(f); };
+    // Started by Windows itself, so neither it nor a parent has a session.
+    const his = (program) => {
+        const f = path.join(tmp, `p${++n}.pid`);
+        spawnSync('powershell.exe', ['-NoProfile', '-Command', `$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0}; (Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine='"${program}" "${busy}" "${f}" 60'; ProcessStartupInformation=$s}).ReturnValue`], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+        return pidOf(f);
+    };
+    const reach = ['--only', mine, '--every-ms', '1000'];
+    const LOW = 19;
+    try {
+        const d = state(CONFIG);
+        const front = path.join(tmp, 'front.txt');
+        const outside = spawn(process.execPath, [busy, path.join(tmp, 'outside.pid'), '60'], { windowsHide: true, stdio: 'ignore', env: ourEnv });
+        const a = await ours(node, '60');
+        const h = await his(node);
+        check('control: a program without a session could be started', h > 0);
+        fs.writeFileSync(front, `${h} 0`);
+        const t0 = Date.now();
+        const watch = spawn(exe, ['--state', d, ...reach, '--front', front, '--seconds', '90'], { windowsHide: true, stdio: 'ignore' });
+        await until(8000, () => fs.existsSync(path.join(d, 'pc-play.json')));
+        await sleep(2500);
+        const normal = pr(a);
+        check('without a switch nothing is lowered', normal !== LOW && !fs.existsSync(path.join(d, 'pc-play-lowered.json')), normal);
+        fs.writeFileSync(sw(d), 'by hand');
+        check('with a switch, the program the fleet started goes to the lowest priority', await until(10000, () => pr(a) === LOW), pr(a));
+        check('the one it did not start keeps its own', pr(h) === normal, pr(h));
+        check('one outside the folder is out of reach of this suite', pr(outside.pid) === normal, pr(outside.pid));
+        outside.kill();
+        const second = spawnSync(exe, ['--state', d, ...reach, '--seconds', '1'], { windowsHide: true, timeout: 20000 });
+        check('a second watcher leaves at once', second.status === 3, second.status);
+
+        fs.writeFileSync(front, `${a} 1`);
+        check('our own game, lowered behind another window, gets its priority back when he plays it', await until(10000, () => pr(a) === normal), pr(a));
+        fs.writeFileSync(front, `${h} 0`);
+        await sleep(4000);
+        check('and keeps it while he looks at a chat', pr(a) === normal, pr(a));
+
+        const child = path.join(tmp, 'child.pid');
+        const parent = await ours(node, '60', child, '6000');
+        check('a parent is lowered', await until(5000, () => pr(parent) === LOW), pr(parent));
+        const c = await pidOf(child);
+        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(5000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent)]);
+        await sleep(2500);
+        fs.unlinkSync(sw(d));
+        check('when the switch is gone the child gets a normal priority too', await until(10000, () => pr(c) === normal), pr(c));
+        await sleep(1500);
+
+        const last = await ours(node, '60');
+        fs.writeFileSync(sw(d), 'by hand');
+        await until(10000, () => pr(last) === LOW);
+        const cost = spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${watch.pid}).TotalProcessorTime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)`], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+        const share = Number(cost.stdout) / ((Date.now() - t0) / 1000) / os.cpus().length;
+        check('it uses under 1% of the processor, looking 5 times as often as it does in use', Number(cost.stdout) > 0 && share < 0.01, { seconds: cost.stdout.trim(), share });
+        console.log(`        measured: ${(share * 100).toFixed(3)}% of the processor`);
+        watch.kill();
+        await sleep(500);
+        check('control: a watcher that is ended leaves the program lowered', pr(last) === LOW, pr(last));
+        spawnSync(exe, ['--state', d, ...reach, '--restore'], { windowsHide: true, timeout: 20000 });
+        check('the removal step of the installer gives it back while the switch is on', pr(last) === normal && has(d), pr(last));
+
+        const d2 = state();
+        fs.writeFileSync(sw(d2), 'by hand');
+        const look = () => spawnSync(exe, ['--state', d2, ...reach, '--seconds', '4'], { windowsHide: true, timeout: 30000 });
+        const l = await ours(loud, '60');
+        look();
+        check('a test browser is not ended unless the settings say so', pr(l) !== 'gone');
+        check('a watcher that ends by itself leaves nothing lowered', pr(l) === normal && /gave [1-9]/.test(fs.readFileSync(path.join(d2, 'pc-play.log'), 'utf8')), pr(l));
+        fs.writeFileSync(path.join(d2, 'pc-balance.json'), JSON.stringify({ play: { endLoud: true } }));
+        const other = await his(loud);
+        look();
+        await sleep(300);
+        check('with the setting, one the fleet started is ended', pr(l) === 'gone');
+        check('the same browser started by somebody else is not', other > 0 && pr(other) !== 'gone', other);
+    } finally {
+        for (const p of started) try { process.kill(p); } catch { /* ended by itself */ }
+    }
 }
 
 async function main() {
@@ -231,7 +284,7 @@ async function main() {
     exe = path.join(tmp, 'play-watch.exe');
     const b = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, 'install-play-watch.ps1'), '-BuildOnly', '-OutDir', tmp], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
     check('the installer builds it', b.status === 0 && fs.existsSync(exe), b.stdout + b.stderr);
-    if (fs.existsSync(exe)) { rules(); await live(); }
+    if (fs.existsSync(exe)) { await rules(); await live(); }
     console.log(`\n${pass} passed, ${fail} failed`);
     await sleep(500);
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* a file of an ended program can stay locked */ }

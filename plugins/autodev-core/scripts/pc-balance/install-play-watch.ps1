@@ -20,10 +20,10 @@ if (-not $BuildOnly) {
     # Ending the task can leave the program behind: end this build's own watcher by pid.
     Get-Process play-watch -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(5000) | Out-Null }
     if ($Remove) {
-        # One last short run without a game gives lowered programs their priority back.
+        # Lowered programs get their priority back, also while the switch is on.
+        if (Test-Path $Exe) { Start-Process $Exe -ArgumentList "--state `"$StateDir`" --restore" -Wait }
         $file = Join-Path $StateDir 'PC-QUIET.md'
         if ((Test-Path $file) -and (Get-Content $file -Raw).Contains('<!-- set by play-watch -->')) { Write-Host "left in place, delete it if no game runs: $file" }
-        elseif ((Test-Path $Exe) -and -not (Test-Path $file)) { Start-Process $Exe -ArgumentList "--state `"$StateDir`" --seconds 2 --every-ms 1000" -Wait }
         Write-Host "removed $TaskName"
         return
     }

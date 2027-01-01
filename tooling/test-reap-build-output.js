@@ -49,7 +49,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const SCRIPTS = path.join(__dirname, '..', 'plugins', 'autodev-core', 'scripts');
 const SUBJECT = path.join(SCRIPTS, 'reap-build-output.js');
-const LIBS = ['reap-build-output.js', 'full-gate-queue.js', 'gate-identity.js', 'gate-records.js', 'capacity.js'];
+const LIBS = ['reap-build-output.js', 'full-gate-queue.js', 'gate-identity.js', 'gate-records.js', 'capacity.js', 'where-to-run.js'];
 const ident = require(path.join(SCRIPTS, 'gate-identity.js'));
 const records = require(path.join(SCRIPTS, 'gate-records.js'));
 const WIN = process.platform === 'win32';

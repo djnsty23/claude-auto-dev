@@ -26,8 +26,8 @@
  * the switch exists to keep away.
  *
  * USAGE. `week record` keeps the plan readings a session hands it, `week report`
- * says in one line when the week will run out early and why, and prints nothing
- * otherwise. `order` sorts waiting work: products first always, and by weight
+ * says in one line when the week will run out early and why, or that no reading
+ * exists, and prints nothing when the week lasts. `order` sorts waiting work: products first always, and by weight
  * when the week runs out early. It reorders. It never drops, holds or stops a
  * job, whatever the usage.
  *
@@ -40,10 +40,13 @@
  *
  * SETTINGS: `pc-balance.json` in the state directory (AUTODEV_STATE_DIR, default
  * <home>/.claude/autodev/state). `play` belongs to play-watch. Here:
- *   "mac": { "maxWaiting": 3,
- *            "repos": { "<name>": { "kinds": ["full-test"], "slug": "owner/name", "label": "runner-label", "how": "one line" } } },
+ *   "mac": { "probe": ["ssh", "..."],
+ *            "repos": { "<name>": { "kinds": ["full-test"], "how": "one line for the asker" } } },
  *   "weights": { "<project>": 10 }
- * TEST SEAM: AUTODEV_MAC_PROBE_FILE, a JSON answer in place of the GitHub probe.
+ * TEST SEAM: AUTODEV_MAC_PROBE_FILE, a JSON answer in place of the probe.
+ *
+ * IT ONLY ANSWERS. It starts no job and pushes nothing: the session that owns the
+ * work does, in the order agreed for that machine.
  */
 const fs = require('fs');
 const os = require('os');
@@ -51,6 +54,8 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const KINDS = ['full-test', 'short-test', 'build', 'browser', 'safari', 'render', 'gpu', 'audio', 'windows-game'];
+/** What needs the Mac's one heavy slot. The rest runs beside it. */
+const HEAVY = ['full-test', 'build'];
 const PC_ONLY = { render: 'it needs the graphics card in this PC', gpu: 'it needs the graphics card in this PC', audio: 'it needs the Windows audio programs', 'windows-game': 'it is a Windows game' };
 const EXIT = { pc: 0, mac: 10, wait: 11 };
 const MARK = '<!-- set by play-watch -->';
@@ -93,34 +98,27 @@ function heldBack(what, env = process.env, now = Date.now()) {
     return q.on ? `NOT RUN: ${what} is heavy and ${q.why}. where-to-run.js ask says whether the Mac takes it, otherwise wait.` : '';
 }
 
-/** Runners of `slug` with `label`: { reachable, free, why }. GitHub sees the machine, so no login to it is needed. */
-function probeMac({ slug, label }, env = process.env) {
+/**
+ * Asks the Mac with the settings' own command (`probe`, a list of arguments, run
+ * without a shell): exit 0 is free, 1 is taken, anything else is not reachable.
+ */
+function probeMac(probe, env = process.env) {
     if (env.AUTODEV_MAC_PROBE_FILE) return readJson(env.AUTODEV_MAC_PROBE_FILE) || { reachable: false, why: 'no probe answer' };
-    const gh = (p, jq) => {
-        const r = spawnSync('gh', ['api', p, '--jq', jq], { encoding: 'utf8', timeout: 20000, windowsHide: true });
-        if (r.error || r.status !== 0) throw new Error(r.error ? r.error.code || r.error.message : `gh exit ${r.status}`);
-        return JSON.parse(r.stdout);
-    };
-    try {
-        const mine = gh(`repos/${slug}/actions/runners?per_page=100`, '[.runners[]|{status,busy,labels:[.labels[].name]}]').filter((r) => r.labels.includes(label));
-        const up = mine.filter((r) => r.status === 'online');
-        if (!up.length) return { reachable: false, why: mine.length ? 'its runner is offline' : `no runner carries the label ${label}` };
-        const waiting = gh(`repos/${slug}/actions/runs?status=queued&per_page=1`, '.total_count');
-        return { reachable: true, free: up.filter((r) => !r.busy).length, waiting };
-    } catch (e) { return { reachable: false, why: `the question to GitHub failed: ${e.message}` }; }
+    if (!Array.isArray(probe) || !probe.length) return { reachable: false, why: 'the settings name no way to ask it' };
+    const r = spawnSync(probe[0], probe.slice(1), { encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (r.status === 0 || r.status === 1) return { reachable: true, free: r.status === 0 };
+    return { reachable: false, why: r.error ? r.error.code || r.error.message : `exit ${r.status}` };
 }
 
 /** probeMac with its last answer kept for a minute, so many askers cost one question. */
-function mac(target, dir = stateDir(), { now = Date.now(), probe = probeMac } = {}) {
+function mac(probe, dir = stateDir(), { now = Date.now(), ask = probeMac } = {}) {
     const file = path.join(dir, 'mac-probe.json');
-    const key = `${target.slug}|${target.label}`;
-    const kept = readJson(file) || {};
-    const hit = kept[key];
-    if (hit && now - hit.at >= 0 && now - hit.at < PROBE_KEEP_MS) return hit;
-    const answer = { ...probe(target), at: now };
+    const kept = readJson(file);
+    if (kept && now - kept.at >= 0 && now - kept.at < PROBE_KEEP_MS) return kept;
+    const answer = { ...ask(probe), at: now };
     try {
         const tmp = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify({ ...(kept.unreadable ? {} : kept), [key]: answer }));
+        fs.writeFileSync(tmp, JSON.stringify(answer));
         fs.renameSync(tmp, file);
     } catch { /* asked again next time */ }
     return answer;
@@ -131,22 +129,21 @@ function mac(target, dir = stateDir(), { now = Date.now(), probe = probeMac } = 
  * the repository, `macState` a function that asks the Mac and runs only when its
  * answer matters, `pcLaneFree` whether a full test could start here now.
  */
-function decide({ kind, switchState, target = null, macState = () => ({ reachable: false, why: 'not asked' }), pcLaneFree = true, maxWaiting = 3 }) {
+function decide({ kind, switchState, target = null, macState = () => ({ reachable: false, why: 'not asked' }), pcLaneFree = true }) {
     if (!KINDS.includes(kind)) throw new Error(`unknown kind ${JSON.stringify(kind)}, one of ${KINDS.join(', ')}`);
     const takes = Boolean(target && Array.isArray(target.kinds) && target.kinds.includes(kind));
     const how = target && target.how ? ` ${target.how}` : '';
     if (!switchState.on) {
         if (PC_ONLY[kind] || !takes || (kind !== 'safari' && !(kind === 'full-test' && !pcLaneFree))) return { where: 'pc', why: switchState.why };
         const m = macState();
-        if (m.reachable && m.free > 0) return { where: 'mac', why: `${kind === 'safari' ? 'Safari tests run best there' : 'every lane on the PC is taken'} and the Mac is free.${how}` };
+        if (m.reachable && (m.free || kind === 'safari')) return { where: 'mac', why: `${kind === 'safari' ? 'Safari tests run there' : 'every lane on the PC is taken and the Mac is free'}.${how}` };
         return { where: 'pc', why: m.reachable ? 'the Mac is busy' : `the Mac does not answer (${m.why})` };
     }
     if (PC_ONLY[kind]) return { where: 'wait', why: `${switchState.why}, and ${PC_ONLY[kind]}` };
     if (!takes) return { where: 'wait', why: `${switchState.why}, and the Mac is not set up for ${kind} of this repository` };
     const m = macState();
     if (!m.reachable) return { where: 'wait', why: `${switchState.why}, and the Mac does not answer (${m.why})` };
-    if (!m.free && m.waiting >= maxWaiting) return { where: 'wait', why: `${switchState.why}, and ${m.waiting} jobs already wait for the Mac` };
-    return { where: 'mac', why: `${switchState.why}.${how}${m.free ? '' : ' It is busy, so the job takes its turn there.'}` };
+    return { where: 'mac', why: `${switchState.why}.${how}${m.free || !HEAVY.includes(kind) ? '' : ' It is busy, so the job waits for its turn there.'}` };
 }
 
 /** Whether a full-gate lane is open. Unknown counts as open: the queue itself decides then. */
@@ -239,8 +236,8 @@ function main(argv = process.argv.slice(2), env = process.env) {
         const kind = val('--kind');
         if (!KINDS.includes(kind)) return usageError(`--kind must be one of ${KINDS.join(', ')}`);
         const target = (macConfig.repos || {})[val('--repo')] || null;
-        const a = decide({ kind, switchState: quiet(dir), target, macState: () => mac(target, dir, { probe: (t) => probeMac(t, env) }),
-            pcLaneFree: kind === 'full-test' ? laneFree() : true, maxWaiting: macConfig.maxWaiting || 3 });
+        const a = decide({ kind, switchState: quiet(dir), target, macState: () => mac(macConfig.probe, dir, { ask: (p) => probeMac(p, env) }),
+            pcLaneFree: kind === 'full-test' ? laneFree() : true });
         say(a, `${{ pc: 'PC', mac: 'MAC', wait: 'WAIT' }[a.where]}: ${a.why}`);
         process.exitCode = EXIT[a.where];
         return;

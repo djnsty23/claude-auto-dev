@@ -31,7 +31,7 @@ function home() {
     fs.mkdirSync(state, { recursive: true });
     fs.mkdirSync(path.join(root, 'locks'));
     fs.writeFileSync(path.join(root, 'locks', 'probe.json'), JSON.stringify({ diskFreeBytes: 900 * GIB, diskTotalBytes: 1000 * GIB, commitFreeBytes: 90 * GIB }));
-    fs.writeFileSync(path.join(state, 'pc-balance.json'), JSON.stringify({ mac: { maxWaiting: 2, repos: { shop: { kinds: ['full-test', 'safari'], slug: 'o/shop', label: 'mac', how: 'Start it with the Mac queue.' } } }, weights: { shop: 10, blog: 1 } }));
+    fs.writeFileSync(path.join(state, 'pc-balance.json'), JSON.stringify({ mac: { repos: { shop: { kinds: ['full-test', 'safari'], how: 'Start it with the Mac queue.' } } }, weights: { shop: 10, blog: 1 } }));
     return { root, state, base: path.join(root, 'locks', 'full-gate.lock') };
 }
 const hand = (h) => fs.writeFileSync(path.join(h.state, 'PC-QUIET.md'), '# by hand\n');
@@ -47,7 +47,8 @@ function env(h, macAnswer) {
 const run = (args, e) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: e, windowsHide: true, timeout: 60000 }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
 const ask = (h, kind, repo, macAnswer) => run(['ask', '--kind', kind, ...(repo ? ['--repo', repo] : [])], env(h, macAnswer));
 
-const FREE = { reachable: true, free: 1, waiting: 0 };
+const FREE = { reachable: true, free: true };
+const BUSY = { reachable: true, free: false };
 const GONE = { reachable: false, why: 'its runner is offline' };
 
 function placement() {
@@ -70,11 +71,11 @@ function placement() {
         for (const kind of ['gpu', 'render', 'audio', 'windows-game']) check(`${by}: ${kind} waits for the PC`, ask(h, kind, 'shop', FREE).code === 11);
     }
     h = home(); game(h);
-    r = ask(h, 'full-test', 'shop', { reachable: true, free: 0, waiting: 1 });
-    check('a busy Mac with a short line: the job takes its turn there', r.code === 10 && /turn/.test(r.out), r);
+    r = ask(h, 'full-test', 'shop', BUSY);
+    check('a busy Mac: the job waits for its turn there, and the answer says so', r.code === 10 && /turn/.test(r.out), r);
     h = home(); game(h);
-    r = ask(h, 'full-test', 'shop', { reachable: true, free: 0, waiting: 2 });
-    check('a busy Mac with a full line: wait', r.code === 11, r);
+    r = ask(h, 'safari', 'shop', BUSY);
+    check('a small browser job does not need the busy slot', r.code === 10 && !/turn/.test(r.out), r);
 
     h = home(); game(h, 20 * MIN);
     r = ask(h, 'full-test', 'shop', FREE);
@@ -87,18 +88,20 @@ function placement() {
     check('a switch by hand never expires', W.quiet(h.state, Date.now() + 1000 * HOUR).on === true);
 
     check('balance: the PC lanes are taken and the Mac is free, so the Mac', W.decide({ kind: 'full-test', switchState: { on: false, why: '' }, target: { kinds: ['full-test'] }, pcLaneFree: false, macState: () => FREE }).where === 'mac');
-    check('balance: both are taken, so the PC queue', W.decide({ kind: 'full-test', switchState: { on: false, why: '' }, target: { kinds: ['full-test'] }, pcLaneFree: false, macState: () => ({ reachable: true, free: 0, waiting: 0 }) }).where === 'pc');
+    check('balance: both are taken, so the PC queue', W.decide({ kind: 'full-test', switchState: { on: false, why: '' }, target: { kinds: ['full-test'] }, pcLaneFree: false, macState: () => BUSY }).where === 'pc');
     let asked = 0;
     W.decide({ kind: 'build', switchState: { on: false, why: '' }, target: { kinds: ['build'] }, macState: () => { asked++; return FREE; } });
     check('the Mac is not asked when the answer does not need it', asked === 0);
     h = home();
     asked = 0;
-    const probe = () => { asked++; return FREE; };
-    const t = { slug: 'o/shop', label: 'mac' };
-    W.mac(t, h.state, { now: 1e12, probe }); W.mac(t, h.state, { now: 1e12 + 50000, probe });
+    const q = { ask: () => { asked++; return FREE; } };
+    W.mac([], h.state, { now: 1e12, ...q }); W.mac([], h.state, { now: 1e12 + 50000, ...q });
     const kept = asked;
-    W.mac(t, h.state, { now: 1e12 + 70000, probe });
+    W.mac([], h.state, { now: 1e12 + 70000, ...q });
     check('many askers in a minute cost one question to the Mac', kept === 1 && asked === 2, { kept, asked });
+    const node = (code) => W.probeMac([process.execPath, '-e', `process.exitCode=${code}`]);
+    check('the status command: 0 is free, 1 is taken, 255 is not reachable', node(0).free === true && node(1).reachable === true && node(1).free === false && node(255).reachable === false, [node(0), node(1), node(255)]);
+    check('a status command that does not exist is not reachable', W.probeMac(['no-such-program-here']).reachable === false && W.probeMac(undefined).reachable === false);
     check('an unknown kind is refused, not guessed', ask(home(), 'tests').code === 2);
 }
 
