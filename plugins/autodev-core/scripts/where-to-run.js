@@ -18,7 +18,10 @@
  *
  * THE ANSWER, for a kind of work and a repository:
  *   switch off  the PC, except that Safari tests and a full test that would wait
- *               for a PC lane go to the Mac when it is free and takes them
+ *               for a PC lane go to the Mac when it is free and takes them. When
+ *               the PC is short of disk or memory for a full test, by the same
+ *               lines that hold its queue (capacity.js), what the Mac takes goes
+ *               there and waits for its turn: here it would wait for room
  *   switch on   tests and builds go to the Mac when it takes them, and wait when
  *               it does not or cannot be reached. Work that needs this PC
  *               (graphics card, Windows audio programs, Windows games) waits
@@ -36,7 +39,10 @@
  *   node where-to-run.js week record --usage FILE
  *   node where-to-run.js week report [--json]
  *   node where-to-run.js order --jobs FILE
- *   KIND: full-test short-test build browser safari render gpu audio windows-game
+ *   KIND: full-test short-test build browser safari pictures voice encode render gpu audio windows-game
+ *   pictures is picture generation on the Mac. It fills that machine's memory, so it takes
+ *   the one heavy turn there, like a full test. voice (separation, speech to text) and
+ *   encode (film) are light and run beside one.
  *
  * SETTINGS: `pc-balance.json` in the state directory (AUTODEV_STATE_DIR, default
  * <home>/.claude/autodev/state). `play` belongs to play-watch. Here:
@@ -53,9 +59,9 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const KINDS = ['full-test', 'short-test', 'build', 'browser', 'safari', 'render', 'gpu', 'audio', 'windows-game'];
+const KINDS = ['full-test', 'short-test', 'build', 'browser', 'safari', 'pictures', 'voice', 'encode', 'render', 'gpu', 'audio', 'windows-game'];
 /** What needs the Mac's one heavy slot. The rest runs beside it. */
-const HEAVY = ['full-test', 'build'];
+const HEAVY = ['full-test', 'build', 'pictures'];
 const PC_ONLY = { render: 'it needs the graphics card in this PC', gpu: 'it needs the graphics card in this PC', audio: 'it needs the Windows audio programs', 'windows-game': 'it is a Windows game' };
 const EXIT = { pc: 0, mac: 10, wait: 11 };
 const MARK = '<!-- set by play-watch -->';
@@ -127,15 +133,22 @@ function mac(probe, dir = stateDir(), { now = Date.now(), ask = probeMac } = {})
 /**
  * The rule. `switchState` is quiet()'s answer, `target` the settings' entry for
  * the repository, `macState` a function that asks the Mac and runs only when its
- * answer matters, `pcLaneFree` whether a full test could start here now.
+ * answer matters, `pcLaneFree` whether a full test could start here now, `pcShort`
+ * a function that says what the PC is short of, or ''.
  */
-function decide({ kind, switchState, target = null, macState = () => ({ reachable: false, why: 'not asked' }), pcLaneFree = true }) {
+function decide({ kind, switchState, target = null, macState = () => ({ reachable: false, why: 'not asked' }), pcLaneFree = true, pcShort = () => '' }) {
     if (!KINDS.includes(kind)) throw new Error(`unknown kind ${JSON.stringify(kind)}, one of ${KINDS.join(', ')}`);
     const takes = Boolean(target && Array.isArray(target.kinds) && target.kinds.includes(kind));
     const how = target && target.how ? ` ${target.how}` : '';
     if (!switchState.on) {
-        if (PC_ONLY[kind] || !takes || (kind !== 'safari' && !(kind === 'full-test' && !pcLaneFree))) return { where: 'pc', why: switchState.why };
+        if (PC_ONLY[kind] || !takes) return { where: 'pc', why: switchState.why };
+        const short = kind === 'safari' ? '' : pcShort();
+        if (kind !== 'safari' && !short && !(kind === 'full-test' && !pcLaneFree)) return { where: 'pc', why: switchState.why };
         const m = macState();
+        if (short) {
+            if (!m.reachable) return { where: 'pc', why: `${short}, and the Mac does not answer (${m.why}), so it waits for room here` };
+            return { where: 'mac', why: `${short}.${how}${m.free || !HEAVY.includes(kind) ? '' : ' It is busy, so the job waits for its turn there.'}` };
+        }
         if (m.reachable && (m.free || kind === 'safari')) return { where: 'mac', why: `${kind === 'safari' ? 'Safari tests run there' : 'every lane on the PC is taken and the Mac is free'}.${how}` };
         return { where: 'pc', why: m.reachable ? 'the Mac is busy' : `the Mac does not answer (${m.why})` };
     }
@@ -147,11 +160,33 @@ function decide({ kind, switchState, target = null, macState = () => ({ reachabl
 }
 
 /** Whether a full-gate lane is open. Unknown counts as open: the queue itself decides then. */
-function laneFree() {
+function laneFree(env = process.env) {
     try {
         const q = require(path.join(__dirname, 'full-gate-queue.js'));
-        return q.readLaneLocks(q.defaultLockPath()).some((l) => !l.unreadable && (!l.lock || l.alive === false));
+        return q.readLaneLocks(env.AUTODEV_GATE_LOCK_PATH || q.defaultLockPath(), env).some((l) => !l.unreadable && (!l.lock || l.alive === false));
     } catch { return true; }
+}
+
+/**
+ * What this PC lacks for one more full test, or ''. The lines are capacity.js's own, so
+ * this never disagrees with the queue. A probe that fails counts as room: the queue decides then.
+ */
+function shortOf(env = process.env) {
+    try {
+        const c = require(path.join(__dirname, 'capacity.js'));
+        if (c.isOff(env)) return '';
+        const base = c.defaultBase(env);
+        let config = {};
+        try { config = JSON.parse(fs.readFileSync(c.configPath(base, env), 'utf8')); } catch { /* its defaults */ }
+        const r = c.evaluate({ cls: 'gate', size: c.requestSize('gate', {}, config), probe: c.sample(os.homedir(), env), reservations: [], config });
+        if (r.ok || r.unknown) return '';
+        const n = r.numbers;
+        const gb = (b) => Math.round(b / c.GIB);
+        const out = [];
+        if (n.diskFreeBytes < n.diskRequestBytes + n.diskReserveBytes) out.push(`${gb(n.diskFreeBytes)} GB of disk are free and a full test needs ${gb(n.diskRequestBytes + n.diskReserveBytes)}`);
+        if (n.commitFreeBytes < n.commitRequestBytes + n.commitReserveBytes) out.push(`${gb(n.commitFreeBytes)} GB of memory are free and a full test needs ${gb(n.commitRequestBytes + n.commitReserveBytes)}`);
+        return out.length ? `the PC is short: ${out.join(', ')}` : '';
+    } catch { return ''; }
 }
 
 // ---- the week ----
@@ -237,7 +272,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
         if (!KINDS.includes(kind)) return usageError(`--kind must be one of ${KINDS.join(', ')}`);
         const target = (macConfig.repos || {})[val('--repo')] || null;
         const a = decide({ kind, switchState: quiet(dir), target, macState: () => mac(macConfig.probe, dir, { ask: (p) => probeMac(p, env) }),
-            pcLaneFree: kind === 'full-test' ? laneFree() : true });
+            pcLaneFree: kind === 'full-test' ? laneFree(env) : true, pcShort: () => shortOf(env) });
         say(a, `${{ pc: 'PC', mac: 'MAC', wait: 'WAIT' }[a.where]}: ${a.why}`);
         process.exitCode = EXIT[a.where];
         return;
@@ -275,6 +310,6 @@ function main(argv = process.argv.slice(2), env = process.env) {
     usageError(`unknown command ${argv.slice(0, 2).join(' ')}`);
 }
 
-module.exports = { KINDS, EXIT, MARK, STALE_MS, stateDir, quiet, heldBack, mac, probeMac, decide, reading, forecast, reportLine, order };
+module.exports = { KINDS, EXIT, MARK, STALE_MS, stateDir, quiet, heldBack, mac, probeMac, decide, shortOf, reading, forecast, reportLine, order };
 
 if (require.main === module) main();

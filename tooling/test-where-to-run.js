@@ -40,7 +40,7 @@ function game(h, ageMs = 0, sw = 'play') {
     fs.writeFileSync(path.join(h.state, 'pc-play.json'), JSON.stringify({ at: new Date(Date.now() - ageMs).toISOString(), playing: true, game: 'game.exe', switch: sw }));
 }
 function env(h, macAnswer) {
-    const e = { ...process.env, AUTODEV_STATE_DIR: h.state, AUTODEV_GATE_LOCK_PATH: h.base, AUTODEV_CAPACITY_PROBE_FILE: path.join(h.root, 'locks', 'probe.json'), AUTODEV_GATE_BOOT_CACHE: path.join(h.root, 'boot.json') };
+    const e = { ...process.env, AUTODEV_STATE_DIR: h.state, AUTODEV_GATE_LOCK_PATH: h.base, AUTODEV_GATE_LANES: '1', AUTODEV_CAPACITY_PROBE_FILE: path.join(h.root, 'locks', 'probe.json'), AUTODEV_GATE_BOOT_CACHE: path.join(h.root, 'boot.json') };
     if (macAnswer) { e.AUTODEV_MAC_PROBE_FILE = path.join(h.root, 'mac.json'); fs.writeFileSync(e.AUTODEV_MAC_PROBE_FILE, JSON.stringify(macAnswer)); }
     return e;
 }
@@ -102,6 +102,28 @@ function placement() {
     const node = (code) => W.probeMac([process.execPath, '-e', `process.exitCode=${code}`]);
     check('the status command: 0 is free, 1 is taken, 255 is not reachable', node(0).free === true && node(1).reachable === true && node(1).free === false && node(255).reachable === false, [node(0), node(1), node(255)]);
     check('a status command that does not exist is not reachable', W.probeMac(['no-such-program-here']).reachable === false && W.probeMac(undefined).reachable === false);
+    // The PC short of room: 30 GB of disk with a reserve that needs 36, then 9 GB of memory.
+    const tight = (over) => { const x = home(); fs.writeFileSync(path.join(x.root, 'locks', 'probe.json'), JSON.stringify({ diskFreeBytes: 900 * GIB, diskTotalBytes: 300 * GIB, commitFreeBytes: 90 * GIB, ...over })); return x; };
+    for (const [name, over, words] of [['disk', { diskFreeBytes: 30 * GIB }, /30 GB of disk are free and a full test needs 36/], ['memory', { commitFreeBytes: 9 * GIB }, /9 GB of memory are free/]]) {
+        let t = ask(tight(over), 'full-test', 'shop', FREE);
+        check(`short of ${name}: a full test goes to the Mac`, t.code === 10 && words.test(t.out), t);
+        t = ask(tight(over), 'full-test', 'shop', BUSY);
+        check(`short of ${name}, the Mac busy: it waits for its turn there`, t.code === 10 && /waits for its turn there/.test(t.out), t);
+        t = ask(tight(over), 'full-test', 'shop', GONE);
+        check(`short of ${name}, the Mac not reachable: the PC queue, and it says why`, t.code === 0 && /does not answer/.test(t.out), t);
+        t = ask(tight(over), 'full-test', 'blog', FREE);
+        check(`short of ${name}, a repository the Mac does not take: the PC queue`, t.code === 0, t);
+    }
+    const taken = home();
+    fs.writeFileSync(taken.base, `${process.pid}\na gate\n`);
+    check('the lane is taken: a full test goes to the Mac', ask(taken, 'full-test', 'shop', FREE).code === 10);
+    check('control: the lanes it reads are this home\'s own, not the machine\'s', ask(home(), 'full-test', 'shop', FREE).code === 0);
+    check('control: just enough room stays on the PC', ask(tight({ diskFreeBytes: 37 * GIB, commitFreeBytes: 15 * GIB }), 'full-test', 'shop', FREE).code === 0);
+    check('a probe that fails sends nothing away', ask(tight({ diskFreeBytes: 'throw' }), 'full-test', 'shop', FREE).code === 0);
+    const on = { on: true, why: 'a game is running' };
+    const there = (kind) => W.decide({ kind, switchState: on, target: { kinds: ['pictures', 'voice', 'encode'] }, macState: () => BUSY });
+    check('pictures wait for the Mac\'s one heavy turn', there('pictures').where === 'mac' && /waits for its turn/.test(there('pictures').why), there('pictures'));
+    check('voice and film encoding run beside it', ['voice', 'encode'].every((k) => there(k).where === 'mac' && !/waits for its turn/.test(there(k).why)));
     check('an unknown kind is refused, not guessed', ask(home(), 'tests').code === 2);
 }
 
