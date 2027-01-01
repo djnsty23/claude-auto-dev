@@ -360,7 +360,7 @@ async function browserTests() {
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     let browser = null;
     try {
-        browser = await pw.chromium.launch({ headless: true });
+        browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
         for (const name of CASES) {
             for (const v of SWEEP.parseViewports(VIEWS.join())) {
                 const ctx = await browser.newContext(SWEEP.contextOptions(v.width, v.height));

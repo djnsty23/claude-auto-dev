@@ -62,6 +62,8 @@ class Config
     public List<string> ownFolders = new List<string>();
     public List<string> games = new List<string>();
     public List<string> notGames = new List<string>();
+    // Folders that hold nothing but test browsers: what plays from there is muted, game or not.
+    public List<string> muteFolders = new List<string>();
 
     // Into the same object, so the running rule sees new settings. False when the file does not parse.
     public bool Load(string file)
@@ -758,12 +760,13 @@ static class PlayWatch
         string replay = null;
         double seconds = 0;
         int every = 5000;
-        bool once = false, restore = false;
+        bool once = false, restore = false, sounds = false;
         dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".claude\autodev\state");
         for (int i = 0; i < a.Length; i++)
         {
             if (a[i] == "--once") once = true;
             else if (a[i] == "--restore") restore = true;
+            else if (a[i] == "--sounds") sounds = true;
             else if (i + 1 >= a.Length) return 2;
             else if (a[i] == "--state") dir = a[++i];
             else if (a[i] == "--replay") replay = a[++i];
@@ -781,6 +784,14 @@ static class PlayWatch
         bool read = config.Load(configFile);
         games = new Games(config);
         if (replay != null) return Replay(replay);
+        if (sounds)
+        {
+            // What plays now, and whether it is muted. Changes nothing.
+            var heard = new List<string>();
+            Mute.Look(config.muteFolders, heard, false);
+            foreach (var l in heard) Console.WriteLine(l);
+            return 0;
+        }
         games.Refresh();
         if (once)
         {
@@ -806,6 +817,7 @@ static class PlayWatch
         var clock = Stopwatch.StartNew();
         double before = 0, listed = 0, wrote = -99;
         int errors = 0;
+        double muteFailed = -999;
         DateTime configAt = File.GetLastWriteTimeUtc(configFile);
         // A switch left by an earlier run of this program goes off after the usual wait, counted from now.
         if (sw.State() == "play") { rule.Playing = true; rule.LastSign = 0; rule.Why = "the switch was on when this watcher started"; }
@@ -848,7 +860,15 @@ static class PlayWatch
                 Thread.Sleep(10000);
             }
             int rest = every - (int)((clock.Elapsed.TotalSeconds - t) * 1000);
-            if (rest > 0) Thread.Sleep(rest);
+            if (config.muteFolders.Count == 0) { if (rest > 0) Thread.Sleep(rest); continue; }
+            // Sound cannot wait for the next look at the programs, so this one is taken every second.
+            do
+            {
+                try { int m = Mute.Look(config.muteFolders, null, true); if (m > 0) Log("muted " + m + " test browser sounds"); }
+                catch (Exception e) { if (t - muteFailed > 600) { muteFailed = t; Log("cannot mute: " + e.GetType().Name + " " + e.Message); } }
+                rest = every - (int)((clock.Elapsed.TotalSeconds - t) * 1000);
+                if (rest > 0) Thread.Sleep(Math.Min(rest, 1000));
+            } while (rest > 1000);
         }
         if (lowered.Count > 0) Log("watcher ends and gave " + Restore() + " programs their priority back");
         GC.KeepAlive(one);

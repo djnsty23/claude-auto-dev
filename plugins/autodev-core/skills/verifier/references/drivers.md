@@ -117,7 +117,7 @@ async function webFlow(browser, base, name, steps) {
 
 const app = await startApp()
 if (app) {
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({ headless: true, args: ['--mute-audio'] })
   try {
     await webFlow(browser, app.base, '<flow-name>', async (page, base) => {
       await page.goto(`${base}/<path>`)

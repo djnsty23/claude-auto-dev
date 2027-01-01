@@ -768,7 +768,7 @@ function browserFor(run) {
         const driver = loadBrowserDriver(run);
         if (!driver) throw new Error('no playwright resolves; pass --playwright DIR');
         const timeout = Math.min(BROWSER_TIMEOUT_MS, Math.max(1000, run.deadlineAt - Date.now()));
-        run.browserServer = await driver.chromium.launchServer({ headless: true, timeout });
+        run.browserServer = await driver.chromium.launchServer({ headless: true, timeout, args: ['--mute-audio'] });
         if (run.closing) throw new Error('run ended during browser start');
         return driver.chromium.connect(run.browserServer.wsEndpoint(), { timeout });
     })().catch(async (error) => {

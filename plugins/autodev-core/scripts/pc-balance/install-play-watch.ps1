@@ -32,7 +32,7 @@ if (-not $BuildOnly) {
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 # winexe: a program without a console, so no window can appear.
 $New = "$Exe.new"
-$out = & $Csc /nologo /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/out:$New" (Join-Path $PSScriptRoot 'play-watch.cs')
+$out = & $Csc /nologo /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/out:$New" (Join-Path $PSScriptRoot 'play-watch.cs') (Join-Path $PSScriptRoot 'mute-browsers.cs')
 if ($LASTEXITCODE -ne 0) { throw "build failed: $out" }
 # The file of a program that just ended stays locked for a moment.
 for ($i = 1; ; $i++) {

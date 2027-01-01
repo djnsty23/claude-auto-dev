@@ -14,7 +14,7 @@ const CSC = path.join(process.env.WINDIR || '', 'Microsoft.NET', 'Framework64', 
 const MARK = '<!-- set by play-watch -->';
 let pass = 0;
 let fail = 0;
-const check = (name, ok, got) => { if (ok) { pass++; console.log(`  PASS  ${name}`); } else { fail++; console.log(`  FAIL  ${name}${got === undefined ? '' : `: ${JSON.stringify(got).slice(0, 400)}`}`); } };
+const check = (name, ok, got) => { if (ok) { pass++; console.log(`  PASS  ${name}`); } else { fail++; console.log(`  FAIL  ${name}${got === undefined ? '' : `: ${JSON.stringify(got).slice(0, 1200)}`}`); } };
 
 // What can be read anywhere: the three files that have to agree on the switch file's mark, and the build.
 {
@@ -256,7 +256,7 @@ async function live() {
         check('a parent is lowered', await until(20000, () => pr(parent) === LOW), pr(parent));
         fs.writeFileSync(leave, '');
         const c = await pidOf(child);
-        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(20000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent)]);
+        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(20000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent), c, parent, a, fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').slice(-700)]);
         await sleep(2500);
         fs.unlinkSync(sw(d));
         check('when the switch is gone the child gets a normal priority too', await until(10000, () => pr(c) === normal), pr(c));
@@ -311,12 +311,43 @@ async function live() {
     }
 }
 
+/** Programs that play silence: Windows lists them as sound, nobody hears them. */
+async function sound() {
+    console.log('\nmuting test browsers');
+    const src = path.join(tmp, 'quiet.cs');
+    fs.writeFileSync(src, 'using System.IO;class Q{static void Main(){var b=new byte[44+88200];var w=new BinaryWriter(new MemoryStream(b));w.Write(0x46464952);w.Write(36+88200);w.Write(0x45564157);w.Write(0x20746d66);w.Write(16);w.Write((short)1);w.Write((short)1);w.Write(44100);w.Write(88200);w.Write((short)2);w.Write((short)16);w.Write(0x61746164);w.Write(88200);new System.Media.SoundPlayer(new MemoryStream(b)).PlayLooping();System.Threading.Thread.Sleep(40000);}}');
+    const put = (...p) => { const f = path.join(tmp, ...p, 'chrome.exe'); fs.mkdirSync(path.dirname(f), { recursive: true }); return f; };
+    // A folder name of its own: another guard on this machine may mute the real one first.
+    const test = put('muted-by-this-suite', 'chromium-1');
+    const his = put('Google', 'Chrome', 'Application');
+    const c = spawnSync(CSC, ['/nologo', '/target:winexe', `/out:${test}`, src], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    if (c.status !== 0) { check('the silent program builds', false, c.stdout); return; }
+    fs.copyFileSync(test, his);
+    const d = state({ play: { muteFolders: ['\\muted-by-this-suite\\'] } });
+    const list = () => spawnSync(exe, ['--state', d, '--sounds'], { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout.split(/\r?\n/).map((l) => l.split('\t'));
+    const of = (p) => (list().find((l) => l[2] === String(p.pid)) || ['none'])[0];
+    const kids = [test, his].map((f) => spawn(f, [], { windowsHide: true, stdio: 'ignore' }));
+    let w;
+    try {
+        for (let i = 0; i < 40 && kids.some((k) => of(k) === 'none'); i++) await sleep(250);
+        if (kids.every((k) => of(k) === 'none')) { console.log('  SKIP  no sound device here: muting is not covered'); return; }
+        check('control: before the watcher both can be heard', kids.every((k) => of(k) === 'heard'), list());
+        w = spawn(exe, ['--state', d, '--only', path.join(tmp, 'nothing'), '--seconds', '12'], { windowsHide: true, stdio: 'ignore' });
+        const t = Date.now();
+        while (Date.now() - t < 9000 && of(kids[0]) !== 'muted') await sleep(200);
+        check('a test browser is muted within seconds', of(kids[0]) === 'muted', list());
+        check('a browser anywhere else stays as it is, same program name', of(kids[1]) === 'heard', list());
+        check('the log says so once', (fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').match(/muted 1 test browser/g) || []).length === 1);
+        check('no game was needed for it', !has(d));
+    } finally { for (const k of [...kids, w].filter(Boolean)) try { k.kill(); } catch { /* ended */ } }
+}
+
 async function main() {
     await null; // the constants below the call are set by now
     exe = path.join(tmp, 'play-watch.exe');
     const b = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, 'install-play-watch.ps1'), '-BuildOnly', '-OutDir', tmp], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
     check('the installer builds it', b.status === 0 && fs.existsSync(exe), b.stdout + b.stderr);
-    if (fs.existsSync(exe)) { await rules(); await live(); }
+    if (fs.existsSync(exe)) { await rules(); await live(); await sound(); }
     console.log(`\n${pass} passed, ${fail} failed`);
     await sleep(500);
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* a file of an ended program can stay locked */ }
