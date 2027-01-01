@@ -50,9 +50,9 @@ hostname=agents
 EOF
 
 # The user that does the work. No password and no sudo, so a job cannot undo the lines above.
-id agent >/dev/null 2>&1 || useradd --create-home --uid "$WORK_UID" --shell /bin/bash agent
-install -d -o agent -g agent /home/agent/repos /home/agent/work
-chmod 700 /home/agent
+id agent >/dev/null 2>&1 || useradd --create-home --home-dir /srv/agent --uid "$WORK_UID" --shell /bin/bash agent
+install -d -o agent -g agent /srv/agent/repos /srv/agent/work
+chmod 700 /srv/agent
 
 # Temporary files on the disk, not in memory: a large build may not eat the memory of the others.
 systemctl mask tmp.mount >/dev/null 2>&1
@@ -117,7 +117,7 @@ code=0
 systemd-run --quiet --wait --pipe --collect --unit="$unit" --slice=agents.slice --uid=agent --gid=agent \
   --working-directory="$dir" --property=MemoryMax="$mem" --property=MemorySwapMax=1G --property=OOMPolicy=kill \
   --property=KillMode=control-group --property=TimeoutStopSec=10 --property=NoNewPrivileges=yes \
-  --setenv=HOME=/home/agent --setenv=CI=1 \
+  --setenv=HOME=/srv/agent --setenv=CI=1 \
   /bin/bash -c "$1" || code=$?
 # A test that was frozen can fail on its own time limits. That red says nothing about the code.
 if [ "$code" -ne 0 ] && [ "$(pauses)" != "$before" ]; then

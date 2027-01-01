@@ -190,7 +190,7 @@ async function off(now) {
 }
 
 /** Commits and edits that exist only inside. Printed before a remove. */
-const ONLY_INSIDE = `cd /home/agent/work 2>/dev/null || exit 0
+const ONLY_INSIDE = `cd /srv/agent/work 2>/dev/null || exit 0
 for d in */; do [ -e "$d/.git" ] || continue
 n=$(git -C "$d" status --porcelain | wc -l); c=$(git -C "$d" rev-list --count HEAD --not --branches 2>/dev/null || echo '?')
 [ "$n$c" = "00" ] || echo "\${d%/}: $n changed files, $c commits"; done`;
@@ -230,7 +230,7 @@ const git = (cwd, args, opt = {}) => spawnSync('git', ['-C', cwd, ...args], { wi
 
 /** Sends one commit and its history, leaving out what is already there. */
 function send(repo, sha, name) {
-  const bare = `/home/agent/repos/${name}.git`;
+  const bare = `/srv/agent/repos/${name}.git`;
   const have = clean(inside('agent', `[ -d ${bare} ] || git init -q --bare ${bare}\ngit -C ${bare} for-each-ref --format='%(objectname)'`).stdout).split('\n').filter((x) => /^[0-9a-f]{40}$/.test(x));
   if (have.includes(sha)) return null;
   const known = have.filter((x) => git(repo, ['cat-file', '-e', `${x}^{commit}`]).status === 0).map((x) => `^${x}`);
@@ -244,7 +244,7 @@ function send(repo, sha, name) {
     if (r.status !== 0) return `cannot name ${sha}: ${r.stderr}`;
     r = git(tmp, ['bundle', 'create', '-q', '-', 'refs/heads/in', ...known], { encoding: 'buffer' });
     if (r.status !== 0) return `bundle: ${String(r.stderr)}`;
-    const w = wsl(['-d', NAME, '-u', 'agent', '--cd', '/home/agent', '--', 'sh', '-c', `cat > in-${process.pid}.bundle`], { input: r.stdout, timeout: 600000 });
+    const w = wsl(['-d', NAME, '-u', 'agent', '--cd', '/srv/agent', '--', 'sh', '-c', `cat > in-${process.pid}.bundle`], { input: r.stdout, timeout: 600000 });
     if (w.status !== 0) return `sending: ${clean(w.stderr)}`;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   const f = inside('agent', `cd ${bare} && git fetch -q ../../in-${process.pid}.bundle refs/heads/in:refs/heads/c-${sha.slice(0, 12)}; r=$?; rm -f ../../in-${process.pid}.bundle; exit $r`);
@@ -260,8 +260,8 @@ async function run(kind, repo, ref, command) {
   const name = path.basename(path.dirname(top)).replace(/[^\w.-]/g, '_');
   const bad = send(repo, sha, name);
   if (bad) { console.error(bad); return 2; }
-  const work = `/home/agent/work/${name}-${sha.slice(0, 8)}-${process.pid}`;
-  const bare = `/home/agent/repos/${name}.git`;
+  const work = `/srv/agent/work/${name}-${sha.slice(0, 8)}-${process.pid}`;
+  const bare = `/srv/agent/repos/${name}.git`;
   const made = inside('agent', `git -C ${bare} worktree add -q --detach ${work} ${sha}`);
   if (made.status !== 0) { console.error(clean(made.stderr)); return 2; }
   const started = Date.now();
