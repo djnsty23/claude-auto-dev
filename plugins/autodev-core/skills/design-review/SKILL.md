@@ -34,7 +34,8 @@ nothing graded it before publish.
 Read `${CLAUDE_SKILL_DIR}/references/record-format.md` to create a definition.
 Declare cases BEFORE capture: route, viewport, role, realistic data and state.
 Include long content, missing values, loading, failure/retry, narrow screens,
-wide screens (1440 and 1920, where sibling sections must share edges), every
+wide screens (1440 and 1920, where sibling sections must share edges, and one of
+at least 2200, where a bar or background capped at a container shows its cut ends), every
 modal with its primary action tapped at phone width, and the useful outcome. Define acceptance checks from requirements, not observations.
 Generate the ledger using the shipped CLI:
 

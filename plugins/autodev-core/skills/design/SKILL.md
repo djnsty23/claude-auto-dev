@@ -182,8 +182,8 @@ diff" is not a verification.
    both elements on cards and those over images or transparent surfaces, and keep the
    measurement method and unsupported cases explicit.
 6. For a whole product, or before shipping any UI change, run the `unslop` skill: it sweeps
-   every route at 390, 414 and 1280 and measures control rows, glued controls, double
-   borders, gutters, tap targets, truncation and rhythm against named thresholds, so the
+   every route at 390, 414, 1280 and 2200 and measures control rows, glued controls, double
+   borders, cut-off page bars, gutters, tap targets, truncation and rhythm against named thresholds, so the
    screenshots you inspect come with numbers.
 7. Bind the evidence to the tested version and environment.
 

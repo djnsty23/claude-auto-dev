@@ -4,7 +4,7 @@
 // component harvester (layout-probe.js harvestComponents) and the route sweep
 // (unslop-sweep.js).
 //
-// WHAT IT RUNS AGAINST. Twenty-two snapshots in
+// WHAT IT RUNS AGAINST. Forty-five snapshots in
 // tooling/fixtures/layout/components/snapshots, captured from a REAL browser
 // by tooling/capture-component-fixtures.js through the sweep's own capture()
 // adapter. None is hand-written: a snapshot invented here would encode this
@@ -22,6 +22,8 @@
 //                     beside its true positive: only the true ones fire
 //   ragged-group      a wrapping action row as it shipped, one positive per
 //                     RAGGED-GROUP trigger, and six shapes that must not fire
+//   bar-<case>        one page bar each in a 2200px window: four cut off at a
+//                     1440px container, ten that must stay quiet
 //
 // The browser half of the sweep is driven with a fake Playwright module, so
 // the route loop, redirects, sign-in, axe and pixel-diff bookkeeping run here
@@ -54,7 +56,7 @@ const load = (n) => JSON.parse(fs.readFileSync(path.join(SNAPS, n + '.json'), 'u
 const codesOf = (r) => r.findings.map((f) => f.code);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'unslop-test-'));
 
-const WIDTHS = [390, 414, 1280];
+const WIDTHS = [390, 414, 1280, 2200];
 const CODES = CHECKS.CODES;
 // What the header defect must trip. The touch-only two apply below 768.
 const HEADER_RULES = [
@@ -66,7 +68,7 @@ const TOUCH_RULES = [CODES.NO_GUTTER, CODES.TAP_TARGET];
 // ------------------------------------------------------------ fixtures are real
 
 const files = fs.existsSync(SNAPS) ? fs.readdirSync(SNAPS).filter((f) => f.endsWith('.json')) : [];
-check('25 component snapshots are committed (3 pages x 3 widths + 13 plants + false-positives + honeypot + ragged-group)', files.length === 25, files.length);
+check('45 component snapshots are committed (3 pages x 4 widths + 14 plants + false-positives + honeypot + ragged-group + 16 page bars)', files.length === 45, files.length);
 const shas = new Set();
 const probeShas = new Set();
 for (const f of files) {
@@ -142,13 +144,93 @@ for (const w of WIDTHS) {
 // ------------------------------------------------------------ one plant per rule
 
 for (const code of CHECKS.COMPONENT_CODES) {
-    const name = `plant-${code.toLowerCase()}-390`;
+    // CUT-BAR is asked only in a window wide enough for a bar to fall short.
+    const w = code === CODES.CUT_BAR ? 2200 : 390;
+    const name = `plant-${code.toLowerCase()}-${w}`;
     const r = CHECKS.analyse(load(name));
     const got = new Set(codesOf(r));
     check(`${name}: RED, ${code} fires`, got.has(code), [...got]);
     check(`${name}: and no other rule fires`, [...got].every((c) => c === code), [...got]);
-    const clean = CHECKS.analyse(load('components-clean-390'));
+    const clean = CHECKS.analyse(load(`components-clean-${w}`));
     check(`${name}: GREEN, the unplanted page reports 0 ${code}`, clean.counts.components[CHECKS.COUNT_KEY[code]] === 0);
+}
+
+// ------------------------------------------------------------ cut-off page bars
+//
+// cut-bar.html, one page bar per capture. The outcome of each is written out
+// by hand, with the reason a quiet one is quiet: a page whose bar was never
+// found would be quiet too.
+{
+    const EXPECT = {
+        'cut-2200': 'sticky fires bottom border',
+        'cut-footer-2200': 'footer fires background',
+        'cut-inner-2200': 'header fires bottom border',
+        'cut-shadow-2200': 'fixed fires shadow',
+        'cut-1440': 'sticky fullWidth bottom border',
+        'full-2200': 'sticky fullWidth bottom border',
+        'full-1440': 'sticky fullWidth bottom border',
+        'full-inner-2200': 'header fullWidth background',
+        'bleed-2200': 'header bleeds bottom border',
+        'card-2200': 'header card top border+bottom border',
+        'floating-2200': 'fixed card bottom border',
+        'column-2200': 'sticky column bottom border',
+        'panel-2200': 'sticky panel background+bottom border',
+        'article-2200': '',
+        'same-colour-2200': '',
+    };
+    const barsOf = (s) => CHECKS.pageBars(s.components.elements, CHECKS.DEFAULTS, s.viewport.clientWidth, s.viewport.clientHeight)
+        .map((b) => `${b.kind} ${b.fires ? 'fires' : b.exempt} ${b.paint.join('+')}`).join(' | ');
+    for (const [name, want] of Object.entries(EXPECT)) {
+        const s = load('bar-' + name);
+        check(`bar-${name}: ${want || 'no page bar with anything to see'}`, barsOf(s) === want, barsOf(s));
+        const got = codesOf(CHECKS.analyse(s));
+        check(`bar-${name}: the page reports ${/ fires /.test(want) ? 'CUT-BAR once' : 'nothing'}`, got.join() === (/ fires /.test(want) ? CODES.CUT_BAR : ''), got);
+    }
+    const marked = CHECKS.analyse(load('bar-marked-2200'));
+    check('bar-marked: a reviewed exemption silences it and is counted', marked.findings.length === 0 && marked.counts.components.exempt.markedOk === 1, marked.counts.components.exempt);
+    const f = CHECKS.analyse(load('bar-cut-2200')).findings[0];
+    check('bar-cut: the finding says how far the page goes on past each end', f && f.detail.leftGapPx === 380 && f.detail.rightGapPx === 380 && /cut off at 1440px/.test(f.note), f);
+
+    // The two that find no bar hold one: an article's own header, and a bar
+    // whose colour at 92% computes to oklab() and looks like the page.
+    const art = load('bar-article-2200').components.elements.filter((e) => e.tag === 'header');
+    check('bar-article: its header is there, bordered and 1440px wide', art.length === 1 && art[0].bw[2] === 1 && art[0].box.w === 1440, art.length);
+    const same = load('bar-same-colour-2200');
+    const hdr = same.components.elements.find((e) => e.tag === 'header');
+    check('bar-same-colour: the browser computed oklab() and the harvest resolved it', /^oklab/.test(hdr.bgc) && hdr.vis.bg.join() === '8,8,10,0.92' && hdr.vis.behind.join() === '8,8,10', hdr.vis);
+    hdr.vis.behind = [60, 60, 60];
+    check('bar-same-colour: over a lighter page the same bar fires', barsOf(same) === 'sticky fires background', barsOf(same));
+
+    // One fact changed at a time on a real capture, one per part of the rule.
+    const edited = (name, edit) => {
+        const s = load('bar-' + name);
+        const els = s.components.elements;
+        edit(els.find((e) => e.tag === 'header'), els, (tag) => els.find((e) => e.tag === tag));
+        return barsOf(s);
+    };
+    const EDITS = [
+        ['round corners make it a card', 'cut-2200', (h) => { h.br = [12, 12, 12, 12]; }, 'sticky card bottom border'],
+        ['side borders make it a card', 'cut-2200', (h) => { h.bw = [0, 1, 1, 1]; }, 'sticky card bottom border'],
+        ['a spread shadow that reaches the edges carries it', 'cut-2200', (h) => { h.ring = 400; }, 'sticky bleeds bottom border'],
+        ['role=banner on a plain div is a page bar', 'cut-2200', (h) => { h.tag = 'div'; h.pos = 'static'; h.role = 'banner'; }, 'banner fires bottom border'],
+        ['a dialog is a page of its own, wherever it is mounted', 'cut-2200', (h, els, by) => { h.pos = 'static'; by('dialog').p = els.length; els.push(Object.assign({}, h, { i: els.length, p: null, tag: 'main' })); }, 'header fires bottom border'],
+        ['a sticky table head is not a page bar', 'cut-2200', (h) => { h.tag = 'thead'; }, ''],
+        ['a bar narrower than 900px is a column heading', 'cut-2200', (h) => { h.box.l = 660; h.box.r = 1540; h.box.w = 880; }, ''],
+        ['a tall sticky box is not a bar', 'cut-2200', (h) => { h.box.h = 400; h.box.b = 400; }, ''],
+        ['a background picture is paint', 'cut-2200', (h) => { h.img = true; h.bw = [0, 0, 0, 0]; }, 'sticky fires background image'],
+        ['inside a card with padding, away from both sides of the window', 'cut-2200', (h, els, by) => { const d = by('dialog').box; d.l = 100; d.r = 2100; }, 'sticky panel bottom border'],
+        ['a capped line inside a painted bar that goes on is a detail', 'cut-inner-2200', (h, els) => {
+            h.tag = 'div';
+            h.vis.bg = [60, 60, 60, 1];
+            els.find((e) => e.p === h.i).pos = 'sticky';
+        }, 'sticky panel bottom border'],
+    ];
+    for (const [what, name, edit, want] of EDITS) check(`CUT-BAR: ${what}`, edited(name, edit) === want, edited(name, edit));
+
+    // Too narrow a window to ask in: null, never 0.
+    check('CUT-BAR at 390 is n/a, not 0', CHECKS.analyse(load('components-clean-390')).counts.components.cutBar === null);
+    check('CUT-BAR at 1280 is asked', CHECKS.analyse(load('components-clean-1280')).counts.components.cutBar === 0);
+    check('the sweep looks at a window of at least 2200px by default', SWEEP.parseViewports().some((v) => v.width >= 2200), SWEEP.parseViewports().map((v) => v.key));
 }
 
 // ------------------------------------------------------------ measured false positives
@@ -394,7 +476,7 @@ const card = (entries) => SWEEP.scorecardOf(entries.map(([route, name, w, extra]
     check('scorecard: the mess scores worse than the fix', fwd.targetBefore > fwd.targetAfter && fwd.targetAfter === 0, fwd);
     check('compare mess -> fixed: the fix COUNTS', fwd.verdict === 'COUNTS' && fwd.counts === true, fwd.verdict);
     const back = SWEEP.compareScorecards(fixed, mess);
-    check('planting the mess back flips it: NO-DROP, and every rule that rose is named', back.verdict === 'NO-DROP' && back.rises.length === 3, back);
+    check('planting the mess back flips it: NO-DROP, and every rule that rose is named', back.verdict === 'NO-DROP' && back.rises.length === WIDTHS.length, back);
     check('the rises name the header rules', back.rises.every((x) => /GLUED-CONTROLS \+1/.test(x)), back.rises);
 
     // A fix that improves its route while another route gets worse does not count.
@@ -410,7 +492,7 @@ const card = (entries) => SWEEP.scorecardOf(entries.map(([route, name, w, extra]
         card([['/', 'header-fixed-390', 390, { axe: 5 }]]));
     check('an axe count that rose stops a fix counting', ax.verdict === 'REGRESSED-ELSEWHERE' && /axe \+3/.test(ax.rises[0]), ax);
     const un = SWEEP.compareScorecards(mess, { routes: [] });
-    check('a capture missing on one side is listed as unmeasured, not compared', un.unmeasured.length === 3 && un.rows.length === 0, un.unmeasured);
+    check('a capture missing on one side is listed as unmeasured, not compared', un.unmeasured.length === WIDTHS.length && un.rows.length === 0, un.unmeasured);
     const sc = SWEEP.scoreOf(CHECKS.analyse(load('header-mess-390')), { axe: 4, pixelDiffPct: 1.5 });
     check('a score row carries rule hits by id, axe, the overflow family and the pixel diff',
         sc.rules['GLUED-CONTROLS'] === 1 && sc.axe === 4 && sc.ooc === 0 && sc.pixelDiffPct === 1.5 && sc.ruleHits === 14, sc);

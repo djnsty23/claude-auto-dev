@@ -2,7 +2,7 @@
 
 1. Start on a controlled page you own. Compare independent card rows,
    fixed-height headings and shared tracks using identical long/missing content
-   at 390, 414 and 1280 CSS pixels. Exercise required-field validation, pending,
+   at 390, 414, 1280 and 2200 CSS pixels. Exercise required-field validation, pending,
    error, retry and persisted confirmation. Keep screenshots, measurements,
    case population and source identities. This validates the mechanism only.
 2. Choose one existing site with confirmed scope, audience, actual brand rules,

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page bars</title>
+<!--
+  One page bar per ?case=. The cut ones stop at a 1440px container while the page
+  goes on, which nobody sees until the window is wider than that.
+    cut          a full-screen dialog's sticky header: the page's own colour at 92%
+                 and a hairline under it, over a fixed backdrop. Modelled on one that shipped.
+    cut-footer   a page footer with its own background
+    cut-inner    a full-width header whose painted row is the part that is capped
+    cut-shadow   a fixed white bar on a white page: only its shadow ends
+  The rest must stay quiet: full, full-inner (a capped line inside a bar that goes
+  on), bleed (a pseudo-element carries it), card, floating, article (a column's own
+  header), column (a rail beside it), panel (a visible centred panel), same-colour
+  (nothing to see at its ends) and marked (reviewed in the source).
+-->
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{background:rgb(8,8,10);color:#eee;font:16px/24px sans-serif}
+  a{color:inherit;text-decoration:none}
+  dialog{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;border:0;padding:0;overflow-y:auto;background:rgb(8,8,10);color:#eee}
+  .light{position:fixed;inset:0;pointer-events:none;background:radial-gradient(circle at 50% 20%,rgba(120,60,200,.35),transparent 60%)}
+  .wrap{position:relative;max-width:1440px;margin:0 auto;min-height:100vh}
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:68px;padding:12px 40px;background:rgba(8,8,10,.92);border-bottom:1px solid rgba(255,255,255,.12)}
+  .bar a{display:inline-flex;align-items:center;height:44px;padding:0 16px;border:1px solid #555;border-radius:8px}
+  .sticky{position:sticky;top:0;z-index:2}
+  .body{padding:40px}
+  .body p{max-width:640px;margin-bottom:16px}
+  .cap{max-width:1440px;margin:0 auto}
+  .foot{max-width:1440px;margin:0 auto;padding:60px 40px;background:#222}
+  .white{background:#fff;color:#111}
+  .white .bar{background:#fff;border:0;box-shadow:0 2px 12px rgba(0,0,0,.2);position:fixed;top:0;left:0;right:0;max-width:1440px;margin:0 auto}
+  .bleed{position:relative}
+  .bleed::before{content:"";position:absolute;top:0;left:-380px;width:2200px;height:67px;background:#222;z-index:-1}
+  .round{border:1px solid #555;border-radius:16px;margin-top:16px}
+  .fixed-card{position:fixed;top:24px;left:0;right:0;max-width:1440px;margin:0 auto}
+  .cols{display:grid;grid-template-columns:300px 1400px 300px;justify-content:center}
+  .rail{background:#222;min-height:600px;padding:16px}
+  .panel{max-width:1440px;margin:40px auto;background:#1c1c22}
+  /* computes to oklab(), as a utility framework's opacity modifier does */
+  .flat{background:color-mix(in oklab,rgb(8,8,10) 92%,transparent);border:0}
+</style></head><body>
+<script>
+  var c = (/[?&]case=([a-z-]+)/.exec(location.search) || [])[1] || 'cut';
+  var row = '<a href="#">Back</a><a href="#">Queue</a><a href="#">Close</a>';
+  var body = '<div class="body"><h1>Now playing</h1><p>The page under the bar.</p><p>More words on the page.</p><ul><li>One</li><li>Two</li><li>Three</li></ul></div>';
+  var bar = function (cls, attr) { return '<header class="bar ' + cls + '"' + (attr || '') + '>' + row + '</header>'; };
+  var pages = {
+    'cut': '<dialog open><div class="light"></div><div class="wrap">' + bar('sticky') + body + '</div></dialog>',
+    'cut-footer': body + '<footer class="foot"><p>Terms</p><p>Contact</p></footer>',
+    'cut-inner': '<header><div class="bar cap">' + row + '</div></header>' + body,
+    'cut-shadow': '<div class="white"><div class="bar">' + row + '</div><div style="height:100px"></div>' + body + '</div>',
+    'full': '<dialog open><div class="light"></div>' + bar('sticky') + '<div class="wrap">' + body + '</div></dialog>',
+    'full-inner': '<header style="background:#222"><div class="bar cap">' + row + '</div></header>' + body,
+    'bleed': '<div class="wrap">' + bar('bleed') + body + '</div>',
+    'card': '<div class="wrap">' + bar('round') + body + '</div>',
+    'floating': '<div class="bar fixed-card">' + row + '</div>' + body,
+    'article': '<main><article class="cap">' + bar('') + body + '</article></main>',
+    'column': '<div class="cols"><div class="rail">Library</div><div>' + bar('sticky') + body + '</div><div class="rail">Friends</div></div>',
+    'panel': '<div class="panel">' + bar('sticky') + body + '</div>',
+    'same-colour': '<div class="wrap">' + bar('sticky flat') + body + '</div>',
+    'marked': '<div class="wrap">' + bar('sticky', ' data-unslop-ok="CUT-BAR"') + body + '</div>'
+  };
+  document.body.insertAdjacentHTML('beforeend', pages[c]);
+</script>
+</body></html>

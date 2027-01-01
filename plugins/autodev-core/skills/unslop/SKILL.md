@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: Sweep a product's routes at phone and desktop widths for layout slop (mismatched control rows, glued controls, double borders, short stripes, missing gutters, small tap targets, truncated text, broken rhythm, overflow), turn what is measured into fix stories by component, hand them to auto, and prove each fix with a before/after scorecard.
+description: Sweep a product's routes at phone and desktop widths for layout slop (mismatched control rows, glued controls, double borders, short stripes, page bars cut off on a wide window, missing gutters, small tap targets, truncated text, broken rhythm, overflow), turn what is measured into fix stories by component, hand them to auto, and prove each fix with a before/after scorecard.
 when_to_use: "Invoked when the user says \"unslop\", \"sweep the UI\", \"is it sloppy\", \"clean up the UI\", \"visual sweep\", before ship on any UI change, or when the Brain dispatches a scheduled per-product sweep."
 allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Agent, Task
 model: opus
@@ -16,7 +16,7 @@ for what a customer can see.
 
 **Why a skill of its own and not a mode of `design` or `audit`.** `design` makes
 one surface and checks that surface. `audit` reads code. This one drives every
-route of a running product at 390, 414 and 1280 wide and at two short phone
+route of a running product at 390, 414, 1280 and 2200 wide and at two short phone
 heights (390x664, 414x736), opens its menus, measures the rendered page, and
 proves a fix moved the numbers. A mode hidden inside another skill would not
 fire on "unslop", and the before/after proof is its own procedure.
@@ -49,6 +49,7 @@ finding, and overridable on `rendered-layout-gate.js` as `--<name> <n>`.
 | `GLUED-CONTROLS` | two controls touch and differ in height, frame or fill | gap < `gluedGapPx` 2 |
 | `DOUBLE-BORDER` | a frame sits inside another frame on all four sides, or one element has a border and an outer ring | every gap <= `doubleBorderPx` 2 |
 | `SHORT-BAR` | a thin painted stripe on a container's top or bottom edge covers most of it but not all | height <= 8, covers >= 50%, misses an edge by > 2 |
+| `CUT-BAR` | a page bar (sticky, fixed, or a page-level header or footer) has its own background, border or shadow and ends at a max-width container while the page goes on past both ends. Shows only in a window wider than the container | page goes on > `cutBarMinGapPx` 48 and > 5% of the viewport each side, bar >= `cutBarMinWidthPx` 900, colour differs by >= `cutBarColourTol` 8 of 255 |
 | `NO-GUTTER` | text or a control sits too close to the screen edge | < `gutterMinPx` 12, widths <= 767 |
 | `TAP-TARGET` | an interactive element (with any positioned pseudo-element) is small | < `tapMinPx` 44 either axis, widths <= 767 |
 | `TRUNCATED-TEXT` | an ellipsis, a line clamp or a nowrap clip is hiding content | content exceeds its box by > 1 |
@@ -61,13 +62,15 @@ finding, and overridable on `rendered-layout-gate.js` as `--<name> <n>`.
 Correct shapes that look like defects are exempt and **counted**: a segmented
 button group (consistent, or with one selected segment joined by square corners), a pill or avatar (radius), a centred accent
 (narrow), a progress fill (track), a horizontal rail, a full-bleed band, a link
-inside a sentence, a small control wrapped by a 44px label or parent, a
+inside a sentence, a page bar that is a floating card, a column's or panel's own heading, or carried to the edges by a pseudo-element, a small control wrapped by a 44px label or parent, a
 non-interactive chip in a row of controls, text in a closed `<details>`,
 text under a short sticky or fixed bar on the viewport bottom of a page that
 scrolls, and a wrapped group that is a nav, a run of inline links, a list of
 unboxed text links, a one-width stack, or an aligned grid. The only
 way to exempt a real element is `data-unslop-ok="CODE ..."` in the product's
-source, reviewed like code and counted as `markedOk`.
+source, reviewed like code and counted as `markedOk`. `CUT-BAR` compares flat
+colours, so it cannot see a bar end against a gradient or a picture: look at the
+2200 screenshot for that.
 
 ## Run it
 
