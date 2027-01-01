@@ -115,7 +115,7 @@ function newPage(guards) {
     visit(u) { let stopped = false; if (guards.cdp) guards.cdp({ requestId: '1', request: { url: u }, frameId: 'main' }, () => { stopped = true; }); if (!stopped) console.log('VISITED ' + u); },
     popup(u) { if (guards.route) guards.route({ request: () => ({ url: () => u, isNavigationRequest: () => true, frame: () => { throw new Error('no frame yet'); } }), abort: async () => {}, continue: async () => console.log('VISITED ' + u) }); else console.log('VISITED ' + u); },
     async waitForSelector() { throw new Error('Timeout. locator resolved to ' + s.ready); },
-    async addInitScript(fn, seed) { page.seeded = seed; },
+    async addInitScript(fn, seed) { if (seed) page.seeded = seed; },
     async goto(u) {
       s = Object.assign({ url: u, n: 0, parts: { BODY: 'b1' } }, scenes[new URL(u).pathname]);
       s.els = Object.assign({}, s.els);
@@ -461,7 +461,14 @@ const DRIVER = process.env.QA_PLAYWRIGHT;
 const html = (body) => `<!doctype html><meta name=viewport content="width=device-width"><style>button,input{width:60px;height:60px}</style><title>t</title>${body}`;
 // Icon buttons of 24px that a pseudo-element enlarges to 44px.
 const ROWS = '<div style="height:64px"><button class=row>x</button></div>'.repeat(30) + '<style>.row{width:24px;height:24px;margin:20px;padding:0;border:0;position:relative}.row::after{content:"";position:absolute;inset:-10px}</style>';
+// The links sit where measuring can scroll them, and the page reacts to a scroll.
+const SIGNUP = (react) => `<button id=acc style="height:48px;width:96px">Account</button><div id=m hidden><button id=orders style="height:48px;width:96px">Orders</button></div>
+<h1>Sign up</h1>${'<input style="display:block;height:48px;width:300px;margin:24px 0">'.repeat(4)}<p>By signing up you agree to our <a href="/a">Terms</a> and <a href="/a">Privacy Policy</a>.</p>
+<section style="height:900px">More</section><script>acc.onclick=()=>{m.hidden=!m.hidden};orders.onclick=()=>{orders.textContent="Orders (2)"};${react}</script>`;
 const PAGES = {
+    '/scroll-menu': SIGNUP('addEventListener("scroll",()=>{m.hidden=true},{passive:true})'),
+    '/scroll-end': SIGNUP('document.addEventListener("scrollend",()=>{m.hidden=true})'),
+    '/scroll-step': SIGNUP('orders.onclick=()=>{};addEventListener("scroll",()=>{orders.textContent="Scrolled"});orders.addEventListener("click",()=>scrollTo(0,300))'),
     '/blank': '',
     '/clean': '<h1>Hi</h1><button id=go onclick="this.textContent=\'x\'">go</button>',
     '/dead': '<h1>Hi</h1><button id=go>go</button>',
@@ -657,6 +664,13 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await Promise.all([next(), next(), next(), next()]);
         // Measuring leaves the page where it was.
         await expect('/tap-large-panel', [{ action: 'probeDom' }], 0, [], { invariants: [{ name: 'i', expr: 'panel.scrollTop === 37' }] });
+    });
+    it('the page is not told of a scroll that only measures', async () => {
+        const steps = [click('#acc'), { action: 'probeDom' }, click('#orders')];
+        await expect('/scroll-menu', steps, 0, []);
+        await expect('/scroll-end', steps, 0, []);
+        // A scroll of its own still reaches it, also after a measurement.
+        await expect('/scroll-step', [...steps, { action: 'assertText', selector: '#orders', pattern: 'Scrolled' }], 0, []);
     });
     it('a page that empties itself is not a pass', () => expect('/emptied', [{ action: 'click', selector: '#go' }, { action: 'probeDom' }], 2, []));
     it('a redirect chain is asked for once', async () => {

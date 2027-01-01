@@ -611,12 +611,18 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     };
     const tooSmall = (box) => !box || box.width < minTapPx || box.height < minTapPx;
     // The edge of the screen or of a scroll panel may cut a control off, so a small one is measured again in the
-    // middle of the screen. Everything is scrolled back before the page can draw.
+    // middle of the screen. Everything is scrolled back before the page can draw, and the page is not told of it:
+    // a menu that closes on scroll stays open for the next step. The browser tells it with the next frame.
     const reachable = (el) => {
         const first = hitBox(el);
         if (!tooSmall(first)) return first;
         const at = [];
         for (let e = el; e; e = e.assignedSlot || e.parentElement || e.getRootNode().host) at.push([e, e.scrollLeft, e.scrollTop]);
+        const hush = window.__qaPlaytestHush;
+        if (hush) {
+            hush.now++;
+            requestAnimationFrame(() => requestAnimationFrame(() => { hush.now--; }));
+        }
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
         const again = hitBox(el);
         for (const [e, left, top] of at) if (e.scrollLeft !== left || e.scrollTop !== top) e.scrollTo({ left, top, behavior: 'instant' });
@@ -753,6 +759,13 @@ async function guardPopups(ctx, mainPage, onPopup) {
         onPopup(req.url());
         return route.abort('aborted');
     });
+}
+
+/** Runs in the page before its own scripts, so this listener is the first: it keeps a scroll made to measure from the page. */
+function hushScroll() {
+    const hush = { now: 0 };
+    Object.defineProperty(window, '__qaPlaytestHush', { value: hush });
+    for (const type of ['scroll', 'scrollend']) window.addEventListener(type, (e) => { if (hush.now) e.stopImmediatePropagation(); }, { capture: true, passive: true });
 }
 
 /** In the page, before its own scripts: seed storage on the local page only, never in a frame of another host. */
@@ -1003,6 +1016,7 @@ async function runViewport(browser, vp, shared) {
         for (const event of ['request', 'download', 'filechooser']) page.on(event, () => { run.activity++; });
         page.on('dialog', (d) => { run.activity++; d.dismiss().catch(() => {}); });
         ctx.on('page', (p) => { if (p !== page) { run.activity++; p.close().catch(() => {}); } });
+        await page.addInitScript(hushScroll);
         if (plan.seedStorage && typeof plan.seedStorage === 'object') await page.addInitScript(seedLocalStorage, plan.seedStorage);
 
         try {
