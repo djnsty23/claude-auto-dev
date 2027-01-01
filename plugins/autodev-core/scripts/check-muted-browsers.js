@@ -24,7 +24,9 @@
  *   - Lighthouse `--chrome-flags`: the flag inside them.
  * A line with `sound-ok: <reason>`, on the call or just above it, is an exception.
  *
- * WHAT IT CANNOT SEE: a browser started by a program that is not in the repository.
+ * WHAT IT CANNOT SEE: a browser started by a program that is not in the repository. A
+ * variable is followed by its name alone, so a parameter that shares the name of a muted
+ * list reads as that list.
  *
  *   node check-muted-browsers.js [--root DIR] [--json]
  *   exit 0 every start is muted, 1 one is not, 2 not run: bad arguments, nothing to read, a file unreadable
@@ -93,24 +95,46 @@ function withoutIgnored(part) {
     return out;
 }
 
+/** Is the assignment at `index` only made under a condition? */
+function sometimes(text, index) {
+    const lines = text.slice(0, index).split('\n');
+    const own = lines.pop();
+    const indent = /^\s*/.exec(text.slice(index - own.length))[0].length;
+    if (own.trim()) return true; // behind something on its own line: if (x) name = ...
+    for (let depth = indent, k = lines.length - 1; k >= 0 && depth > 0; k--) {
+        if (!lines[k].trim()) continue;
+        const d = /^\s*/.exec(lines[k])[0].length;
+        if (d >= depth) continue;
+        if (/^\s*(?:\}\s*)?(?:else|elif|elseif|if|for|foreach|while|do|try|except|catch|finally|switch|case|with)\b/i.test(lines[k])) return true;
+        depth = d;
+    }
+    return false;
+}
+
 /** Does this piece of code hold what `test` looks for, itself or through variables that hold it wherever they are assigned? */
 function holds(part, text, test, depth = 0) {
     const own = withoutIgnored(part);
     if (test(own)) return true;
     if (depth > 2) return false;
-    // Names that are read: no property names, no members, nothing inside a string.
-    const bare = own.replace(/(['"])(?:\\.|(?!\1).)*\1/g, "''");
+    // Names that are read: no property names, no members, nothing inside a string. Same length, so places stay.
+    const bare = own.replace(/(['"])(?:\\.|(?!\1).)*\1/g, (q) => q[0] + ' '.repeat(q.length - 2) + q[0]);
     for (const m of bare.matchAll(/(?<![\w$])(?<!(?<!\.\.)\.)([A-Za-z_$][\w$]*)(?![\w$])(?!\s*(?::|\?\.|\.|\[))/g)) {
+        if (!certain(bare, m.index, m.index + m[1].length)) continue;
         const name = m[1].replace(/\$/g, '\\$');
-        const values = [...text.matchAll(new RegExp(`(?:\\b(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=(?!=)|^[ \\t]*\\$?${name}\\s*=(?!=))\\s*`, 'gm'))].map((a) => {
+        const declared = `\\b(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=(?!=)`;
+        const again = `(?:^|[;{)]|\\belse\\b)[ \\t]*\\$?${name}\\s*=(?!=)`;
+        let always = false;
+        const values = [...text.matchAll(new RegExp(`(?:(${declared})|${again})\\s*`, 'gm'))].map((a) => {
             const at = a.index + a[0].length;
             const eol = text.indexOf('\n', at);
-            return /[[({]/.test(text[at] || '') ? balanced(text, at) : text.slice(at, eol < 0 ? undefined : eol);
+            if (a[1] || !sometimes(text, a.index + (a[0].length - a[0].replace(/^\s+/, '').length))) always = true;
+            return /[[({]/.test(text[at] || '') ? balanced(text, at) + text.slice(at + balanced(text, at).length, eol < 0 ? undefined : Math.max(eol, at + balanced(text, at).length)) : text.slice(at, eol < 0 ? undefined : eol);
         });
-        if (values.length && values.every((v) => v !== part && holds(v, text, test, depth + 1))) return true;
+        if (always && values.every((v) => v !== part && holds(v, text, test, depth + 1))) return true;
     }
     return false;
 }
+
 /** Is the code just before a value the kind that may not use it: a condition, a comparison, a search? */
 function unsure(before, after) {
     return /(?:[!=]==?|[<>?|&])\s*$/.test(before) || /\?(?![.?])[^,;{}]*:\s*$/.test(before) || /\b(?:else|if|or|and|not|in)\s*$/.test(before)
@@ -125,18 +149,22 @@ function mutes(x) {
         let to = at + MUTE.length;
         if (/[\w-]/.test(x[to] || '') || x[to] === '=') continue;
         if (/['"]/.test(x[from - 1] || '') && x[to] === x[from - 1]) { from--; to++; }
-        let sure = !unsure(x.slice(0, from), x.slice(to));
-        // The lists and brackets it stands in, outwards, as far as this piece goes.
-        for (let depth = 0, i = from - 1; sure && i >= 0; i--) {
-            if (/[)\]}]/.test(x[i])) depth++;
-            else if (/[([{]/.test(x[i])) {
-                if (depth) depth--;
-                else sure = !unsure(x.slice(0, i), x.slice(i + balanced(x, i).length));
-            }
-        }
-        if (sure) return true;
+        if (certain(x, from, to)) return true;
     }
     return false;
+}
+
+/** Does nothing decide whether the piece from..to of `x` is used: not beside it, and not beside the lists and brackets it stands in? */
+function certain(x, from, to) {
+    if (unsure(x.slice(0, from), x.slice(to))) return false;
+    for (let depth = 0, i = from - 1; i >= 0; i--) {
+        if (/[)\]}]/.test(x[i])) depth++;
+        else if (/[([{]/.test(x[i])) {
+            if (depth) depth--;
+            else if (unsure(x.slice(0, i), x.slice(i + balanced(x, i).length))) return false;
+        }
+    }
+    return true;
 }
 const mutesFirefox = (x) => QUIET_FIREFOX.test(x);
 
@@ -208,11 +236,12 @@ function scan(raw, file, seen = { starts: 0 }) {
         const fox = /\bfirefox\b/i.exec(text);
         const list = /\bprojects\s*:\s*\[/.exec(text);
         const last = list ? list.index + list[0].length - 1 + balanced(text, list.index + list[0].length - 1).length : 0;
-        let shared = false; // options that hold for every project
+        const uses = [...text.matchAll(/\buse\s*:\s*\{/g)].filter((m) => !list || m.index < list.index || m.index > last).map((m) => [m.index, m.index + m[0].length - 1 + balanced(text, m.index + m[0].length - 1).length]);
+        let shared = false; // options in the config's own `use`, which hold for every project
         for (const m of text.matchAll(/\blaunchOptions\b\s*(:\s*)?/g)) {
             const at = m.index + m[0].length;
             const part = !m[1] ? 'launchOptions' : /[[({]/.test(text[at] || '') ? balanced(text, at) : /^[^,}\n]*/.exec(text.slice(at))[0];
-            if (!list || m.index < list.index || m.index > last) shared = true;
+            if (uses.some(([a, b]) => m.index > a && m.index < b)) shared = true;
             if (!holds(part, text, mutes)) add(m.index, `launchOptions without ${MUTE}`);
             if (fox && !holds(part, text, mutesFirefox)) add(m.index, 'this config names Firefox: every launchOptions sets firefoxUserPrefs media.volume_scale to "0.0"');
         }
