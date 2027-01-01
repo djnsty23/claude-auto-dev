@@ -10,7 +10,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const script = path.join(__dirname, 'agents-linux', 'agents-linux.js');
-const { parseList, findGame, decide, parseStatus, STALE_MS } = require(script);
+const { writeJson, parseList, findGame, decide, parseStatus, STALE_MS } = require(script);
 let passed = 0; let failed = 0;
 const check = (name, ok, got) => { if (ok) passed++; else { failed++; console.log(`FAIL ${name}${got === undefined ? '' : ` got ${JSON.stringify(got)}`}`); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -49,6 +49,10 @@ check('never stops the other Linux systems', !/--shutdown|wslconfig/.test(code))
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-linux-'));
   const f = (n) => path.join(tmp, n);
   fs.mkdirSync(f('state')); fs.mkdirSync(f('own'));
+  // A folder in the place of the file refuses the replacement on every system, as an open file does on Windows.
+  fs.mkdirSync(f('busy/x'), { recursive: true });
+  check('a refused state write is no crash', writeJson(f('busy'), {}) === false && !fs.readdirSync(tmp).some((n) => /tmp$/.test(n)), fs.readdirSync(tmp));
+  check('a normal state write', writeJson(f('fine'), { a: 1 }) === true && JSON.parse(fs.readFileSync(f('fine'), 'utf8')).a === 1);
   fs.writeFileSync(f('paths'), work.join('|'));
   fs.writeFileSync(f('look.js'), `const fs=require('fs');setInterval(()=>{try{process.stdout.write(fs.readFileSync(${JSON.stringify(f('paths'))},'utf8')+'\\n')}catch{}},200)`);
   fs.writeFileSync(f('guard.js'), `const fs=require('fs');process.stdin.on('data',d=>fs.appendFileSync(${JSON.stringify(f('said'))},d));process.stdin.on('end',()=>process.exit(0))`);

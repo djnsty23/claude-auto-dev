@@ -42,7 +42,11 @@ const wantFile = path.join(dir, 'want');
 const place = process.env.AGENTS_LINUX_PLACE || 'F:\\wsl\\agents';
 
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
-const writeJson = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); const t = `${f}.${process.pid}.tmp`; fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); };
+/** False when it could not be written now. Windows refuses to replace a file while another program reads it. */
+function writeJson(f, v) {
+  const t = `${f}.${process.pid}.tmp`;
+  try { fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); return true; } catch { fs.rmSync(t, { force: true }); return false; }
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clean = (s) => String(s || '').replace(/\0/g, '').split(/\r?\n/).filter((l) => !/^wsl: Failed to start the systemd user session/.test(l)).join('\n').trim();
 // WSL_UTF8 makes wsl.exe itself answer in UTF-8.
@@ -87,15 +91,12 @@ function watcher() {
   return s && Date.now() - s.at < STALE_MS && alive(s.pid) ? s : null;
 }
 
-// One hidden PowerShell for the whole time, one line of program paths per look.
-const LOOK = `while ($true) { $l = [Diagnostics.Process]::GetProcesses() | ForEach-Object { try { $_.MainModule.FileName } catch { } ; $_.Dispose() } | Sort-Object -Unique; [Console]::Out.WriteLine(($l -join '|')); [Console]::Out.Flush(); Start-Sleep -Milliseconds ${TICK_MS} }`;
-
 async function watch() {
   if (watcher()) return 0;
   let paths = null; let seen = 0; let buf = ''; let done = false; let last = ''; let told = 0;
   const look = process.env.AGENTS_LINUX_LOOK
     ? spawn(process.execPath, [process.env.AGENTS_LINUX_LOOK], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', LOOK], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'look.ps1'), '-EveryMs', String(TICK_MS)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   look.stdout.setEncoding('utf8');
   look.stdout.on('data', (d) => { buf += d; const p = buf.split(/\r?\n/); buf = p.pop(); if (p.length) { paths = p.pop().split('|').filter(Boolean); seen = Date.now(); } });
   const guardCmd = process.env.AGENTS_LINUX_GUARD ? [process.execPath, [process.env.AGENTS_LINUX_GUARD]] : ['wsl.exe', ['-d', NAME, '-u', 'root', '--cd', '/', '--', '/usr/local/sbin/agents-guard']];
@@ -292,5 +293,5 @@ async function main(argv) {
   return 64;
 }
 
-module.exports = { parseList, findGame, decide, parseStatus, STALE_MS };
+module.exports = { writeJson, parseList, findGame, decide, parseStatus, STALE_MS };
 if (require.main === module) main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(e.message); process.exitCode = 1; });
