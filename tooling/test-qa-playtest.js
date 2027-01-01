@@ -282,6 +282,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
 
         const mockDomPage = {
             evaluate: async (fn, cfg) => {
+                if (!cfg) return undefined; // waits for a scroll to end
                 assert.equal(typeof fn, 'function');
                 assert.equal(cfg.vw, 390);
                 assert.equal(cfg.minTapPx, 44);

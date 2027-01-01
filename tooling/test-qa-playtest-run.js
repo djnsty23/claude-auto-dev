@@ -468,6 +468,11 @@ const SIGNUP = (react) => `<button id=acc style="height:48px;width:96px">Account
 const PAGES = {
     '/scroll-menu': SIGNUP('addEventListener("scroll",()=>{m.hidden=true},{passive:true})'),
     '/scroll-end': SIGNUP('document.addEventListener("scrollend",()=>{m.hidden=true})'),
+    '/scroll-no-frames': SIGNUP('requestAnimationFrame=()=>0;orders.onclick=()=>{};addEventListener("scroll",()=>{orders.textContent="Scrolled"});orders.addEventListener("click",()=>scrollTo(0,300))'),
+    '/scroll-smooth': `<style>html{scroll-behavior:smooth}section{height:900px;padding:60px 16px}nav a{display:inline-block;padding:16px}</style>
+<nav style="position:sticky;top:0"><a href="#home" class=on>Home</a><a href="#features">Features</a><a href="#pricing">Pricing</a></nav>
+${['home', 'features', 'pricing'].map((id) => `<section id=${id}><h2>${id}</h2><p>Read more about it in <a href="/a">the guide</a> today.</p>${id === 'pricing' ? '<button id=tiny style="all:unset;width:24px;height:24px">x</button>' : ''}</section>`).join('')}
+<script>addEventListener("scroll",()=>{let at;for(const s of document.querySelectorAll("section"))if(s.getBoundingClientRect().top<200)at=s.id;for(const a of document.querySelectorAll("nav a"))a.className=a.hash==="#"+at?"on":""},{passive:true})</script>`,
     '/scroll-step': SIGNUP('orders.onclick=()=>{};addEventListener("scroll",()=>{orders.textContent="Scrolled"});orders.addEventListener("click",()=>scrollTo(0,300))'),
     '/blank': '',
     '/clean': '<h1>Hi</h1><button id=go onclick="this.textContent=\'x\'">go</button>',
@@ -670,7 +675,13 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/scroll-menu', steps, 0, []);
         await expect('/scroll-end', steps, 0, []);
         // A scroll of its own still reaches it, also after a measurement.
+        const scrolled = { action: 'assertText', selector: '#orders', pattern: 'Scrolled' };
+        await expect('/scroll-no-frames', [...steps, scrolled], 0, []);
         await expect('/scroll-step', [...steps, { action: 'assertText', selector: '#orders', pattern: 'Scrolled' }], 0, []);
+    });
+    it('measuring waits for a smooth scroll of the page to end', async () => {
+        const go = click('nav a[href="#pricing"]'), rest = { action: 'wait', ms: 1500 }, probe = { action: 'probeDom' };
+        await expect('/scroll-smooth', [go, probe, rest, { action: 'assertText', selector: 'nav a.on', pattern: 'Pricing' }], 1, ['TAP-TARGET']);
     });
     it('a page that empties itself is not a pass', () => expect('/emptied', [{ action: 'click', selector: '#go' }, { action: 'probeDom' }], 2, []));
     it('a redirect chain is asked for once', async () => {
