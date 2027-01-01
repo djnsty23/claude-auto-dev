@@ -96,6 +96,7 @@ function newPage(guards) {
   const lose = (what) => { if (s.lost && s.lost.test(what)) { s.lost = null; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'); } };
   const locator = (sel) => ({
     first() { return this; },
+    nth() { return this; },
     async count() { if (sel === '((') throw new Error('bad selector'); lose('count'); return s.els[sel] ? 1 : 0; },
     async isVisible() { return Boolean(s.els[sel]); },
     async innerText() { return s.els[sel].text || ''; },
@@ -399,6 +400,9 @@ describe('qa-playtest run, scripted browser', () => {
         const parse = (step, extra) => { fs.writeFileSync(file, JSON.stringify({ route: '/a', journeys: [{ name: 'j', steps: step ? [step] : [] }], ...extra })); return () => QA.parsePlan(file); };
         assert.throws(parse({ action: 'click' }), /needs a "selector"/);
         assert.throws(parse({ action: 'assertText', selector: 'p' }), /needs a "pattern"/);
+        assert.throws(parse({ action: 'click', selector: 'p', checkDeadclick: true }), /Unknown field "checkDeadclick" in step "click"/);
+        assert.throws(parse({ action: 'assertVisible', selector: 'p', hasText: 'x' }), /Unknown field "hasText" in step "assertVisible"/);
+        assert.throws(parse(null, { seedStorrage: {} }), /Unknown field "seedStorrage" in the plan/);
         assert.throws(parse({ action: 'assertText', selector: 'p', pattern: '(' }), /Bad pattern/);
         assert.throws(parse(null, { invariants: [{ name: 'x' }] }), /Invalid invariant/);
         assert.throws(parse(null, { stepTimeoutMs: 0 }), /stepTimeoutMs/);
@@ -588,6 +592,22 @@ ${['home', 'features', 'pricing'].map((id) => `<section id=${id}><h2>${id}</h2><
     '/shop': '<nav><span>Browse all our things</span> <a href="/a">Home</a> <a href="/b">Cart</a></nav>',
     '/footer': '<footer><span>© 2026 Acme</span> <a href="/a">Privacy</a> <a href="/b">Terms</a></footer>',
     '/language': '<div><b>EN</b> | <a href="/a">RO</a></div>',
+    '/declined': '<button id=go>Pay</button><p id=ok hidden>Order placed</p><p id=faint style="opacity:0">Order placed</p><p class=msg hidden>Order placed</p><p class=msg>Card declined</p>',
+    '/hidden-clock': '<h1>Hi</h1><p id=t style="display:none">0</p><p class=c hidden>0</p><p class=c>0</p><script>setInterval(()=>{t.textContent++;document.querySelectorAll(".c")[1].textContent++},200)</script>',
+    '/two-modals': '<div class=m hidden>One</div><div class=m style="position:fixed;inset:80px;background:#ccc">Two</div><div class=n hidden>One</div><div class=n hidden>Two</div>',
+    '/long-settings': '<h1>Hi</h1><div style="height:1200px">Rows</div><button style="all:unset;display:block;width:20px;height:20px">x</button>',
+    '/closed-drawer': '<h1>Hi</h1><div style="position:fixed;inset:0 auto 0 0;width:300px;transform:translateX(-110%)"><button style="all:unset;display:block;width:20px;height:20px">x</button></div>',
+    '/game-sheet': '<style>html,body{margin:0;height:100%;overflow:hidden}#t{position:absolute;left:0;right:0;bottom:0;height:300px;transform:translateY(100%)}#t.on{transform:none}</style><button id=go style="width:60px;height:60px" onclick="t.classList.add(&quot;on&quot;)">Shop</button><button id=dead style="width:60px;height:60px">Shop</button><div id=t>Shop<button id=x style="width:60px;height:60px" onclick="t.classList.remove(&quot;on&quot;)">Close</button></div>',
+    '/locked-mid': '<style>body{margin:0}</style><div style="height:3000px;padding-top:1000px"><p id=t>Saved</p></div><script>scrollTo(0,900);document.body.style.overflow="hidden"</script>',
+    '/no-box': '<div id=t style="display:contents"><p>Saved</p></div>',
+    '/clipped': '<div id=t style="clip-path:inset(100%)">Saved</div>',
+    '/notice': '<h1>Hi</h1><dialog open style="position:static">Cookies</dialog><button style="all:unset;display:block;width:20px;height:20px">x</button>',
+    '/modal': '<h1>Hi</h1><button style="all:unset;display:block;width:20px;height:20px">x</button><dialog id=d><h2>Sure?</h2></dialog><script>d.showModal()</script>',
+    '/cookie-bar': '<style>body{margin:0}</style><div style="height:740px"></div><div role=status style="height:60px">3 results</div><div style="height:900px"></div><div role=alert style="position:fixed;bottom:0;left:0;right:0;height:80px;background:#eee">Cookies</div>',
+    '/cookie-bar-end': '<style>body{margin:0}</style><div style="height:740px"></div><div role=status style="height:60px">3 results</div><div role=alert style="position:fixed;bottom:0;left:0;right:0;height:120px;background:#eee">Cookies</div>',
+    '/top-bar': '<style>body{margin:0}</style><div role=status style="height:40px">3 results</div><div style="height:2000px"></div><div role=banner style="position:fixed;top:0;left:0;right:0;height:60px;background:#eee">Shop</div>',
+    '/tall-canvas': '<canvas id=c width=390 height=1600></canvas><script>c.onclick=(e)=>{c.title=e.offsetY}</script>',
+    '/seeded': '<p id=t>no</p><script>t.textContent=localStorage.getItem("tour-seen")+"|"+localStorage.getItem("o")</script>',
     '/nav': '<div>Our shop<ul><li><a href="/a">Home</a></li><li><span><a href="/b">Cart</a> | <a href="/c">Help</a></span></li></ul></div>',
     '/links': '<h1>Hi</h1><a id=out style="display:block;height:60px" href="OUT">out</a><a id=hop style="display:block;height:60px" href="/redirect">hop</a><button id=pop onclick="window.open(\'OUT\')">p</button>',
 };
@@ -746,6 +766,44 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/fades', [{ action: 'assertVisible', selector: '#t' }, click('#go'), { action: 'assertHidden', selector: '#t' }], 0, []);
         await expect('/appears', [{ action: 'assertHidden', selector: '#t' }, click('#go'), { action: 'assertVisible', selector: '#t' }], 0, []);
     });
+    const WAIT = { waitMs: 300 };
+    it('text and timers that nobody can see do not count', async () => {
+        for (const selector of ['#ok', '#faint', '.msg']) await expect('/declined', [{ action: 'assertText', selector, pattern: 'order placed', ...WAIT }], 1, ['COLD-START-WALL']);
+        await expect('/declined', [{ action: 'assertText', selector: '.msg', pattern: 'declined', ...WAIT }], 0, []);
+        await expect('/hidden-clock', [{ action: 'checkTimer', selector: '#t' }], 1, ['TIMER-STALL']);
+        await expect('/hidden-clock', [{ action: 'checkTimer', selector: '.c' }], 0, []);
+    });
+    it('an assertion looks at every match', async () => {
+        await expect('/two-modals', [{ action: 'assertHidden', selector: '.m', ...WAIT }], 1, ['ORPHAN-OVERLAY']);
+        await expect('/two-modals', [{ action: 'assertVisible', selector: '.m', ...WAIT }, { action: 'assertHidden', selector: '.n', ...WAIT }], 0, []);
+    });
+    it('controls further down are measured, those in a closed drawer are not', async () => {
+        const r = await expect('/long-settings', [{ action: 'probeDom' }], 1, ['TAP-TARGET'], { invariants: [{ name: 'i', expr: 'scrollY === 0' }] });
+        assert.equal(r.report.population.buttonsScanned, 1);
+        await expect('/closed-drawer', [{ action: 'probeDom' }], 0, []);
+    });
+    it('a sheet under a page that cannot scroll is not in sight', async () => {
+        const seen = { action: 'assertVisible', selector: '#t', ...WAIT };
+        const gone = { action: 'assertHidden', selector: '#t', ...WAIT };
+        await expect('/game-sheet', [gone, click('#go'), seen, click('#x'), gone], 0, []);
+        await expect('/game-sheet', [{ action: 'click', selector: '#dead' }, seen], 1, ['COLD-START-WALL']);
+        await expect('/locked-mid', [seen], 0, []);
+    });
+    it('an element without a box counts by what is in it, a clipped one does not', async () => {
+        await expect('/no-box', [{ action: 'assertVisible', selector: '#t', ...WAIT }], 0, []);
+        await expect('/clipped', [{ action: 'assertHidden', selector: '#t', ...WAIT }], 0, []);
+    });
+    it('only a modal dialog takes the page out of the scan', async () => {
+        await expect('/notice', [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
+        await expect('/modal', [{ action: 'probeDom' }], 0, []);
+    });
+    it('a pinned bar collides only with what cannot be scrolled free', async () => {
+        await expect('/cookie-bar', [{ action: 'probeDom' }], 0, []);
+        await expect('/cookie-bar-end', [{ action: 'probeDom' }], 1, ['OVERLAY-COLLISION']);
+        await expect('/top-bar', [{ action: 'probeDom' }], 1, ['OVERLAY-COLLISION'], { probes: { overlaySelectors: ['[role=status]', '[role=banner]'] } });
+    });
+    it('a canvas taller than the screen is clicked where the plan says', () => expect('/tall-canvas', [{ action: 'canvasClick', selector: '#c', ry: 0.95, checkDeadClick: true }], 0, [], { invariants: [{ name: 'i', expr: 'Math.abs(c.title - 1520) < 2' }] }));
+    it('storage is there before the page starts', () => expect('/seeded', [{ action: 'assertText', selector: '#t', pattern: '^1[|][{]"a":2[}]$' }], 0, [], { seedStorage: { 'tour-seen': '1', o: { a: 2 } } }));
     it('only a page that scrolls sideways overflows', async () => {
         for (const r of ['/side-body', '/side-html', '/side-clip']) await expect(r, [{ action: 'probeDom' }], 0, []);
         for (const r of ['/side-real', '/side-html-scrolls']) await expect(r, [{ action: 'probeDom' }], 1, ['OVERFLOW']);
