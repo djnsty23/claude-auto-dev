@@ -278,6 +278,8 @@ function run(opts) {
                 }
             }
         } else {
+            // The mark for the next page may mean something only to this process.
+            if (message.result && message.result.nextCursor) used = true;
             send(message);
             if (message.id === clientInit) { clientInit = null; becomeReady(); }
         }

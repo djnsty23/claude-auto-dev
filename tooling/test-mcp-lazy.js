@@ -36,7 +36,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   if (m.id === undefined) return;
   if (m.method === 'initialize') return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, serverInfo: { name: 'fake', version: '1' }, capabilities: { tools: {}, ...(full ? { prompts: {}, resources: {}, logging: {} } : {}) } } }), Number(env.FAKE_SLOW || 0));
   if (full && m.method === 'prompts/list') return out({ jsonrpc: '2.0', id: m.id, result: { prompts: [{ name: 'p' + tools.length }] } });
-  if (full && env.FAKE_PAGED === '1' && m.method === 'resources/list') return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, result: { resources: [{ name: 'r' + ((m.params || {}).cursor || 1) }], ...((m.params || {}).cursor ? {} : { nextCursor: '2' }) } }), 150);
+  if (full && env.FAKE_PAGED === '1' && m.method === 'resources/list') { const c = (m.params || {}).cursor; return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, ...(c && c !== 'p' + process.pid ? { error: { code: -32602, message: 'unknown cursor' } } : { result: { resources: [], ...(c ? {} : { nextCursor: 'p' + process.pid }) } }) }), 150); }
   if (full && m.method === 'resources/list') return out({ jsonrpc: '2.0', id: m.id, result: { resources: [] } });
   if (full && m.method === 'logging/setLevel') return out({ jsonrpc: '2.0', id: m.id, result: {} });
   if (m.method === 'tools/list' && env.FAKE_MUTE === '1') return;
@@ -331,9 +331,12 @@ const cases = {
         const end = Date.now() + 15000;
         while (Date.now() < end && !s.got.some((m) => m.id === mine)) await sleep(50);
         const r = s.got.find((m) => m.id === mine);
-        check('paged list: a list that is not in the file is answered', r && r.result && r.result.nextCursor === '2', r);
-        check('paged list: the server leaves again', await until(() => f.pids().length > 1 && f.pids().every((p) => !alive(p))), f.pids());
+        check('paged list: a list that is not in the file is answered', r && r.result && r.result.nextCursor, r);
+        await sleep(300);
+        const two = await s.ask('resources/list', { cursor: r && r.result && r.result.nextCursor });
+        check('paged list: the next page comes from the same server', !!two.result && f.pids().length === 2, two);
         await s.close();
+        check('paged list: the server leaves with the session', await until(() => f.pids().every((p) => !alive(p))), f.pids());
     },
     async 'odd lines'() {
         const f = fixture();
