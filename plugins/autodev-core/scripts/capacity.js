@@ -160,14 +160,48 @@ function probeDisk(p) {
 }
 
 /**
+ * What macOS can hand out without compressing or swapping anyone's memory, from
+ * vm_stat's text: free + file-backed + purgeable pages, times the page size the
+ * output states (16384 on Apple silicon, 4096 on Intel).
+ *
+ * os.freemem() counts only pages nobody uses, which macOS keeps near zero by
+ * filling them with file cache: a 32 GiB Mac with 10 GiB reclaimable read 0.1
+ * [measured 2027-01-01]. Left out on purpose:
+ *   - inactive pages as a class: they hold anonymous memory too, which comes
+ *     back only through the compressor or swap. The file-backed ones are
+ *     already in "File-backed pages".
+ *   - speculative pages: XNU counts them in "File-backed pages" as well
+ *     (vm_page_speculate), so adding them would count them twice.
+ *   - memory_pressure's "free percentage" (kern.memorystatus_level): active +
+ *     inactive + free + speculative over the total, so it calls every app's
+ *     live anonymous memory free.
+ *   - free swap: macOS grows swap files on demand, so the figure is no limit.
+ * A missing or malformed counter is unknown, never zero.
+ */
+function parseVmStat(text) {
+    const s = String(text || '');
+    const size = /\(page size of (\d+) bytes\)/.exec(s);
+    if (!size || !(Number(size[1]) > 0)) return { ok: false, why: 'vm_stat states no page size' };
+    let pages = 0;
+    for (const label of ['Pages free', 'File-backed pages', 'Pages purgeable']) {
+        const m = new RegExp(`^${label}:\\s+(\\d+)\\.?\\s*$`, 'm').exec(s);
+        if (!m) return { ok: false, why: `vm_stat lacks a readable "${label}"` };
+        pages += Number(m[1]);
+    }
+    const bytes = pages * Number(size[1]);
+    return Number.isSafeInteger(bytes) ? { ok: true, freeBytes: bytes, source: 'vm_stat free + file-backed + purgeable' } : { ok: false, why: 'the vm_stat total is out of range' };
+}
+
+/**
  * Free commit headroom in bytes. Windows: FreeVirtualMemory (KiB) of
  * Win32_OperatingSystem, one short powershell call. Linux with strict
  * overcommit (vm.overcommit_memory=2): CommitLimit - Committed_AS. Linux in its
  * default modes does not enforce CommitLimit, and Committed_AS routinely
  * exceeds it on a healthy box, so there it reads MemAvailable + SwapFree.
- * Elsewhere, os.freemem().
+ * macOS: free + file-backed + purgeable pages of one vm_stat call (parseVmStat).
+ * Elsewhere, os.freemem(). `run` replaces spawnSync for vm_stat in suites only.
  */
-function probeCommit({ platform = process.platform, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+function probeCommit({ platform = process.platform, timeoutMs = PROBE_TIMEOUT_MS, run = spawnSync } = {}) {
     try {
         if (platform === 'win32') {
             const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
@@ -187,6 +221,12 @@ function probeCommit({ platform = process.platform, timeoutMs = PROBE_TIMEOUT_MS
             try { strict = fs.readFileSync('/proc/sys/vm/overcommit_memory', 'utf8').trim() === '2'; } catch { /* the default heuristic mode */ }
             const bytes = strict ? kb('CommitLimit') - kb('Committed_AS') : kb('MemAvailable') + kb('SwapFree');
             return Number.isFinite(bytes) ? { ok: true, freeBytes: bytes, source: strict ? 'CommitLimit - Committed_AS' : 'MemAvailable + SwapFree' } : { ok: false, why: '/proc/meminfo lacks the counters' };
+        }
+        if (platform === 'darwin') {
+            const r = run('/usr/bin/vm_stat', [], { encoding: 'utf8', timeout: timeoutMs, cwd: __dirname });
+            if (r.error) return { ok: false, why: r.error.code === 'ETIMEDOUT' ? `vm_stat timed out after ${timeoutMs} ms` : `vm_stat could not run (${r.error.code || r.error.message})` };
+            if (r.status !== 0) return { ok: false, why: `vm_stat exited ${r.status}` };
+            return parseVmStat(r.stdout);
         }
         const bytes = os.freemem();
         return num(bytes) !== null ? { ok: true, freeBytes: bytes, source: 'os.freemem' } : { ok: false, why: 'os.freemem is not finite' };
@@ -649,7 +689,7 @@ function observe(opts = {}) {
 module.exports = {
     observe,
     CLASSES, DEFAULT_REQUESTS, GIB, DISK_RESERVE_MIN, DISK_RESERVE_MAX, COMMIT_RESERVE_MIN, RESUME_SAMPLES, SAMPLE_SPACING_MS,
-    admit, release, releaseByPid, breakerAlarms, readLedgerQuiet, BREAKER_ALARM_MS, status, breakerFor, clearBreaker, sample, probeDisk, probeCommit, evaluate, diskReserve, commitReserve,
+    admit, release, releaseByPid, breakerAlarms, readLedgerQuiet, BREAKER_ALARM_MS, status, breakerFor, clearBreaker, sample, probeDisk, probeCommit, parseVmStat, evaluate, diskReserve, commitReserve,
     requestSize, ledgerPath, configPath, defaultBase, isOff, waitMs, pollMs,
 };
 
