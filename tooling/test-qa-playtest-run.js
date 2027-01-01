@@ -592,7 +592,7 @@ ${['home', 'features', 'pricing'].map((id) => `<section id=${id}><h2>${id}</h2><
     '/shop': '<nav><span>Browse all our things</span> <a href="/a">Home</a> <a href="/b">Cart</a></nav>',
     '/footer': '<footer><span>© 2026 Acme</span> <a href="/a">Privacy</a> <a href="/b">Terms</a></footer>',
     '/language': '<div><b>EN</b> | <a href="/a">RO</a></div>',
-    '/declined': '<button id=go>Pay</button><p id=ok hidden>Order placed</p><p id=faint style="opacity:0">Order placed</p><p class=msg hidden>Order placed</p><p class=msg>Card declined</p>',
+    '/declined': '<button id=go>Pay</button><p id=ok hidden>Order placed</p><p id=faint style="opacity:0">Order placed</p><p class=msg hidden>Order placed</p><p class=msg>Paying</p><p class=msg>Card declined</p>',
     '/hidden-clock': '<h1>Hi</h1><p id=t style="display:none">0</p><p class=c hidden>0</p><p class=c>0</p><script>setInterval(()=>{t.textContent++;document.querySelectorAll(".c")[1].textContent++},200)</script>',
     '/two-modals': '<div class=m hidden>One</div><div class=m style="position:fixed;inset:80px;background:#ccc">Two</div><div class=n hidden>One</div><div class=n hidden>Two</div>',
     '/long-settings': '<h1>Hi</h1><div style="height:1200px">Rows</div><button style="all:unset;display:block;width:20px;height:20px">x</button>',
@@ -780,7 +780,8 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
     it('controls further down are measured, those in a closed drawer are not', async () => {
         const r = await expect('/long-settings', [{ action: 'probeDom' }], 1, ['TAP-TARGET'], { invariants: [{ name: 'i', expr: 'scrollY === 0' }] });
         assert.equal(r.report.population.buttonsScanned, 1);
-        await expect('/closed-drawer', [{ action: 'probeDom' }], 0, []);
+        const drawer = await expect('/closed-drawer', [{ action: 'probeDom' }], 0, []);
+        assert.equal(drawer.report.population.buttonsScanned, 0);
     });
     it('a sheet under a page that cannot scroll is not in sight', async () => {
         const seen = { action: 'assertVisible', selector: '#t', ...WAIT };
