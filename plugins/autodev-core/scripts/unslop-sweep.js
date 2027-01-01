@@ -305,9 +305,9 @@ function scoreOf(result, extra) {
         barsAsked: !!(result.counts && result.counts.components && result.counts.components.cutBar != null),
         // Page bars that nobody could judge. One that moves in here was not fixed.
         barsUnseen: (result.counts && result.counts.components && result.counts.components.exempt && result.counts.components.exempt.barUnseen) || 0,
-        // Whether this run moved the sliders here, and opened the menus.
-        slid: !!(result.counts && result.counts.sliders),
-        opened: !!(result.counts && result.counts.overlays),
+        // Whether this run moved the sliders here, and opened the menus. A leg that failed did neither.
+        slid: !!(result.counts && result.counts.sliders && result.counts.sliders.status === 'MEASURED'),
+        opened: !!(result.counts && result.counts.overlays && result.counts.overlays.status === 'MEASURED'),
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
         ooc,
@@ -727,8 +727,7 @@ async function capture(page, url, width, opts) {
     const snapshot = await page.evaluate(PROBE.probeSource({ requestedWidth: width, label: o.label || null }));
     const parts = snapshot && snapshot.components && snapshot.components.elements;
     if (parts) {
-        const fires = CHECKS.pageBars(parts, CHECKS.DEFAULTS, snapshot.viewport.clientWidth, snapshot.viewport.clientHeight).filter((b) => b.fires);
-        await PIXELS.lookAtBars(page, parts, fires);
+        await PIXELS.lookAtBars(page, () => CHECKS.pageBars(parts, CHECKS.DEFAULTS, snapshot.viewport.clientWidth, snapshot.viewport.clientHeight).filter((b) => b.fires));
     }
     let axe = null;
     let axeById = null;
