@@ -48,51 +48,89 @@ function decodePng(buf) {
     return { width, height, at: (x, y) => [0, 1, 2].map((k) => out[y * line + x * channels + k]) };
 }
 
+/** In the page: the element the probe measured, by its box. Its label is for people: neither unique nor a selector. */
+function findBar({ tag, box }) {
+    const same = (r) => Math.abs(r.left - box.l) <= 1 && Math.abs(r.top - box.t) <= 1 && Math.abs(r.right - box.r) <= 1 && Math.abs(r.bottom - box.b) <= 1;
+    return [...document.querySelectorAll(tag)].find((e) => same(e.getBoundingClientRect())) || null;
+}
+
+/** In the page: bring the bar on the screen and say where it is. */
+function showBar(el) {
+    if (!el) return null;
+    let b = el.getBoundingClientRect();
+    if (b.top < 0 || b.bottom > window.innerHeight) {
+        window.scrollTo({ top: window.scrollY + b.top - (window.innerHeight - b.height) / 2, behavior: 'instant' });
+        b = el.getBoundingClientRect();
+    }
+    return { l: b.left, r: b.right, t: b.top, b: b.bottom, h: window.innerHeight };
+}
+
+/** In the page: where the bar is now. */
+function whereIsBar(el) {
+    const b = el.getBoundingClientRect();
+    return { l: b.left, r: b.right, t: b.top, b: b.bottom };
+}
+
+/** How much the picture changes across each end of the bar at `at`. */
+async function lookAtEnds(page, at) {
+    const top = Math.max(0, Math.floor(at.t) - SIDE);
+    const height = Math.min(at.h, Math.ceil(at.b) + SIDE) - top;
+    const px = { box: [], near: [] };
+    for (const [edge, out] of [[Math.round(at.l), -1], [Math.round(at.r), 1]]) {
+        const png = decodePng(await page.screenshot({ clip: { x: edge - SIDE, y: top, width: 2 * SIDE, height }, animations: 'disabled' }));
+        const scale = png.width / (2 * SIDE);
+        const col = (dx) => Math.floor((SIDE + dx) * scale);
+        let box = 0;
+        let near = 0;
+        for (let y = 0; y < png.height; y++) {
+            const p = png.at(col(out < 0 ? -4 : 3), y);
+            const q = png.at(col(out < 0 ? 3 : -4), y);
+            const gap = Math.max(...p.map((v, k) => Math.abs(v - q[k])));
+            const row = top + y / scale;
+            if (row >= Math.floor(at.t) && row < Math.ceil(at.b)) box = Math.max(box, gap); else near = Math.max(near, gap);
+        }
+        px.box.push(box);
+        px.near.push(near);
+    }
+    return px;
+}
+
 /**
  * Put `vis.px` on every bar that would be reported: how much the picture
  * changes across its left and its right end, 0 to 255, at the row where it
  * changes most. `box` reads the bar's own rows, `near` the rows just outside
  * it, where only a shadow shows. Null where it could not be looked at.
+ *
+ * `judge` says which bars would be reported now. It is asked again after each
+ * round, because a bar that turns out to go on leaves the row inside it to be
+ * judged. No bar is ever reported without a look.
  */
-async function lookAtBars(page, elements, bars) {
-    for (const bar of bars.slice(0, MAX_BARS)) {
-        const e = elements[bar.el.i];
-        e.vis.px = null;
-        try {
-            const at = await page.evaluate(({ sel, w }) => {
-                const el = document.querySelector(sel);
-                if (!el) return null;
-                const back = [window.scrollX, window.scrollY];
-                let b = el.getBoundingClientRect();
-                if (b.top < 0 || b.bottom > window.innerHeight) {
-                    window.scrollTo({ top: window.scrollY + b.top - (window.innerHeight - b.height) / 2, behavior: 'instant' });
-                    b = el.getBoundingClientRect();
+async function lookAtBars(page, judge) {
+    let looks = 0;
+    for (;;) {
+        const bars = judge().filter((b) => b.el.vis.px === undefined);
+        if (!bars.length) return;
+        for (const { el: e } of bars) {
+            e.vis.px = null;
+            if (looks++ >= MAX_BARS) continue;
+            let back = null;
+            try {
+                back = await page.evaluate(() => [window.scrollX, window.scrollY]);
+                const bar = await page.evaluateHandle(findBar, { tag: e.tag, box: e.box });
+                // A page may answer to being scrolled, by loading more or by moving the bar. Then the two pictures
+                // are not of one thing: try once more, and give up after that.
+                for (let go = 0; go < 2 && !e.vis.px; go++) {
+                    const at = await bar.evaluate(showBar);
+                    if (!at || Math.abs(at.r - at.l - e.box.w) > 1) break;
+                    const px = await lookAtEnds(page, at);
+                    const now = await bar.evaluate(whereIsBar);
+                    if (['l', 'r', 't', 'b'].every((k) => Math.abs(now[k] - at[k]) <= 1)) e.vis.px = px;
                 }
-                return Math.abs(b.width - w) > 1 ? null : { l: b.left, r: b.right, t: b.top, b: b.bottom, h: window.innerHeight, back };
-            }, { sel: e.sel, w: e.box.w });
-            if (!at) continue;
-            const top = Math.max(0, Math.floor(at.t) - SIDE);
-            const height = Math.min(at.h, Math.ceil(at.b) + SIDE) - top;
-            const px = { box: [], near: [] };
-            for (const [edge, out] of [[Math.round(at.l), -1], [Math.round(at.r), 1]]) {
-                const png = decodePng(await page.screenshot({ clip: { x: edge - SIDE, y: top, width: 2 * SIDE, height }, animations: 'disabled' }));
-                const scale = png.width / (2 * SIDE);
-                const col = (dx) => Math.floor((SIDE + dx) * scale);
-                let box = 0;
-                let near = 0;
-                for (let y = 0; y < png.height; y++) {
-                    const p = png.at(col(out < 0 ? -4 : 3), y);
-                    const q = png.at(col(out < 0 ? 3 : -4), y);
-                    const gap = Math.max(...p.map((v, k) => Math.abs(v - q[k])));
-                    const row = top + y / scale;
-                    if (row >= Math.floor(at.t) && row < Math.ceil(at.b)) box = Math.max(box, gap); else near = Math.max(near, gap);
-                }
-                px.box.push(box);
-                px.near.push(near);
+            } catch { /* it stays null: the bar counts as unseen */ }
+            finally {
+                if (back) await page.evaluate(([left, top]) => { if (window.scrollX !== left || window.scrollY !== top) window.scrollTo({ left, top, behavior: 'instant' }); }, back).catch(() => {});
             }
-            await page.evaluate(([left, y]) => { if (window.scrollX !== left || window.scrollY !== y) window.scrollTo({ left, top: y, behavior: 'instant' }); }, at.back);
-            e.vis.px = px;
-        } catch { /* it stays null: the bar counts as unseen */ }
+        }
     }
 }
 

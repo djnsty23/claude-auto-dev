@@ -359,6 +359,8 @@ function png(width, height, channels, colour) {
         const gone = SWEEP.compareScorecards(card({ [code]: 2 }), card({}, asked));
         check(`compare: ${code} that this run measured as gone is a fix`, gone.verdict === 'COUNTS', gone);
     }
+    const legs = (status) => SWEEP.scoreOf({ status: 'MEASURED', findings: [], counts: { sliders: { status }, overlays: { status } } });
+    check('score: a slider or menu leg that failed did not run', legs('MEASURED').slid && legs('MEASURED').opened && !legs('UNMEASURED').slid && !legs('UNMEASURED').opened, [legs('MEASURED'), legs('UNMEASURED')]);
     const slides = SWEEP.compareScorecards(card({ RHYTHM: 1 }, { barsAsked: true, slid: false, opened: false }), card({ 'SLIDER-DRIFT': 1 }, asked));
     check('compare: a slider fault in the first run that moved the sliders is not a regression', slides.verdict === 'COUNTS' && slides.unmeasured.some((u) => u.key.endsWith('SLIDER-DRIFT')), slides);
     const lost = SWEEP.compareScorecards(card({ 'CUT-BAR': 1 }, asked), card({}, { ...asked, barsUnseen: 1 }));
@@ -765,16 +767,44 @@ fs.writeFileSync(STORAGE, JSON.stringify({ consent: 'declined' }));
 
 async function pixelTests() {
     // A bar from 380 to 1820 at the top of the window. Its line, on row 63, ends at the left only.
-    const shots = [];
+    const BOX = { l: 380, t: 0, r: 1820, b: 64, w: 1440 };
+    let shots = [];
+    let moves = 0;
+    let scrolledBack = 0;
+    let broken = false;
     const page = {
-        evaluate: async (fn, arg) => (Array.isArray(arg) ? undefined : arg.sel === 'gone' ? null : { l: 380, r: 1820, t: 0, b: 64, h: 844, back: [0, 0] }),
-        screenshot: async ({ clip }) => { shots.push(clip); return png(12, clip.height, 4, (x, y) => (clip.x < 500 && x >= 6 && y === 63 ? [60, 60, 60] : y >= 64 ? [x < 6 ? 0 : 40, 0, 0] : [0, 0, 0])); },
+        evaluate: async (fn, arg) => { if (arg) scrolledBack++; return [0, 0]; },
+        evaluateHandle: async (fn, arg) => ({ evaluate: async (ask) => {
+            // Two headers on the page with the same label: another one first, then the bar.
+            const at = (l) => ({ getBoundingClientRect: () => ({ left: l, top: 0, right: 1820, bottom: 64 }) });
+            global.document = { querySelectorAll: (tag) => (tag === 'header' ? [at(0), at(380)] : []) };
+            const el = fn(arg);
+            delete global.document;
+            if (!el || el.getBoundingClientRect().left !== 380) return null;
+            if (ask.name === 'whereIsBar' && moves > 0) { moves--; return { l: 380, r: 1820, t: 90, b: 154 }; }
+            return { l: 380, r: 1820, t: 0, b: 64, h: 844 };
+        } }),
+        screenshot: async ({ clip }) => { if (broken) throw new Error('no picture'); shots.push(clip); return png(12, clip.height, 4, (x, y) => (clip.x < 500 && x >= 6 && y === 63 ? [60, 60, 60] : y >= 64 ? [x < 6 ? 0 : 40, 0, 0] : [0, 0, 0])); },
     };
-    const els = ['bar', 'gone'].map((sel, i) => ({ i, sel, box: { w: 1440 }, vis: {} }));
-    await PIXELS.lookAtBars(page, els, els.map((el) => ({ el })));
-    check('bar-pixels: the change across each end, in the bar and just outside it', JSON.stringify(els[0].vis.px) === '{"box":[60,0],"near":[40,40]}', els[0].vis.px);
+    const look = async (tag, more) => { const e = { tag, sel: 'header.lg:px-8.md:flex', box: BOX, vis: {}, ...more }; shots = []; await PIXELS.lookAtBars(page, () => (e.vis.px === undefined ? [{ el: e }] : [])); return e.vis.px; };
+    const seen = await look('header');
+    check('bar-pixels: the change across each end, in the bar and just outside it', JSON.stringify(seen) === '{"box":[60,0],"near":[40,40]}', seen);
     check('bar-pixels: it looks at 12px around each end', shots.map((c) => [c.x, c.y, c.width, c.height].join()).join(' ') === '374,0,12,70 1814,0,12,70', shots);
-    check('bar-pixels: a bar that is not there any more was not seen', els[1].vis.px === null, els[1].vis);
+    check('bar-pixels: a bar that is not there any more was not seen', await look('gone') === null);
+    check('bar-pixels: a bar of another width was not seen', await look('header', { box: { ...BOX, w: 1300 } }) === null);
+    moves = 1;
+    check('bar-pixels: a bar that moved while it was looked at is looked at again', (await look('header') || {}).box && shots.length === 4, shots.length);
+    moves = 9;
+    check('bar-pixels: one that keeps moving was not seen', await look('header') === null && shots.length === 4, shots.length);
+    moves = 0;
+    broken = true;
+    scrolledBack = 0;
+    check('bar-pixels: the page is scrolled back after a failed picture', await look('header') === null && scrolledBack === 1, scrolledBack);
+    broken = false;
+    // The second bar is only judged once the first is known to go on. Bars past the limit count as unseen.
+    const row = Array.from({ length: PIXELS.MAX_BARS + 2 }, () => ({ tag: 'header', box: BOX, vis: {} }));
+    await PIXELS.lookAtBars(page, () => { const next = row.find((e) => e.vis.px === undefined); return next ? [{ el: next }] : []; });
+    check('bar-pixels: what fires after a look is looked at too, up to the limit', row.filter((e) => e.vis.px).length === PIXELS.MAX_BARS && row.every((e) => e.vis.px !== undefined), row.map((e) => e.vis.px));
 }
 
 async function sweepTests() {
