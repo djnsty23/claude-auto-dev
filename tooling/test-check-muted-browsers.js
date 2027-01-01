@@ -17,12 +17,12 @@ const git = (d, ...a) => spawnSync('git', ['-C', d, ...a], { encoding: 'utf8', w
 let n = 0;
 
 /** One file in a repository of its own, judged by the real command. */
-function judge(file, text) {
+function judge(file, text, loose) {
     const d = path.join(tmp, `r${++n}`);
     fs.mkdirSync(path.join(d, path.dirname(file)), { recursive: true });
     fs.writeFileSync(path.join(d, file), text);
     git(d, 'init', '-q');
-    git(d, 'add', '--', file);
+    if (!loose) git(d, 'add', '--', file);
     const r = spawnSync(process.execPath, [CHECK, '--root', d, '--json'], { encoding: 'utf8', windowsHide: true });
     return { code: r.status, ...JSON.parse(r.stdout) };
 }
@@ -42,6 +42,21 @@ const LOUD = [
     ['a Playwright config', 'playwright.config.ts', 'export default { use: {} };\n'],
     ['the installed Chrome from a list', 'a.js', `spawn(chrome, ['${head}', '${port}']);\n`],
     ['a command in PowerShell', 'a.ps1', `& "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe" ${port}\n`],
+    ['an argument list that only shares the property name', 'a.js', `const args = ['--mute-audio'];\n${go('chromium', "{ args: ['--no-sandbox'] }")}`],
+    ['three browsers through one variable', 'a.js', `${PW}for (const b of [chromium, firefox, webkit]) await b.lau${'nch'}({ args: ['--mute-audio'] });\n`],
+    ['a browser picked by name', 'a.js', `const playwright = require('playwright'); // firefox\nconst names = ['firefox'];\nawait playwright[names[0]].lau${'nch'}({ args: ['--mute-audio'] });\n`],
+    ['Firefox at full volume through a variable', 'a.js', `const prefs = { 'media.volume_scale': '1.0' };\n${go('firefox', '{ firefoxUserPrefs: prefs }')}`],
+    ['the flag taken away', 'a.js', go('chromium', "{ ignoreDefaultArgs: ['--mute-audio'] }")],
+    ['a config with a Firefox project', 'playwright.config.ts', "export default { use: { launchOptions: { args: ['--mute-audio'] } }, projects: [{ name: 'firefox' }] };\n"],
+    ['a config with an iPhone', 'playwright.config.ts', "export default { use: { launchOptions: { args: ['--mute-audio'] }, ...devices['iPhone 15'] } };\n"],
+    ['a loud start below a muted one', 'a.js', `spawn(chrome, ['${head}', '--mute-audio', a]);\n\nspawn(chrome, ['${head}', b]);\n`],
+    ['Python with an apostrophe in a comment', 'a.py', `from playwright.sync_api import chromium\nb = chromium.lau${'nch'}(  # don't wait\n)\nc = chromium.lau${'nch'}(args=['--mute-audio'])  # isn't loud\n`],
+    ['Python with the flag in a comment', 'a.py', `from playwright.sync_api import chromium\nb = chromium.lau${'nch'}()  # --mute-audio\n`],
+    ['a start after a quote in a regular expression', 'a.js', `${PW}const q = /[\`'"]/g;\n/* --mute-audio */\nawait chromium.lau${'nch'}({}); // --mute-audio\n`],
+    ['a start in square brackets', 'a.js', `${PW}await chromium['lau${'nch'}']({});\n`],
+    ['a start taken out of its browser', 'a.js', `const { lau${'nch'} } = require('puppeteer');\nlau${'nch'}({});\n`],
+    ['a helper that is defined and never called', 'a.mjs', `function silence(page) {}\n${go('webkit', '')}`],
+    ['a variable that is muted in one place only', 'a.js', `let args = ['--mute-audio'];\nargs = [];\n${go('chromium', '{ args }')}`],
     ['an example in Markdown', 'a.md', `text\n\n\`\`\`js\n${go('chromium', '')}\`\`\`\n`],
 ];
 const QUIET = [
@@ -51,6 +66,9 @@ const QUIET = [
     ['Firefox with its setting', 'a.mjs', go('firefox', "{ firefoxUserPrefs: { 'media.volume_scale': '0.0' } }")],
     ['a config with the flag', 'playwright.config.ts', "export default { use: { launchOptions: { args: ['--mute-audio'] } } };\n"],
     ['Chrome from a list with it', 'a.js', `spawn(chrome, ['${head}', '--mute-audio']);\n`],
+    ['the flag through a list inside options', 'a.js', `const args = ['--mute-audio'];\nconst opts = { headless: true, args };\n${go('chromium', '{ ...opts, timeout: 5 }')}`],
+    ['Python with the flag', 'a.py', `from playwright.sync_api import chromium\nb = chromium.lau${'nch'}(args=['--mute-audio'])  # it's muted\n`],
+    ['a command over two lines', 'a.sh', `google-chrome ${head} \\\n  --mute-audio\n`],
     ['a reasoned exception', 'a.js', go('chromium', '').replace('const b', '// sound-ok: records the page sound\nconst b')],
     ['prose in Markdown', 'a.md', `Start it with chromium.lau${'nch'}() first.\n`],
     ['a program that is no browser', 'a.js', `const { electron } = require('playwright');\nawait electron.lau${'nch'}({});\n`],
@@ -61,6 +79,8 @@ for (const [name, file, text] of LOUD) { const r = judge(file, text); check(`${n
 console.log('\nmuted');
 for (const [name, file, text] of QUIET) { const r = judge(file, text); check(`${name}: nothing, exit 0`, r.code === 0 && r.findings.length === 0, r); }
 console.log('\nthe verdict itself');
+{ const r = judge('a.js', go('chromium', ''), true); check('a script not added to git yet is judged too', r.code === 1, r); }
+check('--root without a folder is exit 2', spawnSync(process.execPath, [CHECK, '--root'], { windowsHide: true }).status === 2 && spawnSync(process.execPath, [CHECK, '--root', path.join(tmp, 'nowhere')], { windowsHide: true }).status === 2);
 const none = path.join(tmp, 'none');
 fs.mkdirSync(none);
 git(none, 'init', '-q');

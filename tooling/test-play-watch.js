@@ -187,7 +187,8 @@ async function rules() {
     check('once it lets go, the switch goes off', !has(d));
 }
 
-const pr = (pid) => { try { return os.getPriority(pid); } catch { return 'gone'; } };
+const pr = (pid) => { if (!pid) return 'never started'; try { // pid 0 is Windows itself
+    return os.getPriority(pid); } catch { return 'gone'; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(ms, f) { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await sleep(200); } return f(); }
 
@@ -210,7 +211,7 @@ async function live() {
         "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
         'const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60);else process.exit()};f();');
     const started = [];
-    const pidOf = async (f) => { await until(15000, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
+    const pidOf = async (f, ms = 15000) => { await until(ms, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
     const ourEnv = { ...process.env, CLAUDE_CODE_SESSION_ID: '00000000-0000-0000-0000-000000000000' };
     const ours = (program, ...args) => { const f = path.join(tmp, `p${++n}.pid`); spawn(program, [busy, f, ...args], { windowsHide: true, stdio: 'ignore', env: ourEnv }); return pidOf(f); };
     // Started by Windows itself, so neither it nor a parent has a session.
@@ -231,7 +232,7 @@ async function live() {
         // The suite itself stands in front: the window in front is never lowered, so neither program may be it.
         fs.writeFileSync(front, `${process.pid} 0`);
         const t0 = Date.now();
-        const watch = spawn(exe, ['--state', d, ...reach, '--front', front, '--seconds', '90'], { windowsHide: true, stdio: 'ignore' });
+        const watch = spawn(exe, ['--state', d, ...reach, '--front', front, '--seconds', '200'], { windowsHide: true, stdio: 'ignore' });
         await until(8000, () => fs.existsSync(path.join(d, 'pc-play.json')));
         await sleep(2500);
         const normal = pr(a);
@@ -255,7 +256,8 @@ async function live() {
         const parent = await ours(node, '60', child, leave);
         check('a parent is lowered', await until(20000, () => pr(parent) === LOW), pr(parent));
         fs.writeFileSync(leave, '');
-        const c = await pidOf(child);
+        // It begins at the lowest priority: on a PC at full load it can take a while to get a turn.
+        const c = await pidOf(child, 60000);
         check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(20000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent), c, parent, a, fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').slice(-700)]);
         await sleep(2500);
         fs.unlinkSync(sw(d));
@@ -320,23 +322,28 @@ async function sound() {
     // A folder name of its own: another guard on this machine may mute the real one first.
     const test = put('muted-by-this-suite', 'chromium-1');
     const his = put('Google', 'Chrome', 'Application');
+    const near = put('muted-by-this-suite-not', 'chromium-1');
     const c = spawnSync(CSC, ['/nologo', '/target:winexe', `/out:${test}`, src], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
     if (c.status !== 0) { check('the silent program builds', false, c.stdout); return; }
     fs.copyFileSync(test, his);
-    const d = state({ play: { muteFolders: ['\\muted-by-this-suite\\'] } });
+    fs.copyFileSync(test, near);
+    const d = state({ play: { muteFolders: [path.join(tmp, 'muted-by-this-suite'), 'muted-by-this-suite'] } });
     const list = () => spawnSync(exe, ['--state', d, '--sounds'], { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout.split(/\r?\n/).map((l) => l.split('\t'));
     const of = (p) => (list().find((l) => l[2] === String(p.pid)) || ['none'])[0];
-    const kids = [test, his].map((f) => spawn(f, [], { windowsHide: true, stdio: 'ignore' }));
+    const kids = [test, his, near].map((f) => spawn(f, [], { windowsHide: true, stdio: 'ignore' }));
     let w;
     try {
         for (let i = 0; i < 40 && kids.some((k) => of(k) === 'none'); i++) await sleep(250);
         if (kids.every((k) => of(k) === 'none')) { console.log('  SKIP  no sound device here: muting is not covered'); return; }
         check('control: before the watcher both can be heard', kids.every((k) => of(k) === 'heard'), list());
-        w = spawn(exe, ['--state', d, '--only', path.join(tmp, 'nothing'), '--seconds', '12'], { windowsHide: true, stdio: 'ignore' });
+        w = spawn(exe, ['--state', d, '--only', path.join(tmp, 'nothing'), '--seconds', '20'], { windowsHide: true, stdio: 'ignore' });
         const t = Date.now();
         while (Date.now() - t < 9000 && of(kids[0]) !== 'muted') await sleep(200);
         check('a test browser is muted within seconds', of(kids[0]) === 'muted', list());
         check('a browser anywhere else stays as it is, same program name', of(kids[1]) === 'heard', list());
+        check('nor is one in a folder whose name only begins the same', of(kids[2]) === 'heard', list());
+        await sleep(5500);
+        check('half a path is left out, and the log says so', /1 of muteFolders left out/.test(fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8')));
         check('the log says so once', (fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').match(/muted 1 test browser/g) || []).length === 1);
         check('no game was needed for it', !has(d));
     } finally { for (const k of [...kids, w].filter(Boolean)) try { k.kill(); } catch { /* ended */ } }

@@ -7,6 +7,7 @@
 // It only ever mutes. It never unmutes, ends or turns down anything.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -50,17 +51,36 @@ static class Mute
         return ok ? s.ToString() : null;
     }
 
+    // The folders that can be used: full ones, at least two below the drive, with one \ at the end.
+    // Anything else is left out, because a half one would reach programs nobody meant.
+    public static List<string> Whole(List<string> folders)
+    {
+        var whole = new List<string>();
+        foreach (var f in folders)
+        {
+            try
+            {
+                string x = Environment.ExpandEnvironmentVariables(f).Replace('/', '\\');
+                if (x.Length < 4 || !char.IsLetter(x[0]) || x[1] != ':' || x[2] != '\\') continue;
+                x = Path.GetFullPath(x).TrimEnd('\\') + "\\";
+                if (x.Split('\\').Length >= 4) whole.Add(x);
+            }
+            catch (Exception) { /* no path */ }
+        }
+        return whole;
+    }
+
     public static bool IsTestBrowser(string path, List<string> folders)
     {
         if (string.IsNullOrEmpty(path)) return false;
         foreach (var f in folders)
-            if (f.Length > 3 && path.IndexOf(f, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (path.StartsWith(f, StringComparison.OrdinalIgnoreCase)) return true;
         return false;
     }
 
     // One look at every sound a program makes on every device. Returns how many were muted now.
     // `seen`, when given, gets one line for each: muted or not, test browser or not, program.
-    // With `change` false it only looks.
+    // With `change` false it only looks. `folders` come from Whole.
     public static int Look(List<string> folders, List<string> seen, bool change)
     {
         int muted = 0;
@@ -100,6 +120,7 @@ static class Mute
                             if (change && ours && !on && v.SetMute(true, ref context) == 0) { muted++; on = true; }
                             if (seen != null) seen.Add((on ? "muted" : "heard") + "\t" + (ours ? "test browser" : "not ours") + "\t" + pid + "\t" + path);
                         }
+                        catch (Exception) { /* this one ended meanwhile, the next ones still count */ }
                         finally { Free(s); }
                     }
                 }
