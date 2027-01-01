@@ -8,7 +8,7 @@
  *
  * WHAT IT READS: every script git does not ignore (js, ts, mjs, cjs, jsx, tsx, py, sh,
  * ps1) and the fenced code of every Markdown file, since agents copy it. Comments count
- * for nothing. What it cannot tell to be muted is reported as loud.
+ * for nothing. What it cannot tell to be muted is reported as loud, apart from the cases below.
  *   - Chromium and Puppeteer: the call itself names `--mute-audio`, or a variable that
  *     holds it wherever this file assigns it. `ignoreDefaultArgs` naming it takes it away.
  *   - Firefox: the preference `media.volume_scale` is "0.0".
@@ -18,7 +18,8 @@
  *   - Options for a library that starts the browser itself: `puppeteer: {`, `launchOptions: {`.
  *   - A Playwright config that runs tests: the same, for each kind of browser it names and
  *     for each `launchOptions` in it, because a project's own replace the shared ones.
- *   - A flag that is only set under a condition, or compared, or filtered, is not set.
+ *   - A flag that is only set under a condition, or compared, or filtered, is not set,
+ *     apart from the cases named below.
  *   - A command line or argument list with `--headless` or `--remote-debugging-port`
  *     beside a Chrome program: `--mute-audio` in the same call, list or command.
  *   - Lighthouse `--chrome-flags`: the flag inside them.
@@ -26,7 +27,10 @@
  *
  * WHAT IT CANNOT SEE: a browser started by a program that is not in the repository. A
  * variable is followed by its name alone, so a parameter that shares the name of a muted
- * list reads as that list.
+ * list reads as that list. And it reads text, it runs nothing, so these read as muted:
+ *   - a project of a Playwright config kept in a constant: its `use` counts as the shared one
+ *   - a list that is filtered on the line below the one it ends on
+ *   - a muted list emptied inside an expression: `loud && (args = [])`
  *
  *   node check-muted-browsers.js [--root DIR] [--json]
  *   exit 0 every start is muted, 1 one is not, 2 not run: bad arguments, nothing to read, a file unreadable
@@ -237,7 +241,7 @@ function scan(raw, file, seen = { starts: 0 }) {
         const list = /\bprojects\s*:\s*\[/.exec(text);
         const last = list ? list.index + list[0].length - 1 + balanced(text, list.index + list[0].length - 1).length : 0;
         const uses = [...text.matchAll(/\buse\s*:\s*\{/g)].filter((m) => !list || m.index < list.index || m.index > last).map((m) => [m.index, m.index + m[0].length - 1 + balanced(text, m.index + m[0].length - 1).length]);
-        let shared = false; // options in the config's own `use`, which hold for every project
+        let shared = false; // options in a `use` outside the list of projects, taken to hold for every project
         for (const m of text.matchAll(/\blaunchOptions\b\s*(:\s*)?/g)) {
             const at = m.index + m[0].length;
             const part = !m[1] ? 'launchOptions' : /[[({]/.test(text[at] || '') ? balanced(text, at) : /^[^,}\n]*/.exec(text.slice(at))[0];
