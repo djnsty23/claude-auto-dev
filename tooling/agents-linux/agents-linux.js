@@ -128,7 +128,7 @@ async function watch() {
     // Whatever ended the loop, neither helper may keep this process alive.
     try { guard.stdin.end('stop\n'); } catch { /* gone */ }
     look.kill();
-    await sleep(500);
+    for (let i = 0; i < 20 && guard.exitCode === null && guard.signalCode === null; i++) await sleep(500);
     guard.kill();
     fs.rmSync(stateFile, { force: true });
   }

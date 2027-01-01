@@ -17,7 +17,8 @@ inside and then also wants `--lose-work`. `test <repo> [ref]` runs `npm ci` and 
 commit and ends with the commit, its tree, the seconds and the exit code. That code is 0 only
 when the job itself ended with 0 on the commit that was asked for.
 `run <test|thread|browser> <repo> <ref> -- <command>` runs anything else. A `thread` job
-keeps its folder when it holds edits or new commits, and prints where.
+keeps its folder when it holds edits or new commits, and prints where. The folder of a `test` or
+`browser` job is always deleted.
 
 ## Measured
 

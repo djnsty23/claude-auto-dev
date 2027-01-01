@@ -118,6 +118,7 @@ unit="agents-$kind-$$"
 pauses() { cat /run/agents-pauses 2>/dev/null || echo 0; }
 before=$(pauses)
 end="/run/agents-end-$unit"
+rm -f "$end" "$end.limit"
 if [ "$max" -gt 0 ]; then
   ( t=0
     while sleep 5; do
@@ -130,7 +131,7 @@ fi
 systemd-run --quiet --wait --pipe --collect --unit="$unit" --slice=agents.slice --uid=agent --gid=agent \
   --working-directory="$dir" --property=MemoryMax="$mem" --property=MemorySwapMax=1G --property=OOMPolicy=kill \
   --property=KillMode=control-group --property=TimeoutStopSec=10 --property=NoNewPrivileges=yes \
-  --property=ReadOnlyPaths=/mnt/wsl --property=ExecStopPost="+/usr/local/sbin/agents-end $unit" \
+  --property=ReadOnlyPaths=-/mnt/wsl --property=ExecStopPost="+/usr/local/sbin/agents-end $unit" \
   --setenv=HOME=/srv/agent --setenv=CI=1 \
   /bin/bash -c "$1" || true
 # Only a job that ended by itself has an exit code of its own. Anything else is red.
