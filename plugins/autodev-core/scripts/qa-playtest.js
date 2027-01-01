@@ -592,33 +592,41 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     };
     // The own box misses an image inside an inline link, and a pseudo-element that enlarges a control. The boxes of the
     // content count what no finger can hit: a label off screen, a cropped photo. So ask the page what a point hits,
-    // going out from the middle of the first line in view.
-    const hitBox = (el, s) => {
+    // going out from the middle of the first line in view. Null when that middle cannot be hit.
+    const hitBox = (el) => {
         const w = window.innerWidth;
         const h = window.innerHeight;
-        const line = [...el.getClientRects()].find((r) => r.right > 0 && r.bottom > 0 && r.left < w && r.top < h) || s.r;
+        const r = el.getBoundingClientRect();
+        const line = [...el.getClientRects()].find((l) => l.right > 0 && l.bottom > 0 && l.left < w && l.top < h) || r;
         const x = (Math.max(0, line.left) + Math.min(w, line.right)) / 2;
         const y = (Math.max(0, line.top) + Math.min(h, line.bottom)) / 2;
         const hits = (px, py) => document.elementsFromPoint(px, py).some((e) => el.contains(e));
-        if (!hits(x, y)) return s.r;
-        // What the edge of the screen cuts off can be scrolled into view, so it counts.
-        const cutOff = (over) => Math.max(0, ...[el, ...el.querySelectorAll('*')].map(shown).filter(Boolean).map((c) => over(c.r)));
-        const reach = (dx, dy, over) => {
+        if (!hits(x, y)) return null;
+        const reach = (dx, dy) => {
             let n = 0;
             while (n < minTapPx && hits(x + dx * (n + 1), y + dy * (n + 1))) n++;
-            const px = x + dx * (n + 1);
-            const py = y + dy * (n + 1);
-            return n < minTapPx && (px < 0 || py < 0 || px >= w || py >= h) ? n + cutOff(over) : n;
+            return n;
         };
-        return {
-            width: Math.max(s.r.width, 1 + reach(-1, 0, (r) => (r.right > 0 ? -r.left : 0)) + reach(1, 0, (r) => (r.left < w ? r.right - w : 0))),
-            height: Math.max(s.r.height, 1 + reach(0, -1, (r) => (r.bottom > 0 ? -r.top : 0)) + reach(0, 1, (r) => (r.top < h ? r.bottom - h : 0))),
-        };
+        return { width: Math.max(r.width, 1 + reach(-1, 0) + reach(1, 0)), height: Math.max(r.height, 1 + reach(0, -1) + reach(0, 1)) };
+    };
+    const tooSmall = (box) => !box || box.width < minTapPx || box.height < minTapPx;
+    // The edge of the screen or of a scroll panel may cut a control off, so a small one is measured again in the
+    // middle of the screen. Everything is scrolled back before the page can draw.
+    const reachable = (el) => {
+        const first = hitBox(el);
+        if (!tooSmall(first)) return first;
+        const at = [];
+        for (let e = el; e; e = e.assignedSlot || e.parentElement || e.getRootNode().host) at.push([e, e.scrollLeft, e.scrollTop]);
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        const again = hitBox(el);
+        for (const [e, left, top] of at) if (e.scrollLeft !== left || e.scrollTop !== top) e.scrollTo({ left, top, behavior: 'instant' });
+        return again;
     };
     // What a finger can hit: the control, or its label where that is larger. Null where size says nothing.
     const tapBox = (el, s) => {
-        const own = s.r.width < minTapPx || s.r.height < minTapPx ? hitBox(el, s) : s.r;
-        const boxes = [...(el.labels || [])].map(shown).filter(Boolean).map((l) => l.r).concat(own);
+        const own = tooSmall(s.r) ? reachable(el) : s.r;
+        const boxes = [...(el.labels || [])].map(shown).filter(Boolean).map((l) => l.r).concat(own || []);
+        if (!boxes.length) return null;
         const best = boxes.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height))[0];
         const drawn = s.r.width > 1 && s.r.height > 1 && Number(s.st.opacity) > 0 && !/inset\(50%|rect\((?:0|1)px/.test(`${s.st.clipPath} ${s.st.clip}`);
         if (!drawn && best === own) return null;
@@ -633,7 +641,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         if (s.r.bottom < 0 || s.r.top > window.innerHeight || s.r.right < 0 || s.r.left > window.innerWidth) continue;
         buttonsScanned++;
         const box = vw <= 767 ? tapBox(el, s) : null;
-        if (box && (box.width < minTapPx || box.height < minTapPx)) {
+        if (box && tooSmall(box)) {
             const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.') : '';
             (el.tagName === 'A' && s.st.display === 'inline' && inText(el) ? linksSkipped : smallTaps).push({
                 sel: el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}${cls ? `.${cls}` : ''}`,

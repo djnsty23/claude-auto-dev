@@ -459,6 +459,8 @@ describe('qa-playtest navigation guard', () => {
 
 const DRIVER = process.env.QA_PLAYWRIGHT;
 const html = (body) => `<!doctype html><meta name=viewport content="width=device-width"><style>button,input{width:60px;height:60px}</style><title>t</title>${body}`;
+// Icon buttons of 24px that a pseudo-element enlarges to 44px.
+const ROWS = '<div style="height:64px"><button class=row>x</button></div>'.repeat(30) + '<style>.row{width:24px;height:24px;margin:20px;padding:0;border:0;position:relative}.row::after{content:"";position:absolute;inset:-10px}</style>';
 const PAGES = {
     '/blank': '',
     '/clean': '<h1>Hi</h1><button id=go onclick="this.textContent=\'x\'">go</button>',
@@ -511,6 +513,8 @@ const PAGES = {
         drawing: '<a href="/a"><svg width=20 height=20 viewBox="0 0 20 20"><path d="M-50 -50h200v200h-200z"/></svg></a>',
         badge: '<a href="/a" style="position:relative">Cart<span style="position:absolute;top:-30px;right:-24px">3</span></a>',
         corner: '<a href="/a" style="position:fixed;left:0;bottom:0">ICON</a>',
+        'corner-avatar': '<a href="/a" style="position:fixed;right:0;bottom:0"><span style="display:block;width:32px;height:32px;overflow:hidden"><svg width=48 height=64></svg></span></a>',
+        ripple: '<button style="position:fixed;right:0;bottom:0;width:24px;height:24px;padding:0;border:0">x<i style="position:absolute;left:-20px;top:-20px;width:64px;height:64px;pointer-events:none"></i></button>',
         'top-edge': '<a href="/a" style="position:fixed;left:50px;top:0;width:100px;height:20px">Up<span style="position:absolute;top:-9999px">Follow us</span></a>',
         'left-edge': '<a href="/a" style="position:fixed;left:0;top:50px;width:20px;height:100px">Up<span style="position:absolute;left:-9999px">Follow us</span></a>',
     }).map(([k, a]) => [`/tap-small-${k}`, `<h1>Hi</h1><div style="margin:120px">${a}</div>`.replace('ICON', '<svg width=20 height=20><rect width=20 height=20 /></svg>')])),
@@ -520,6 +524,13 @@ const PAGES = {
         enlarged: '<a class=e href="/a">ICON</a><button class=e style="width:20px;height:20px;padding:0;border:0">x</button><style>.e{position:relative;margin:40px}.e::before{content:"";position:absolute;inset:-14px}</style>',
         shadow: '<a href="/a"><x-i></x-i></a><script>document.querySelector("x-i").attachShadow({mode:"open"}).innerHTML="<svg width=48 height=48></svg>"</script>',
         covered: '<a href="/a"><svg width=60 height=60></svg></a><div style="position:fixed;inset:0;background:#fff8"></div>',
+        // The screen, or a panel that scrolls, cuts one of the rows. A closed menu has nothing to hit.
+        rows: '<div style="height:40px"></div>' + ROWS,
+        panel: `<div id=panel style="position:fixed;inset:56px 0;overflow:auto;scroll-behavior:smooth">${ROWS}</div><script>panel.scrollTo({top:37,behavior:"instant"})</script>`,
+        thumbs: `<div style="position:fixed;inset:56px 0;overflow:auto">${'<p><a href="/a"><svg width=160 height=80></svg></a></p>'.repeat(20)}</div>`,
+        // A badge lies over one side of the enlarged area.
+        badge: '<div style="position:relative;margin:40px"><button class=row>x</button><b style="position:absolute;left:46px;top:24px;width:16px;height:16px;background:red"></b></div>' + ROWS,
+        closed: `<div style="height:0;overflow:hidden">${ROWS}</div>`,
         // Only the top of it is on screen.
         'cut-off': '<div style="position:absolute;left:100px;top:calc(100vh - 8px)"><a href="/a"><svg width=60 height=100 style="vertical-align:top"></svg></a></div>',
     }).map(([k, a]) => [`/tap-large-${k}`, `<h1>Hi</h1>${a}`.replace('ICON', '<svg width=20 height=20><rect width=20 height=20 /></svg>')])),
@@ -640,9 +651,12 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
     });
     it('a target is as large as the area a finger can hit', async () => {
         const of = (kind) => Object.keys(PAGES).filter((r) => r.startsWith(`/tap-${kind}-`));
-        assert.deepEqual([of('small').length, of('large').length], [9, 5]);
-        for (const route of of('small')) await expect(route, [{ action: 'probeDom' }], 1, ['TAP-TARGET']);
-        for (const route of of('large')) await expect(route, [{ action: 'probeDom' }], 0, []);
+        assert.deepEqual([of('small').length, of('large').length], [11, 10]);
+        const all = [...of('small'), ...of('large')];
+        const next = async () => { for (let route; (route = all.pop());) await expect(route, [{ action: 'probeDom' }], ...(route.startsWith('/tap-small-') ? [1, ['TAP-TARGET']] : [0, []])); };
+        await Promise.all([next(), next(), next(), next()]);
+        // Measuring leaves the page where it was.
+        await expect('/tap-large-panel', [{ action: 'probeDom' }], 0, [], { invariants: [{ name: 'i', expr: 'panel.scrollTop === 37' }] });
     });
     it('a page that empties itself is not a pass', () => expect('/emptied', [{ action: 'click', selector: '#go' }, { action: 'probeDom' }], 2, []));
     it('a redirect chain is asked for once', async () => {

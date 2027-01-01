@@ -298,6 +298,8 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                     closest: () => null, getAttribute: () => null,
                     getBoundingClientRect: () => ({ left: 10, top: 10, right: 40, bottom: 40, width: 30, height: 30 }),
                     getClientRects: () => [],
+                    getRootNode: () => ({}),
+                    scrollIntoView: () => {},
                     contains: (o) => o === btnEl,
                 };
                 global.document = {
