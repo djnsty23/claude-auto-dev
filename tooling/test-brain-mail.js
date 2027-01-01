@@ -215,7 +215,20 @@ async function main() {
     fs.utimesSync(f.cursor('one'), old, old);
     check('nor that of one that only looks idle', f.run('thief', ['log', 'join', '--as', 'one']).status === 1);
     f.hook('two');
+    const earlier = spawn(process.execPath, [CLI, 'log', 'watch', 'one', '--interval', '0.2'], { env: f.env('one'), windowsHide: true });
+    let oldSaid = '';
+    earlier.stdout.on('data', (x) => { oldSaid += x; });
+    const ended = new Promise((r) => earlier.on('close', r));
+    const beat = path.join(f.root, 'log', 'state', 'one.watch');
+    for (let i = 0; i < 100 && !fs.existsSync(beat); i++) await sleep(100);
     check('control: its successor says so', f.run('thief', ['log', 'join', '--as', 'one', '--replace']).status === 0);
+    const gone = await Promise.race([ended.then(() => true), sleep(15000)]);
+    check('the watcher of the one before ends, and says why', gone === true && /Another session speaks as one now/.test(oldSaid), oldSaid);
+    if (gone !== true) earlier.kill();
+    check('so does its hook, once', /out of the log/.test(said(f.hook('one'))) && !said(f.hook('one')));
+    fs.utimesSync(beat, new Date(0), new Date(0));
+    check('the successor is the one to be woken', !/has a watcher/.test(f.add('two', 'one', 'Come back.', '--kind', 'urgent').stdout));
+    f.hook('thief');
     check('and every thread is told', /Another session speaks as one from now on/.test(said(f.hook('two'))));
     check('the one before cannot write under that name any more', as('one', 'one', 'Hi.').status === 1);
     f.ids.one = f.ids.thief;
@@ -242,8 +255,8 @@ async function main() {
     check('a line of a sentence is no quote either', quote('publish the page') === 1 && quote('Do not publish the page') === 0);
     say(`Apply it. ${'More about something else. '.repeat(14)}`);
     check('a long message is quoted in part, and that is said', quote('Apply it.') === 0 && /part of a longer one: "Apply it\."/.test(f.run('two', ['log', 'read', '--kind', 'done']).stdout));
-    for (const k of ['shop/priceapproved/ready', 'shop/refund-approved/ready', 'shop/paid/live', 'approved/page/live']) check(`${k} hides a decision and is refused`, f.run('two', ['log', 'done', k, '--from', 'two']).status === 1 && f.run('two', ['log', 'await', k, '--as', 'two', '--check', `file:${CLI}`, '--next', 'go.']).status === 1);
-    check('control: a payment page that is live is a fact', f.run('two', ['log', 'done', 'shop/payment-page/live', '--from', 'two']).status === 0 && ['shop/permissions-migration/applied', 'shop/refunds-table/applied'].every((k) => f.run('two', ['log', 'done', k, '--from', 'two']).status === 0));
+    for (const k of ['shop/design-sign-off/ready', 'shop/go', 'shop/go-ahead/given', 'shop/priceapproved/ready', 'shop/refund-approved/ready', 'shop/paid/live', 'approved/page/live']) check(`${k} hides a decision and is refused`, f.run('two', ['log', 'done', k, '--from', 'two']).status === 1 && f.run('two', ['log', 'await', k, '--as', 'two', '--check', `file:${CLI}`, '--next', 'go.']).status === 1);
+    check('control: a payment page that is live is a fact', f.run('two', ['log', 'done', 'shop/payment-page/live', '--from', 'two']).status === 0 && ['shop/go-live/ready', 'shop/permissions-migration/applied', 'shop/refunds-table/applied'].every((k) => f.run('two', ['log', 'done', k, '--from', 'two']).status === 0));
 
     console.log('\na waiting thread is not forgotten');
     f = fleet(); f.join('release'); f.join('room');

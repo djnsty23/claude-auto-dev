@@ -69,7 +69,8 @@ const SESSION = /^[A-Za-z0-9-]{8,64}$/;
 const KINDS = ['report', 'ping', 'urgent'];
 const WAITS = ['wait', 'done', 'true', 'refuted'];
 const FACTS = ['applied', 'merged', 'live', 'deployed', 'exists', 'ready', 'green', 'running', 'removed'];
-const DECISIONS = /approv|authori[sz]|consent|^(?:allow(?:ed|s)?|permit(?:s|ted)?|permission|confirm(?:ed|s)?|agreed?|accept(?:ed|s)?|decided?|decision|paid|pay|refunded|bought|signed|signoff|yes|ok|okay|go|answer(?:ed)?)$/;
+const DECISIONS = /approv|authori[sz]|consent|^(?:allow(?:ed|s)?|permit(?:s|ted)?|permission|confirm(?:ed|s)?|agreed?|accept(?:ed|s)?|decided?|decision|paid|pay|refunded|bought|signed|signoff|yes|ok|okay|answer(?:ed)?)$/;
+const DECISION_PAIRS = /(?:^|[\/._-])(sign[._-]?off|go[._-]?ahead)(?=$|[\/._-])/;
 const KEY = /^[a-z0-9._-]{1,60}(?:\/[a-z0-9._-]{1,60}){1,3}$/;
 const SHOW = 5;
 const TEXT_MAX = 300;
@@ -152,7 +153,10 @@ function tail(file, from) {
     } finally { fs.closeSync(fd); }
 }
 
-const thread = (session) => (SESSION.test(session || '') ? readJson(path.join(THREADS, `${session}.json`)) : null);
+const record = (session) => (SESSION.test(session || '') ? readJson(path.join(THREADS, `${session}.json`)) : null);
+/** What a session joined as, or null: never joined, left, or its name went to another one (`lost`). */
+const thread = (session) => { const t = record(session); return t && !t.lost ? t : null; };
+const lostLine = (name) => `[shared log] Another session speaks as ${oneLine(name)} now, so this one is out of the log. If it still works, join under a new name: log join --as <name>`;
 const cursorFile = (session) => path.join(STATE, `${session}.cur`);
 const readCursor = (session) => { const c = readJson(cursorFile(session)); return c && typeof c.file === 'string' && Number.isInteger(c.at) ? c : null; };
 
@@ -206,11 +210,12 @@ async function join() {
         if (!process.argv.includes('--replace')) throw new Error(`refused: ${name} is another session. If this one takes its place: log join --as ${name} --replace`);
         replaced = f;
     }
-    writeWhole(path.join(THREADS, `${session}.json`), JSON.stringify({ name, project: arg('--project') || null, desktop: arg('--desktop') || null, joined: new Date().toISOString() }));
     if (replaced) {
-        fs.rmSync(path.join(THREADS, replaced), { force: true });
+        // Told first: if this cannot be written, the name stays where it is.
         await write({ from: name, to: 'all', kind: 'ping', text: `Another session speaks as ${name} from now on. What it says does not come from the one before.` });
+        writeWhole(path.join(THREADS, replaced), JSON.stringify({ lost: name }));
     }
+    writeWhole(path.join(THREADS, `${session}.json`), JSON.stringify({ name, project: arg('--project') || null, desktop: arg('--desktop') || null, joined: new Date().toISOString() }));
     // Only what is written from now on is news. Older entries can be looked up.
     if (!readCursor(session)) writeWhole(cursorFile(session), JSON.stringify(after(null).next || { file: `${new Date().toISOString().slice(0, 7)}.jsonl`, at: 0 }));
     console.log(`${name} takes part in the shared log`);
@@ -311,7 +316,7 @@ function keyOf(k) {
     if (!KEY.test(k || '')) throw new Error('the key is project/thing/state in small letters, for example shop/orders-table/applied');
     const state = k.split('/').pop();
     if (!FACTS.includes(state)) throw new Error(`${state} is not a fact a check can prove. Facts: ${FACTS.join(', ')}. A decision stays the user's own click: ask for it in the thread that needs it`);
-    const word = k.split(/[\/._-]/).find((w) => DECISIONS.test(w));
+    const word = k.split(/[\/._-]/).find((w) => DECISIONS.test(w)) || (DECISION_PAIRS.exec(k) || [])[1] || (k.split('/').includes('go') ? 'go' : undefined);
     if (word) throw new Error(`${word} is a decision, not a fact. It stays the user's own click: ask for it in the thread that needs it`);
     return k;
 }
@@ -477,12 +482,17 @@ function watchLog(me) {
     if (!NAME.test(me || '')) throw new Error('log watch <name>');
     const session = mySession();
     if (!thread(session)) throw new Error('log join first');
+    if (thread(session).name !== me) throw new Error(`refused: this session is ${thread(session).name} in the log, not ${me}`);
     const beat = path.join(STATE, `${me}.watch`);
     const told = path.join(STATE, `${session}.told`);
     const gap = Number(process.env.AUTODEV_MAIL_WAKE_GAP_MS || WAKE_GAP_MS);
     const done = new Set((readJson(told) || []));
     let last = -Infinity;
+    let timer = null;
     const tick = () => {
+        // The name went to another session: a watcher that stayed would take its calls.
+        const now = record(session);
+        if (now && now.lost) { console.log(lostLine(now.lost)); clearInterval(timer); return; }
         try {
             fs.writeFileSync(beat, String(process.pid));
             if (Date.now() - last < gap) return;
@@ -495,12 +505,14 @@ function watchLog(me) {
             console.log([NOTICE, ...shown(news)].join('\n'));
         } catch { /* a busy file: the next look is seconds away */ }
     };
+    timer = setInterval(tick, 1000 * Number(arg('--interval') || 5));
     tick();
-    setInterval(tick, 1000 * Number(arg('--interval') || 5));
 }
 
 /** The news of one session as text, or ''. Moves its cursor, so nothing is shown twice. */
 function news(session) {
+    const was = record(session);
+    if (was && was.lost) { fs.rmSync(path.join(THREADS, `${session}.json`), { force: true }); return lostLine(was.lost); } // said once
     const t = thread(session);
     if (!t) return '';
     const c = readCursor(session);
