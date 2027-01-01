@@ -65,10 +65,18 @@ class Config
     // Full folders that hold nothing but test browsers: what plays from there is muted, game or not.
     public List<string> muteFolders = new List<string>();
 
-    // Into the same object, so the running rule sees new settings. False when the file does not parse.
+    // Into the same object, so the running rule sees new settings. What the file no longer
+    // names goes back to its default. False when the file does not parse.
     public bool Load(string file)
     {
-        try { Fill(file); return true; } catch (Exception) { return false; }
+        try
+        {
+            var c = new Config();
+            c.Fill(file);
+            foreach (var f in typeof(Config).GetFields()) f.SetValue(this, f.GetValue(c));
+            return true;
+        }
+        catch (Exception) { return false; }
     }
     void Fill(string file)
     {
@@ -767,7 +775,7 @@ static class PlayWatch
                 {
                     set = config.muteFolders;
                     whole = Mute.Whole(set);
-                    if (whole.Count < set.Count) lock (muteNews) muteNews.Add((set.Count - whole.Count) + " of muteFolders left out: each has to be a full path, two folders deep");
+                    if (whole.Count < set.Count) lock (muteNews) muteNews.Add((set.Count - whole.Count) + " of muteFolders left out: each has to be a full path, two folders deep, and hold test browsers only");
                 }
                 if (whole.Count == 0) continue;
                 int n = Mute.Look(whole, null, true);

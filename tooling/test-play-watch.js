@@ -327,7 +327,7 @@ async function sound() {
     if (c.status !== 0) { check('the silent program builds', false, c.stdout); return; }
     fs.copyFileSync(test, his);
     fs.copyFileSync(test, near);
-    const d = state({ play: { muteFolders: [path.join(tmp, 'muted-by-this-suite'), 'muted-by-this-suite'] } });
+    const d = state({ play: { muteFolders: [path.join(tmp, 'muted-by-this-suite'), 'muted-by-this-suite', os.homedir()] } });
     const list = () => spawnSync(exe, ['--state', d, '--sounds'], { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout.split(/\r?\n/).map((l) => l.split('\t'));
     const of = (p) => (list().find((l) => l[2] === String(p.pid)) || ['none'])[0];
     const kids = [test, his, near].map((f) => spawn(f, [], { windowsHide: true, stdio: 'ignore' }));
@@ -336,16 +336,24 @@ async function sound() {
         for (let i = 0; i < 40 && kids.some((k) => of(k) === 'none'); i++) await sleep(250);
         if (kids.every((k) => of(k) === 'none')) { console.log('  SKIP  no sound device here: muting is not covered'); return; }
         check('control: before the watcher both can be heard', kids.every((k) => of(k) === 'heard'), list());
-        w = spawn(exe, ['--state', d, '--only', path.join(tmp, 'nothing'), '--seconds', '20'], { windowsHide: true, stdio: 'ignore' });
+        w = spawn(exe, ['--state', d, '--only', path.join(tmp, 'nothing'), '--seconds', '50'], { windowsHide: true, stdio: 'ignore' });
         const t = Date.now();
         while (Date.now() - t < 9000 && of(kids[0]) !== 'muted') await sleep(200);
         check('a test browser is muted within seconds', of(kids[0]) === 'muted', list());
         check('a browser anywhere else stays as it is, same program name', of(kids[1]) === 'heard', list());
         check('nor is one in a folder whose name only begins the same', of(kids[2]) === 'heard', list());
         await sleep(5500);
-        check('half a path is left out, and the log says so', /1 of muteFolders left out/.test(fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8')));
+        check('half a path and the whole user folder are left out, and the log says so', /2 of muteFolders left out/.test(fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8')));
         check('the log says so once', (fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8').match(/muted 1 test browser/g) || []).length === 1);
         check('no game was needed for it', !has(d));
+        fs.writeFileSync(path.join(d, 'pc-balance.json'), JSON.stringify({ play: {} }));
+        await until(12000, () => /settings read again/.test(fs.readFileSync(path.join(d, 'pc-play.log'), 'utf8')));
+        const late = put('muted-by-this-suite', 'chromium-2'); // Windows remembers a mute per program file
+        fs.copyFileSync(his, late);
+        kids.push(spawn(late, [], { windowsHide: true, stdio: 'ignore' }));
+        await until(6000, () => of(kids[3]) !== 'none');
+        await sleep(3000);
+        check('folders taken out of the settings are no longer muted', of(kids[3]) === 'heard', list());
     } finally { for (const k of [...kids, w].filter(Boolean)) try { k.kill(); } catch { /* ended */ } }
 }
 

@@ -63,11 +63,23 @@ static class Mute
                 string x = Environment.ExpandEnvironmentVariables(f).Replace('/', '\\');
                 if (x.Length < 4 || !char.IsLetter(x[0]) || x[1] != ':' || x[2] != '\\') continue;
                 x = Path.GetFullPath(x).TrimEnd('\\') + "\\";
-                if (x.Split('\\').Length >= 4) whole.Add(x);
+                if (x.Split('\\').Length >= 4 && !HoldsMore(x)) whole.Add(x);
             }
             catch (Exception) { /* no path */ }
         }
         return whole;
+    }
+
+    // A folder that Windows or the user keeps programs of every kind below.
+    static bool HoldsMore(string x)
+    {
+        foreach (var k in new[] { Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.System })
+        {
+            string s = Environment.GetFolderPath(k);
+            if (s.Length > 0 && ((s + "\\").StartsWith(x, StringComparison.OrdinalIgnoreCase) || (s + "\\Programs\\").Equals(x, StringComparison.OrdinalIgnoreCase))) return true;
+        }
+        return false;
     }
 
     public static bool IsTestBrowser(string path, List<string> folders)

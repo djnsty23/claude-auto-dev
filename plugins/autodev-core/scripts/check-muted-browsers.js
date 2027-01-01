@@ -16,7 +16,9 @@
  *   - A browser held in a variable: judged as Chromium, and reported when the file also
  *     names Firefox or WebKit, since one flag does not mute all three.
  *   - Options for a library that starts the browser itself: `puppeteer: {`, `launchOptions: {`.
- *   - A Playwright config that runs tests: the same, for each kind of browser it names.
+ *   - A Playwright config that runs tests: the same, for each kind of browser it names and
+ *     for each `launchOptions` in it, because a project's own replace the shared ones.
+ *   - A flag that is only set under a condition, or compared, or filtered, is not set.
  *   - A command line or argument list with `--headless` or `--remote-debugging-port`
  *     beside a Chrome program: `--mute-audio` in the same call, list or command.
  *   - Lighthouse `--chrome-flags`: the flag inside them.
@@ -98,7 +100,7 @@ function holds(part, text, test, depth = 0) {
     if (depth > 2) return false;
     // Names that are read: no property names, no members, nothing inside a string.
     const bare = own.replace(/(['"])(?:\\.|(?!\1).)*\1/g, "''");
-    for (const m of bare.matchAll(/(?<![\w$])(?<!(?<!\.\.)\.)([A-Za-z_$][\w$]*)(?![\w$])(?!\s*:)/g)) {
+    for (const m of bare.matchAll(/(?<![\w$])(?<!(?<!\.\.)\.)([A-Za-z_$][\w$]*)(?![\w$])(?!\s*(?::|\?\.|\.|\[))/g)) {
         const name = m[1].replace(/\$/g, '\\$');
         const values = [...text.matchAll(new RegExp(`(?:\\b(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=(?!=)|^[ \\t]*\\$?${name}\\s*=(?!=))\\s*`, 'gm'))].map((a) => {
             const at = a.index + a[0].length;
@@ -109,7 +111,33 @@ function holds(part, text, test, depth = 0) {
     }
     return false;
 }
-const mutes = (x) => x.includes(MUTE);
+/** Is the code just before a value the kind that may not use it: a condition, a comparison, a search? */
+function unsure(before, after) {
+    return /(?:[!=]==?|[<>?|&])\s*$/.test(before) || /\?(?![.?])[^,;{}]*:\s*$/.test(before) || /\b(?:else|if|or|and|not|in)\s*$/.test(before)
+        || /\.\s*(?:filter|includes|indexOf|startsWith|endsWith|replace|replaceAll|split|remove|match|test)\s*\([^()]*$/.test(before)
+        || /^\s*(?:if\b|\?|[!=]==?|\.\s*(?:filter|slice|includes)\b)/.test(after);
+}
+
+/** Set for certain: one mention of the flag that depends on nothing. */
+function mutes(x) {
+    for (let at = x.indexOf(MUTE); at >= 0; at = x.indexOf(MUTE, at + 1)) {
+        let from = at;
+        let to = at + MUTE.length;
+        if (/[\w-]/.test(x[to] || '') || x[to] === '=') continue;
+        if (/['"]/.test(x[from - 1] || '') && x[to] === x[from - 1]) { from--; to++; }
+        let sure = !unsure(x.slice(0, from), x.slice(to));
+        // The lists and brackets it stands in, outwards, as far as this piece goes.
+        for (let depth = 0, i = from - 1; sure && i >= 0; i--) {
+            if (/[)\]}]/.test(x[i])) depth++;
+            else if (/[([{]/.test(x[i])) {
+                if (depth) depth--;
+                else sure = !unsure(x.slice(0, i), x.slice(i + balanced(x, i).length));
+            }
+        }
+        if (sure) return true;
+    }
+    return false;
+}
 const mutesFirefox = (x) => QUIET_FIREFOX.test(x);
 
 /** The call, list or command around position `at`: up to the next round bracket, never out of a block. */
@@ -158,6 +186,10 @@ function scan(raw, file, seen = { starts: 0 }) {
             if (!/chromium|puppeteer|chrome/i.test(who) && OTHER_BROWSER.test(text)) { add(m.index, 'a browser held in a variable, and this file names Firefox or WebKit: start each by its own name, or explain with sound-ok'); continue; }
             if (!holds(call, text, mutes)) add(m.index, `${m[3]} without ${MUTE}`);
         }
+        for (const m of text.matchAll(/\bimport\b[^;'"]*\{[^{}]*\blaunch(?:Server|PersistentContext)?\b[^{}]*\}\s*from\s*['"][^'"]*(?:puppeteer|playwright)/g)) {
+            seen.starts++;
+            add(m.index, 'launch imported without its browser: call it on the browser by name, so that it can be judged');
+        }
         for (const m of text.matchAll(/\{[^{}]*\blaunch(?:Server|PersistentContext)?\b[^{}]*\}\s*=\s*(?:await\s+import\s*\(|require\s*\(|chromium\b|firefox\b|webkit\b|puppeteer\b|playwright\b)/g)) {
             seen.starts++;
             add(m.index, 'launch taken out of its browser: call it on the browser by name, so that it can be judged');
@@ -173,9 +205,18 @@ function scan(raw, file, seen = { starts: 0 }) {
     }
     if (config) {
         seen.starts++;
-        if (!mutes(withoutIgnored(text))) add(0, `a Playwright config without ${MUTE} in its launch options`);
         const fox = /\bfirefox\b/i.exec(text);
-        if (fox && !mutesFirefox(text)) add(fox.index, 'a Firefox project: set firefoxUserPrefs media.volume_scale to "0.0"');
+        const list = /\bprojects\s*:\s*\[/.exec(text);
+        const last = list ? list.index + list[0].length - 1 + balanced(text, list.index + list[0].length - 1).length : 0;
+        let shared = false; // options that hold for every project
+        for (const m of text.matchAll(/\blaunchOptions\b\s*(:\s*)?/g)) {
+            const at = m.index + m[0].length;
+            const part = !m[1] ? 'launchOptions' : /[[({]/.test(text[at] || '') ? balanced(text, at) : /^[^,}\n]*/.exec(text.slice(at))[0];
+            if (!list || m.index < list.index || m.index > last) shared = true;
+            if (!holds(part, text, mutes)) add(m.index, `launchOptions without ${MUTE}`);
+            if (fox && !holds(part, text, mutesFirefox)) add(m.index, 'this config names Firefox: every launchOptions sets firefoxUserPrefs media.volume_scale to "0.0"');
+        }
+        if (!shared) add(0, `a Playwright config without shared launchOptions that hold ${MUTE}`);
         const kit = /\bwebkit\b|Desktop Safari|\biPhone\b|\biPad\b/i.exec(text);
         if (kit) add(kit.index, 'a WebKit project: no launch option mutes it. Silence its pages, and explain with sound-ok');
     }
