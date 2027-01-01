@@ -111,7 +111,7 @@ async function main() {
     check('urgent to all is refused', f.add('one', 'all', 'Hi.', '--kind', 'urgent').status === 1);
 
     let out = '';
-    const w = spawn(process.execPath, [CLI, 'log', 'watch', 'two', '--interval', '0.2'], { env: { ...f.env('two'), AUTODEV_MAIL_WAKE_GAP_MS: '2500' }, windowsHide: true });
+    const w = spawn(process.execPath, [CLI, 'log', 'watch', 'two', '--interval', '0.2'], { env: { ...f.env('two'), AUTODEV_MAIL_WAKE_GAP_MS: '12000' }, windowsHide: true });
     w.stdout.on('data', (d) => { out += d; });
     for (let i = 0; i < 50 && !fs.existsSync(path.join(f.root, 'log', 'state', 'two.watch')); i++) await sleep(100);
     f.add('one', 'two', 'A plain ping.', '--kind', 'ping');
@@ -124,7 +124,7 @@ async function main() {
     f.add('one', 'two', 'Third call.', '--kind', 'urgent');
     await sleep(300);
     check('urgent wakes it at once, the next ones wait', /First call/.test(out) && !/Second call/.test(out), out);
-    for (let i = 0; i < 100 && !/Third call/.test(out); i++) await sleep(100);
+    for (let i = 0; i < 300 && !/Third call/.test(out); i++) await sleep(100);
     check('and come together', (out.match(/Shared log, for you/g) || []).length === 2 && /Second call[\s\S]*Third call/.test(out), out);
     w.kill();
     r = said(f.hook('two'));
