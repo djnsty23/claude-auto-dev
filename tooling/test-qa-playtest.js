@@ -295,7 +295,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                 const origWin = global.window;
                 const origGcs = global.getComputedStyle;
                 const origNF = global.NodeFilter;
-                global.window = { innerWidth: 390, innerHeight: 844, __qaPlaytestReach: { inReach: () => true, sidewaysLocked: () => false } };
+                global.window = { innerWidth: 390, innerHeight: 844, __qaPlaytestReach: { inReach: () => true, pageLocked: () => false } };
                 global.getComputedStyle = () => ({ display: 'block', visibility: 'visible', pointerEvents: 'auto', opacity: '1' });
                 global.NodeFilter = { SHOW_TEXT: 4 };
                 const btnEl = {

@@ -242,6 +242,9 @@ function detectOverlayCollisions(rects, minClearancePx = 2) {
                 const touching = overlapX > 0 && overlapY > 0;
                 // Boxes laid out one after the other touch by design. Only two that float apart can crowd each other.
                 if (!touching && (a.layer === 0 || b.layer === 0 || (a.layer && a.layer === b.layer))) continue;
+                // A bar pinned to the screen covers what scrolls under it. That collides only where the page cannot scroll it free.
+                const [pin, under] = a.pinned && b.layer === 0 ? [a, b] : b.pinned && a.layer === 0 ? [b, a] : [];
+                if (pin && under.room && (pin.y + pin.h / 2 > under.room.middle ? under.room.down : under.room.up) >= overlapY) continue;
                 hits.push({
                     pair: [a.label || a.sel, b.label || b.sel],
                     overlapX: Math.round(overlapX),
@@ -282,6 +285,26 @@ function detectClickFatigue(journeyTelemetry, defaultMax = 3) {
     return hits;
 }
 
+// What a step, a journey and a plan may say. A misspelled field would be a check that silently never runs.
+const STEP_FIELDS = {
+    click: ['selector', 'hasText', 'checkDeadClick', 'waitMs', 'watch'],
+    canvasClick: ['selector', 'rx', 'ry', 'checkDeadClick', 'waitMs', 'watch'],
+    press: ['key', 'waitMs'],
+    wait: ['ms'],
+    assertVisible: ['selector', 'message', 'rule', 'waitMs'],
+    assertHidden: ['selector', 'message', 'rule', 'waitMs', 'allowAbsent'],
+    assertText: ['selector', 'pattern', 'rule', 'waitMs'],
+    checkTimer: ['selector', 'waitMs'],
+    probeDom: [],
+    screenshot: ['name'],
+};
+const JOURNEY_FIELDS = ['name', 'steps', 'budgetMaxClicks'];
+const PLAN_FIELDS = ['name', 'route', 'readySelector', 'seedStorage', 'canvasSelector', 'ignoreConsoleErrors', 'stepTimeoutMs', 'probes', 'viewports', 'journeys', 'invariants', 'chaos'];
+function refuseUnknown(what, obj, allowed) {
+    const odd = Object.keys(obj).filter((k) => !allowed.includes(k));
+    if (odd.length) throw new Bail(2, `Unknown field "${odd[0]}" in ${what}. Allowed: ${allowed.join(', ') || 'none'}`);
+}
+
 function parsePlan(planPath) {
     const fp = path.resolve(planPath);
     if (!fs.existsSync(fp)) throw new Bail(2, `Playtest plan not found: ${fp}`);
@@ -294,14 +317,17 @@ function parsePlan(planPath) {
     if (!plan.route.startsWith('/') || plan.route.startsWith('//')) {
         throw new Bail(2, `Plan route "${plan.route}" must be a relative path starting with "/" (never an absolute or protocol-relative URL).`);
     }
+    refuseUnknown('the plan', plan, PLAN_FIELDS);
     for (const j of plan.journeys) {
         if (!j || typeof j.name !== 'string' || !Array.isArray(j.steps)) {
             throw new Bail(2, `Invalid journey entry in plan (${fp}): requires string "name" and "steps" array.`);
         }
+        refuseUnknown(`journey "${j.name}"`, j, JOURNEY_FIELDS);
         for (const step of j.steps) {
             if (!step || !VALID_ACTIONS.has(step.action)) {
                 throw new Bail(2, `Unknown step.action "${step && step.action}" in journey "${j.name}". Allowed: ${[...VALID_ACTIONS].join(', ')}`);
             }
+            refuseUnknown(`step "${step.action}" of journey "${j.name}"`, step, ['action', ...STEP_FIELDS[step.action]]);
             if (NEEDS_SELECTOR.has(step.action) && !(typeof step.selector === 'string' && step.selector.trim())) {
                 throw new Bail(2, `Step "${step.action}" in journey "${j.name}" needs a "selector".`);
             }
@@ -573,10 +599,18 @@ function inReach(el) {
     const up = (e) => e.assignedSlot || e.parentElement || e.getRootNode().host || null;
     for (let e = el; e; e = up(e)) {
         // A styled checkbox keeps its real input on top, fully transparent.
-        if (Number(getComputedStyle(e).opacity) === 0 && !(e === el && e.matches('input, select, textarea'))) return false;
+        const st = getComputedStyle(e);
+        if (Number(st.opacity) === 0 && !(e === el && e.matches('input, select, textarea'))) return false;
+        if (/^inset\((?:[5-9]\d|100)(?:\.\d+)?%\)$/.test(st.clipPath)) return false;
     }
     const doc = document.documentElement;
-    const box = el.getBoundingClientRect();
+    let box = el.getBoundingClientRect();
+    if (getComputedStyle(el).display === 'contents') {
+        // It has no box of its own, only what is in it.
+        const inside = document.createRange();
+        inside.selectNodeContents(el);
+        box = inside.getBoundingClientRect();
+    }
     let { left, right, top, bottom } = box;
     let fixed = false;
     for (let e = el; e && e !== document.body && e !== doc;) {
@@ -598,24 +632,28 @@ function inReach(el) {
     // A right-to-left page scrolls to the left of its start.
     const start = getComputedStyle(doc).direction === 'rtl' ? doc.clientWidth - doc.scrollWidth : 0;
     if (right + window.scrollX < start + 1 || bottom + window.scrollY < 1) return false;
-    return !window.__qaPlaytestReach.sidewaysLocked() || left + window.scrollX <= doc.clientWidth - 1;
+    const { pageLocked } = window.__qaPlaytestReach;
+    // A page that is locked shows what is on the screen now: a sheet parked under it cannot be scrolled to.
+    if (pageLocked('overflowY') && (top > window.innerHeight - 1 || bottom < 1)) return false;
+    return !pageLocked('overflowX') || left + window.scrollX <= doc.clientWidth - 1;
 }
 
 /** In the page, put there before its own scripts: what more than one check asks about it. */
 function reachHelpers() {
     return {
-        /** The page's own `overflow-x`: that of `html`, or of `body` where `html` sets none. */
-        sidewaysLocked() {
+        /** Whether the page itself cannot be scrolled: by the overflow of `html`, or of `body` where `html` sets none. */
+        pageLocked(axis) {
             const html = getComputedStyle(document.documentElement);
             const st = html.overflowX === 'visible' && html.overflowY === 'visible' && document.body ? getComputedStyle(document.body) : html;
-            return /hidden|clip/.test(st.overflowX);
+            return /hidden|clip/.test(st[axis]);
         },
     };
 }
 
 /** In the page: sizes, overlaps, wrapped headings, and how much there was to look at. */
 function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
-    const activeDialog = document.querySelector('dialog[open]');
+    // Only a modal dialog takes the rest of the page out of reach. A cookie notice may be an open dialog too.
+    const activeDialog = document.querySelector('dialog:modal');
     const root = activeDialog || document;
     const shown = (el) => {
         if (el.hidden || el.closest('[inert]') || (!activeDialog && el.closest('dialog:not([open])'))) return null;
@@ -693,7 +731,8 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     for (const el of root.querySelectorAll('button, a[href], [role="button"], input, select')) {
         const s = !el.disabled && shown(el);
         if (!s || s.st.pointerEvents === 'none') continue;
-        if (s.r.bottom < 0 || s.r.top > window.innerHeight || s.r.right < 0 || s.r.left > window.innerWidth) continue;
+        // One further down is scrolled to and measured. One in a closed drawer cannot be.
+        if ((s.r.bottom < 0 || s.r.top > window.innerHeight || s.r.right < 0 || s.r.left > window.innerWidth) && !window.__qaPlaytestReach.inReach(el)) continue;
         buttonsScanned++;
         const box = vw <= 767 ? tapBox(el, s) : null;
         if (box && tooSmall(box)) {
@@ -711,6 +750,8 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     const found = new Map();
     for (const sel of overlaySelectors) for (const el of root.querySelectorAll(sel)) if (!found.has(el)) found.set(el, sel);
     const overlays = [];
+    // How far the page can still scroll either way.
+    const room = window.__qaPlaytestReach.pageLocked('overflowY') ? { up: 0, down: 0, middle: 0 } : { up: window.scrollY, middle: window.innerHeight / 2, down: document.documentElement.scrollHeight - window.innerHeight - window.scrollY };
     const layers = [null];
     // What an element floats in: 0 for the page itself.
     const layerOf = (el) => {
@@ -725,7 +766,8 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         const s = shown(el);
         if (!s || Number(s.st.opacity) === 0 || s.r.width <= 4 || s.r.height <= 4) continue;
         if (!window.__qaPlaytestReach.inReach(el)) continue;
-        overlays.push({ layer: layerOf(el), sel, label: `${sel}:${(el.innerText || '').trim().slice(0, 24)}`, x: s.r.left, y: s.r.top, w: s.r.width, h: s.r.height });
+        const layer = layerOf(el);
+        overlays.push({ layer, pinned: layer > 0 && getComputedStyle(layers[layer]).position === 'fixed', room, sel, label: `${sel}:${(el.innerText || '').trim().slice(0, 24)}`, x: s.r.left, y: s.r.top, w: s.r.width, h: s.r.height });
     }
     const wrapSamples = [];
     const headings = new Map();
@@ -758,7 +800,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         if (lines.length >= 2) wrapSamples.push({ sel, text: txt.slice(0, 60), lines });
     }
     const canvasesScanned = [...root.querySelectorAll('canvas')].filter(shown).length;
-    const overflow = (document.documentElement || { scrollWidth: 0 }).scrollWidth > window.innerWidth + 1 && !window.__qaPlaytestReach.sidewaysLocked();
+    const overflow = (document.documentElement || { scrollWidth: 0 }).scrollWidth > window.innerWidth + 1 && !window.__qaPlaytestReach.pageLocked('overflowX');
     return { overflow, smallTaps, linksSkipped, overlays, wrapSamples, buttonsScanned, overlaysScanned: overlays.length, headingsScanned, canvasesScanned };
 }
 
@@ -907,15 +949,22 @@ async function runStep(run, j, step) {
         try { return (await askPage(() => page.locator(step.selector).count())) > 0; }
         catch (e) { throw new Bail(2, `Journey "${j.name}": selector "${step.selector}" cannot be used (${pageText((e && e.message) || e)}).`); }
     };
-    const inSight = async (again = true) => {
-        if (!(await present()) || !(await at.isVisible())) return false;
-        try { return await at.evaluate(inReach, null, { timeout: 1000 }); }
-        catch (e) {
-            // It went away between the two questions, or the page did: then the new page is asked once.
-            if (/Timeout/.test(String(e && e.message))) return false;
-            if (again && /context was destroyed|find context|detached|navigat/i.test(String(e && e.message))) return inSight(false);
-            throw e;
+    /** Every element the selector finds that a person can see. With `one`, only the first of them. */
+    const inSight = async ({ one = true, again = true } = {}) => {
+        const seen = [];
+        if (!(await present())) return seen;
+        const all = page.locator(step.selector);
+        for (let i = 0, n = await all.count(); i < n && !(one && seen.length); i++) {
+            const el = all.nth(i);
+            try { if (await el.isVisible() && await el.evaluate(inReach, null, { timeout: 1000 })) seen.push(el); }
+            catch (e) {
+                // It went away between the two questions, or the page did: then the new page is asked once.
+                if (/Timeout/.test(String(e && e.message))) continue;
+                if (again && /context was destroyed|find context|detached|navigat/i.test(String(e && e.message))) return inSight({ one, again: false });
+                throw e;
+            }
         }
+        return seen;
     };
     const waitMs = step.waitMs || 350;
     /** Try `check` until it holds or the time an assertion may wait is over. */
@@ -1001,7 +1050,16 @@ async function runStep(run, j, step) {
         }
         const rx = step.rx != null ? step.rx : 0.5;
         const ry = step.ry != null ? step.ry : 0.5;
-        const act = () => page.mouse.click(box.x + Math.round(rx * box.width), box.y + Math.round(ry * box.height));
+        const point = () => [box.x + Math.round(rx * box.width), box.y + Math.round(ry * box.height)];
+        const onScreen = () => { const [x, y] = point(); return x >= 0 && y >= 0 && x < vp.width && y < vp.height; };
+        if (!onScreen()) {
+            // A canvas larger than the screen: bring the point itself into view.
+            const [x, y] = point();
+            await cv.evaluate((el, by) => window.scrollBy({ ...by, behavior: 'instant' }), { left: x - vp.width / 2, top: y - vp.height / 2 });
+            box = await cv.boundingBox() || box;
+        }
+        if (!onScreen()) { unsure(`canvas(${rx},${ry})`, 'this point of the canvas cannot be brought on the screen'); return; }
+        const act = () => page.mouse.click(...point());
         if (step.checkDeadClick) await probeClick(`canvas(${rx},${ry})`, sel, act, 'Canvas click changed no state and no pixel.');
         else { await act(); await page.waitForTimeout(waitMs); }
     } else if (step.action === 'press') {
@@ -1010,10 +1068,10 @@ async function runStep(run, j, step) {
     } else if (step.action === 'wait') {
         await page.waitForTimeout(step.ms || 300);
     } else if (step.action === 'assertVisible') {
-        if (await until(() => inSight())) run.seen.add(step.selector);
+        if (await until(async () => (await inSight()).length > 0)) run.seen.add(step.selector);
         else add(step.rule || 'COLD-START-WALL', 'P1', step.selector, step.message || `Expected visible element: ${step.selector}`);
     } else if (step.action === 'assertHidden') {
-        const hidden = await until(async () => !(await inSight()));
+        const hidden = await until(async () => !(await inSight()).length);
         const there = await present();
         if (!hidden) add(step.rule || 'ORPHAN-OVERLAY', 'P1', step.selector, step.message || `Element remained visible when it should be hidden: ${step.selector}`);
         // Gone is hidden, for something this run has seen. Otherwise it may be a wrong selector.
@@ -1021,15 +1079,22 @@ async function runStep(run, j, step) {
     } else if (step.action === 'assertText') {
         let txt = null;
         const fits = await until(async () => {
-            txt = (await present()) ? await at.innerText({ timeout: 1000 }).catch(() => null) : null;
-            return txt !== null && new RegExp(step.pattern, 'i').test(txt);
+            const texts = [];
+            for (const el of await inSight({ one: false })) texts.push(await el.innerText({ timeout: 1000 }).catch(() => null));
+            const read = texts.filter((t) => t !== null);
+            const fit = read.find((t) => new RegExp(step.pattern, 'i').test(t));
+            txt = fit !== undefined ? fit : read.length ? read[0] : null;
+            return fit !== undefined;
         });
-        if (txt === null) add(step.rule || 'COLD-START-WALL', 'P1', step.selector, `No text to check against /${step.pattern}/i: the element is missing.`);
+        if (txt === null) add(step.rule || 'COLD-START-WALL', 'P1', step.selector, `No text to check against /${step.pattern}/i: the element is missing or cannot be seen.`);
         else if (!fits) add(step.rule || 'COLD-START-WALL', 'P1', step.selector, `Expected /${step.pattern}/i, page text "${pageText(txt, 80)}"`);
     } else if (step.action === 'checkTimer') {
         population.timersChecked++;
         const ms = step.waitMs || 1300;
-        const read = async () => ((await present()) ? (await at.innerText({ timeout: 3000 }).catch(() => '')).trim() : '');
+        const read = async () => {
+            const [el] = await inSight();
+            return el ? (await el.innerText({ timeout: 3000 }).catch(() => '')).trim() : '';
+        };
         let t0;
         await until(async () => (t0 = await read()), SETTLE_MS);
         await page.waitForTimeout(ms);

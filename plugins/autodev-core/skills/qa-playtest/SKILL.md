@@ -26,7 +26,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/qa-playtest.js" run \
 
 Pass `--playwright <path>` if Playwright lives in the target repo's `node_modules/playwright`.
 
-A plan names one route and the journeys to play on it. Journeys run in order in one page, and every viewport starts fresh. Set `budgetMaxClicks` to judge the number of clicks in a journey: without it, clicks are not judged. A step may take 30 seconds, or `stepTimeoutMs`. After the last step the page has 10 seconds to answer, or `stepTimeoutMs` if that is shorter, before it counts as frozen. An option `run` does not know is refused.
+A plan names one route and the journeys to play on it. Journeys run in order in one page, and every viewport starts fresh. Set `budgetMaxClicks` to judge the number of clicks in a journey: without it, clicks are not judged. A step may take 30 seconds, or `stepTimeoutMs`. After the last step the page has 10 seconds to answer, or `stepTimeoutMs` if that is shorter, before it counts as frozen. An option `run` does not know is refused, and so is an unknown field in a plan, a journey or a step.
 
 ```json
 {
@@ -61,13 +61,13 @@ A plan names one route and the journeys to play on it. Journeys run in order in 
 |---|---|
 | `click` | `selector`, `hasText`, `checkDeadClick`, `waitMs`, `watch` |
 | `canvasClick` | `selector`, `rx` and `ry` from 0 to 1, `checkDeadClick`, `waitMs`, `watch` |
-| `press`, `wait` | `key`, `waitMs`, or `ms` |
+| `press`, `wait` | `key` and `waitMs`, or `ms` |
 | `assertVisible`, `assertHidden` | `selector`, `message`, `waitMs`, and `allowAbsent` for `assertHidden` |
 | `assertText` | `selector`, `pattern` (regular expression, case ignored), `waitMs` |
 | `checkTimer` | `selector`, `waitMs` |
 | `probeDom`, `screenshot` | none, or `name` |
 
-An assertion waits up to one second, or `waitMs`, for what it expects. `canvasClick` waits up to a second for its canvas to appear, and up to three more for a hidden one to show. `checkTimer` waits up to a second for its text.
+An assertion looks at every element its selector finds: `assertVisible` needs one that a person can see, `assertHidden` needs none, `assertText` needs one that can be seen and fits, and `checkTimer` reads the first that can be seen. It waits up to one second, or `waitMs`, for what it expects. `canvasClick` waits up to a second for its canvas to appear, and up to three more for a hidden one to show. `checkTimer` waits up to a second for its text.
 
 Before a `checkDeadClick` click the page is watched for over a second, to learn what moves by itself. A dead click cannot be judged by the whole page while a clock or an animation runs on it. The run then says `INDETERMINATE` and exits 2. Set `watch` to the CSS selector of what that click should change. Some limits remain. Something that moves less often than once a second can still pass for an answer, and so can a one-off change that happens to follow the click, such as an attribute the control sets when it gets focus, or a class a field loses when the click takes the caret out of it. A control that only prints, plays a sound, copies text or writes to IndexedDB changes nothing the run can see, so click it without `checkDeadClick`.
 
@@ -77,13 +77,13 @@ What `run` checks on every viewport and journey:
 |---|---|
 | `DEAD-CLICK` | Clicking a visible button or canvas coordinate changes nothing in the page and its own frames, storage, cookies, address or canvas, puts the caret in no field, asks for no required field, and causes no request, dialog, popup, download or file chooser |
 | `PAGE-FROZEN` | The page stops answering. The rest of that viewport is skipped |
-| `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there. For `assertVisible`, one that is fully transparent, parked outside the page or folded away is not there either, and one you can scroll to is |
+| `COLD-START-WALL` | An element that `assertVisible` or `assertText` expects is not there. For `assertVisible`, one that is fully transparent, parked outside the page or folded away is not there either, and one you can scroll to is. On a page that is locked (`overflow: hidden`) only what is on the screen counts |
 | `OVERFLOW` | The page scrolls sideways. Content that reaches past the edge of a page that cannot scroll there is not reported |
-| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. The run has a mouse, not a finger, so controls that a page enlarges only under `@media (pointer: coarse)` are measured at their mouse size. A label counts for its control, and the size is the area a finger can hit, so an image inside a link or a pseudo-element that enlarges it counts, and a label off screen does not |
+| `TAP-TARGET` | A control is under `probes.minTapPx` (44) on a phone width, anywhere on the page. Controls inside a shadow root are not looked at, and while a modal dialog is open only the dialog is. Visually hidden controls are left out. So is a link with other text in its block, unless it is inside navigation: the run cannot tell a sentence from a footer, so it counts these in `inlineLinksSkipped` and lists them under `linksSkipped` for you to look at. The run has a mouse, not a finger, so controls that a page enlarges only under `@media (pointer: coarse)` are measured at their mouse size. A label counts for its control, and the size is the area a finger can hit, so an image inside a link or a pseudo-element that enlarges it counts, and a label off screen does not |
 | `CLICK-FATIGUE` | Manual clicks in a journey exceed `budgetMaxClicks` |
 | `TIMER-STALL` | Active countdown or timer text stays unchanged over `waitMs` |
 | `ORPHAN-OVERLAY` | Transient pill, stop control, or modal stays visible after changing screen or mode |
-| `OVERLAY-COLLISION` | HUD elements or banners overlap at mobile widths, or two that float separately touch. Blocks that follow each other in the page do not count as touching |
+| `OVERLAY-COLLISION` | HUD elements or banners overlap, or two that float separately touch. A bar pinned over content that the page can scroll free does not count. Blocks that follow each other in the page do not count as touching |
 | `ORPHAN-WRAP` | Heading or compact button strands a 1-2 character word on a trailing line |
 | `INVARIANT-VIOLATION` | Declared safety or data-isolation invariant fails after journeys or chaos fuzzing |
 | `CHAOS-CRASH` | Uncaught `pageerror` or unexpected console error at any time, once per distinct error |
