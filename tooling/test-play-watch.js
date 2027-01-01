@@ -16,9 +16,19 @@ let pass = 0;
 let fail = 0;
 const check = (name, ok, got) => { if (ok) { pass++; console.log(`  PASS  ${name}`); } else { fail++; console.log(`  FAIL  ${name}${got === undefined ? '' : `: ${JSON.stringify(got).slice(0, 400)}`}`); } };
 
+// What can be read anywhere: the three files that have to agree on the switch file's mark, and the build.
+{
+    const { MARK: known } = require('../plugins/autodev-core/scripts/where-to-run.js');
+    const cs = fs.readFileSync(path.join(DIR, 'play-watch.cs'), 'utf8');
+    const ps = fs.readFileSync(path.join(DIR, 'install-play-watch.ps1'), 'utf8');
+    check('the watcher writes the mark that where-to-run.js reads', known === MARK && cs.includes(`Mark = "${known}"`));
+    check('the installer knows the same mark', ps.includes(known));
+    check('it is built as a program without a window', /\/target:winexe/.test(ps) && ps.includes("'play-watch.cs'"));
+}
 if (process.platform !== 'win32' || !fs.existsSync(CSC)) {
-    console.log('SKIP  play-watch is a Windows program: nothing of it is covered here');
-    process.exitCode = 0;
+    console.log('SKIP  the rest runs the Windows program: how it behaves is not covered here');
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exitCode = fail ? 1 : 0;
 } else main().catch((e) => { console.log(`  FAIL  suite threw: ${e.stack}`); process.exitCode = 1; });
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'play-watch-')));

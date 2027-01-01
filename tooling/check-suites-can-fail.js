@@ -207,6 +207,13 @@ const SUBJECT_OVERRIDES = {
     // derivation cannot yield it. The CJS stub throws at import, which the
     // suite turns into exit 1, and its CLI half exits non-zero the same way.
     'test-text-hygiene.js': ['plugins/autodev-core/scripts/text-hygiene.mjs'],
+
+    // The subject is a Windows program: its C# source and the PowerShell that builds it.
+    // Neither is `.js`. Off Windows the suite still reads both, so a stub turns it red there too.
+    'test-play-watch.js': [
+        'plugins/autodev-core/scripts/pc-balance/play-watch.cs',
+        'plugins/autodev-core/scripts/pc-balance/install-play-watch.ps1',
+    ],
 };
 
 /**

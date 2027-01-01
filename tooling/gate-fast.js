@@ -92,7 +92,7 @@ const { createTail } = require('./gate-steps.js');
 const touchedSuites = require('./touched-suites.js');
 const coverageDiff = require('./coverage-diff.js');
 const suitePins = require('./suite-pins.js');
-const { heldBack } = require(path.join(__dirname, '..', 'plugins', 'autodev-core', 'scripts', 'where-to-run.js'));
+const { heldBack } = require('../plugins/autodev-core/scripts/where-to-run.js');
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);

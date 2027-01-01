@@ -115,9 +115,10 @@ async function queue() {
     check('a game: a worker, which mostly waits for a model, still is', w.admitted === true, w);
     capacity.release(w.id, opts);
 
-    // The real queue, with a wait limit of a third of a second for shortages.
+    // The real queue, with a wait limit of a third of a second for shortages. Outside any repository:
+    // the queue refuses a checkout that is behind its remote, and this case is not about that.
     const q = spawn(process.execPath, [path.join(SCRIPTS, 'full-gate-queue.js'), 'wait', '--pid', String(process.pid), '--what', 'planted'],
-        { env: { ...e, AUTODEV_CAPACITY_WAIT_MS: '300', AUTODEV_GATE_LOCK_POLL_MS: '200' }, windowsHide: true });
+        { env: { ...e, AUTODEV_CAPACITY_WAIT_MS: '300', AUTODEV_GATE_LOCK_POLL_MS: '200' }, cwd: h.root, windowsHide: true });
     kids.push(q);
     let out = '';
     let code = null;
