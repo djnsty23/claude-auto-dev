@@ -497,6 +497,9 @@ ${['home', 'features', 'pricing'].map((id) => `<section id=${id}><h2>${id}</h2><
         'seen-out-of-clip': '<div style="position:relative"><div style="height:0;overflow:hidden"><div id=t style="position:absolute;top:0">Saved</div></div></div>',
         'seen-rtl': '<script>document.documentElement.dir="rtl"</script><div style="width:1500px;display:flex"><div style="flex:0 0 1300px">A</div><div id=t>Saved</div></div>',
         'seen-half-off': '<div id=t style="position:fixed;left:-40px;width:100px">Saved</div>',
+        'seen-in-no-box': '<div style="display:contents;overflow:hidden"><div id=t>Saved</div></div>',
+        'unseen-faded-host': '<div id=h style="opacity:0"></div><script>h.attachShadow({mode:"open"}).innerHTML="<div id=t>Saved</div>"</script>',
+        'unseen-faded-slot': '<div id=h><div id=t>Saved</div></div><script>h.attachShadow({mode:"open"}).innerHTML="<div style=opacity:0><slot></slot></div>"</script>',
         'unseen-faded': '<div id=t style="opacity:0">Saved</div>',
         'unseen-faded-parent': '<div style="opacity:0"><div id=t>Saved</div></div>',
         'unseen-drawer-left': '<div id=t style="position:fixed;inset:0 auto 0 0;width:300px;transform:translateX(-100%)">Menu</div>',
@@ -729,7 +732,7 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
     });
     it('visible means a person can see it or scroll to it', async () => {
         const all = Object.keys(PAGES).filter((r) => /^.(?:un)?seen-/.test(r));
-        assert.equal(all.length, 19);
+        assert.equal(all.length, 22);
         const next = async () => {
             for (let route; (route = all.pop());) {
                 // Each page answers both questions, so exactly one of the two steps fails.
