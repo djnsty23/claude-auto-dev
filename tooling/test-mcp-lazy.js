@@ -36,6 +36,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   if (m.id === undefined) return;
   if (m.method === 'initialize') return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, serverInfo: { name: 'fake', version: '1' }, capabilities: { tools: {}, ...(full ? { prompts: {}, resources: {}, logging: {} } : {}) } } }), Number(env.FAKE_SLOW || 0));
   if (full && m.method === 'prompts/list') return out({ jsonrpc: '2.0', id: m.id, result: { prompts: [{ name: 'p' + tools.length }] } });
+  if (full && env.FAKE_PAGED === '1' && m.method === 'resources/list') return setTimeout(() => out({ jsonrpc: '2.0', id: m.id, result: { resources: [{ name: 'r' + ((m.params || {}).cursor || 1) }], ...((m.params || {}).cursor ? {} : { nextCursor: '2' }) } }), 150);
   if (full && m.method === 'resources/list') return out({ jsonrpc: '2.0', id: m.id, result: { resources: [] } });
   if (full && m.method === 'logging/setLevel') return out({ jsonrpc: '2.0', id: m.id, result: {} });
   if (m.method === 'tools/list' && env.FAKE_MUTE === '1') return;
@@ -317,6 +318,21 @@ const cases = {
         await sleep(300);
         const age = Date.now() - fs.statSync(file).mtimeMs;
         check('half refresh: a server that gives no list leaves the file old', age > 23 * 3600000, age);
+        await s.close();
+    },
+    async 'paged list'() {
+        const f = fixture();
+        const o = { env: { FAKE_FULL: '1', FAKE_PAGED: '1' } };
+        await prime(f, o);
+        const s = session(f, o);
+        await s.open();
+        // A list in pages is never saved, so this request starts the server, which then has nothing else to do.
+        const mine = s.post('resources/list');
+        const end = Date.now() + 15000;
+        while (Date.now() < end && !s.got.some((m) => m.id === mine)) await sleep(50);
+        const r = s.got.find((m) => m.id === mine);
+        check('paged list: a list that is not in the file is answered', r && r.result && r.result.nextCursor === '2', r);
+        check('paged list: the server leaves again', await until(() => f.pids().length > 1 && f.pids().every((p) => !alive(p))), f.pids());
         await s.close();
     },
     async 'odd lines'() {

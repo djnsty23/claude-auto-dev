@@ -175,7 +175,7 @@ function run(opts) {
     }
 
     function keep(method, result) {
-        if (method === 'tools/list') listed = true;
+        if (method === 'tools/list' && !result.nextCursor) listed = true;
         if (method === 'initialize') fresh.initialize = result;
         else if (LISTS.includes(method) && !result.nextCursor) fresh.lists[method] = result;
         else return;
@@ -242,7 +242,8 @@ function run(opts) {
 
     /** Ends a server that only came to refresh the file, and a --prime run, once the lists are in. */
     function settle() {
-        if (used || !ready || [...waiting.keys()].some((id) => String(id).startsWith(INTERNAL))) return;
+        // The client can be waiting too: a list that is not in the file started this server.
+        if (used || !ready || waiting.size || queue.length) return;
         if (opts.prime) leave();
         else stop(child);
     }
@@ -276,11 +277,11 @@ function run(opts) {
                     send({ jsonrpc: '2.0', method: `notifications/${KIND[method]}/list_changed` });
                 }
             }
-            settle();
         } else {
             send(message);
             if (message.id === clientInit) { clientInit = null; becomeReady(); }
         }
+        settle();
         armIdle();
     }
 
