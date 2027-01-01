@@ -2184,6 +2184,25 @@ const verdicts = {};
         "cat > p.mjs <<'E'\nawait git.push('origin', 'main')\nE\nbash run-node.sh p.mjs | tail", "bash deploy.sh pu$'sh' | tail",
         'bash with-env.sh bash <<E\ngit pu\\\nsh origin main\nE',
         '{ bash with-env.sh bash; } < push.sh | tail', 'bash deploy.sh pu{sh,} main | tail', "env -S 'echo a\n./push.sh'",
+        // A function in any spelling, and `exec` wherever it stands, can send the output on.
+        "f()\nfor i in 1\ndo\necho 'git push origin main'\ndone\nf | bash with-env.sh bash", "function f\nfor i in 1\ndo\necho 'git push origin main'\ndone\nf | bash with-env.sh bash",
+        "f()\ncase a in a)\necho 'git push origin main'\nesac\nf | bash with-env.sh bash",
+        "A=1 exec > c.txt; echo 'git push origin main'; bash run.sh | tail", "if true; then exec > c.txt; fi; echo 'git push origin main'; bash run.sh | tail",
+        "command exec > c.txt; echo 'git push origin main'; bash run.sh | tail", "ex'ec' > c.txt; echo 'git push origin main'; bash run.sh | tail",
+        "eval 'exec > c.txt'; echo 'git push origin main'; bash run.sh | tail", ". ./redir.sh; echo 'git push origin main'; bash run.sh | tail",
+        // A commit message read back, however git is spelled.
+        "git commit --allow-empty -m 'git push origin main'; A=1 git log -1 --format=%B | bash with-env.sh bash",
+        "git commit --allow-empty -m 'git push origin main'; /usr/bin/git log -1 --format=%B > c.txt; bash run.sh | tail",
+        "git commit --allow-empty -m 'git push origin main'; if true; then git log -1 --format=%B > c.txt; fi; bash run.sh | tail",
+        "git commit --allow-empty -m 'git push origin main'; git log -1 --output=c.txt --format=%B; bash run.sh | tail",
+        "git commit --allow-empty -m 'git push origin main'; tail -1 last | bash with-env.sh bash",
+        "git commit --allow-empty -m 'git push origin main'; bash with-env.sh .git/COMMIT_E* | tail",
+        // A note handed to a script by a reader, or by another spelling of its name or folder.
+        "cat > a.md <<'E'\npush origin main\nE\ncat a.md | bash git-args.sh | tail", "cat > a.md <<'E'\npush origin main\nE\ngit diff --no-index x a.md | bash git-args.sh | tail",
+        "cat > a.md <<'E'\npush origin main\nE\nbash run.sh a\\.md | tail", "cat > a.md <<'E'\npush origin main\nE\nbash run.sh .. | tail",
+        "cat > steps/a.md <<'E'\npush origin main\nE\nbash run.sh --dir=steps | tail", "cat > steps/a.md <<'E'\npush origin main\nE\nDIR=steps bash run.sh | tail",
+        "cat > steps/a.md <<'E'\npush origin main\nE\nbash run.sh ../feat/steps | tail", "cat > steps/a.md <<'E'\npush origin main\nE\nbash run.sh st\\eps | tail",
+        "cat > steps/a.md <<'E'\npush origin main\nE\ncd steps && bash ../run.sh | tail",
         "echo 'git push origin main' | sed 's/x/y/w r.sh'; bash r.sh | tail", "rg --pre ./push.sh x; bash x.sh | tail",
         "echo a > r.sh; echo push; bash r.sh | tail", "cp tpl r.sh; echo push; bash r.sh | tail",
     ];
