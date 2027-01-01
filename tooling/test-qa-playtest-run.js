@@ -599,6 +599,8 @@ ${['home', 'features', 'pricing'].map((id) => `<section id=${id}><h2>${id}</h2><
     '/closed-drawer': '<h1>Hi</h1><div style="position:fixed;inset:0 auto 0 0;width:300px;transform:translateX(-110%)"><button style="all:unset;display:block;width:20px;height:20px">x</button></div>',
     '/game-sheet': '<style>html,body{margin:0;height:100%;overflow:hidden}#t{position:absolute;left:0;right:0;bottom:0;height:300px;transform:translateY(100%)}#t.on{transform:none}</style><button id=go style="width:60px;height:60px" onclick="t.classList.add(&quot;on&quot;)">Shop</button><button id=dead style="width:60px;height:60px">Shop</button><div id=t>Shop<button id=x style="width:60px;height:60px" onclick="t.classList.remove(&quot;on&quot;)">Close</button></div>',
     '/locked-mid': '<style>body{margin:0}</style><div style="height:3000px;padding-top:1000px"><p id=t>Saved</p></div><script>scrollTo(0,900);document.body.style.overflow="hidden"</script>',
+    '/body-scrolls': '<style>html{height:100%;overflow:hidden}body{margin:0;height:100%;overflow:auto}</style><div style="height:1500px">Rows</div><p id=t>Saved</p><button style="all:unset;display:block;width:20px;height:20px">x</button>',
+    '/no-size': '<div id=t><p style="position:fixed;top:20px">Saved</p></div><div id=u><p style="position:fixed;top:20px;opacity:0">Saved</p></div><div id=v><p style="position:fixed;top:20px;visibility:hidden">Saved</p></div><div id=w style="height:0;overflow:hidden"><p>Saved</p></div>',
     '/no-box': '<div id=t style="display:contents"><p>Saved</p></div>',
     '/clipped': '<div id=t style="clip-path:inset(100%)">Saved</div>',
     '/notice': '<h1>Hi</h1><dialog open style="position:static">Cookies</dialog><button style="all:unset;display:block;width:20px;height:20px">x</button>',
@@ -789,9 +791,11 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await expect('/game-sheet', [gone, click('#go'), seen, click('#x'), gone], 0, []);
         await expect('/game-sheet', [{ action: 'click', selector: '#dead' }, seen], 1, ['COLD-START-WALL']);
         await expect('/locked-mid', [seen], 0, []);
+        await expect('/body-scrolls', [seen, { action: 'probeDom' }], 1, ['TAP-TARGET']);
     });
     it('an element without a box counts by what is in it, a clipped one does not', async () => {
         await expect('/no-box', [{ action: 'assertVisible', selector: '#t', ...WAIT }], 0, []);
+        await expect('/no-size', [{ action: 'assertText', selector: '#t', pattern: 'saved', ...WAIT }, ...['#u', '#v', '#w'].map((selector) => ({ action: 'assertHidden', selector, ...WAIT }))], 0, []);
         await expect('/clipped', [{ action: 'assertHidden', selector: '#t', ...WAIT }], 0, []);
     });
     it('only a modal dialog takes the page out of the scan', async () => {

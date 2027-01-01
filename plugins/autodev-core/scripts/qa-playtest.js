@@ -638,14 +638,28 @@ function inReach(el) {
     return !pageLocked('overflowX') || left + window.scrollX <= doc.clientWidth - 1;
 }
 
+/** In the page: a wrapper without a size of its own, such as one around fixed content, counts by what is in it. */
+function contentInReach(el) {
+    const own = el.getBoundingClientRect();
+    if (own.width && own.height) return false;
+    return [...el.querySelectorAll('*')].some((e) => {
+        const box = e.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && e.checkVisibility({ checkVisibilityCSS: true }) && window.__qaPlaytestReach.inReach(e);
+    });
+}
+
 /** In the page, put there before its own scripts: what more than one check asks about it. */
 function reachHelpers() {
     return {
         /** Whether the page itself cannot be scrolled: by the overflow of `html`, or of `body` where `html` sets none. */
         pageLocked(axis) {
+            // A page may have removed its own document.
+            if (!document.documentElement) return false;
             const html = getComputedStyle(document.documentElement);
-            const st = html.overflowX === 'visible' && html.overflowY === 'visible' && document.body ? getComputedStyle(document.body) : html;
-            return /hidden|clip/.test(st[axis]);
+            const body = document.body && getComputedStyle(document.body);
+            if (html.overflowX === 'visible' && html.overflowY === 'visible' && body) return /hidden|clip/.test(body[axis]);
+            // Where `html` is locked, `body` can still scroll by itself.
+            return /hidden|clip/.test(html[axis]) && !(body && /auto|scroll/.test(body[axis]));
         },
     };
 }
@@ -751,7 +765,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     for (const sel of overlaySelectors) for (const el of root.querySelectorAll(sel)) if (!found.has(el)) found.set(el, sel);
     const overlays = [];
     // How far the page can still scroll either way.
-    const room = window.__qaPlaytestReach.pageLocked('overflowY') ? { up: 0, down: 0, middle: 0 } : { up: window.scrollY, middle: window.innerHeight / 2, down: document.documentElement.scrollHeight - window.innerHeight - window.scrollY };
+    const room = !document.documentElement || window.__qaPlaytestReach.pageLocked('overflowY') ? { up: 0, down: 0, middle: 0 } : { up: window.scrollY, middle: window.innerHeight / 2, down: document.documentElement.scrollHeight - window.innerHeight - window.scrollY };
     const layers = [null];
     // What an element floats in: 0 for the page itself.
     const layerOf = (el) => {
@@ -956,7 +970,7 @@ async function runStep(run, j, step) {
         const all = page.locator(step.selector);
         for (let i = 0, n = await all.count(); i < n && !(one && seen.length); i++) {
             const el = all.nth(i);
-            try { if (await el.isVisible() && await el.evaluate(inReach, null, { timeout: 1000 })) seen.push(el); }
+            try { if (await el.evaluate(await el.isVisible() ? inReach : contentInReach, null, { timeout: 1000 })) seen.push(el); }
             catch (e) {
                 // It went away between the two questions, or the page did: then the new page is asked once.
                 if (/Timeout/.test(String(e && e.message))) continue;
