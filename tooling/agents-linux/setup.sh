@@ -57,6 +57,11 @@ chmod 700 /srv/agent
 # Temporary files on the disk, not in memory: a large build may not eat the memory of the others.
 systemctl mask tmp.mount >/dev/null 2>&1
 
+# No session manager for the work user: what it starts would stand outside the roof below, where neither
+# the pause nor the memory cap reaches.
+systemctl mask "user@$WORK_UID.service" >/dev/null 2>&1
+systemctl stop "user@$WORK_UID.service" >/dev/null 2>&1 || true
+
 export DEBIAN_FRONTEND=noninteractive
 need=()
 for p in git ca-certificates curl xz-utils build-essential python3 ripgrep fd-find jq unzip zip time; do
@@ -88,6 +93,13 @@ CPUWeight=20
 IOWeight=20
 EOF
 
+# systemd calls this as root when a job ended, and says how. systemd-run cannot be asked: it returns 0 for a
+# job that a stop signal ended.
+cat > /usr/local/sbin/agents-end <<'EOF'
+#!/bin/sh
+echo "${EXIT_CODE:-unknown} ${EXIT_STATUS:-unknown}" > "/run/agents-end-$1"
+EOF
+
 # agents-run KIND FOLDER COMMAND: one job as the plain user, under its own memory cap. When the command
 # ends, everything it started ends with it, so a forgotten hidden browser cannot stay behind.
 cat > /usr/local/sbin/agents-run <<'EOF'
@@ -100,25 +112,34 @@ case "$kind" in
   browser) mem=2G;  max=900 ;;
   *) echo "agents-run: unknown kind $kind" >&2; exit 64 ;;
 esac
+max="${AGENTS_LIMIT_S:-$max}"
 [ -e /run/agents-on ] || { echo "agents-run: the machine is off or paused" >&2; exit 75; }
 unit="agents-$kind-$$"
 pauses() { cat /run/agents-pauses 2>/dev/null || echo 0; }
 before=$(pauses)
+end="/run/agents-end-$unit"
 if [ "$max" -gt 0 ]; then
   ( t=0
     while sleep 5; do
       [ ! -e /run/agents-on ] || t=$((t+5))
-      [ "$t" -lt "$max" ] || { echo "agents-run: stopped after $max seconds of work" >&2; systemctl stop "$unit"; exit; }
+      [ "$t" -lt "$max" ] || { echo "agents-run: stopped after $max seconds of work" >&2; touch "$end.limit"; systemctl stop "$unit"; exit; }
     done ) </dev/null >/dev/null &
   limit=$!
   trap 'kill $limit 2>/dev/null || true' EXIT
 fi
-code=0
 systemd-run --quiet --wait --pipe --collect --unit="$unit" --slice=agents.slice --uid=agent --gid=agent \
   --working-directory="$dir" --property=MemoryMax="$mem" --property=MemorySwapMax=1G --property=OOMPolicy=kill \
   --property=KillMode=control-group --property=TimeoutStopSec=10 --property=NoNewPrivileges=yes \
+  --property=ReadOnlyPaths=/mnt/wsl --property=ExecStopPost="+/usr/local/sbin/agents-end $unit" \
   --setenv=HOME=/srv/agent --setenv=CI=1 \
-  /bin/bash -c "$1" || code=$?
+  /bin/bash -c "$1" || true
+# Only a job that ended by itself has an exit code of its own. Anything else is red.
+how=; what=
+[ ! -e "$end" ] || read -r how what < "$end" || true
+if [ -e "$end.limit" ]; then code=124
+elif [ "$how" = exited ] && [[ "$what" =~ ^[0-9]+$ ]]; then code=$what
+else echo "agents-run: the job did not end by itself (${how:-no answer} $what)" >&2; code=137; fi
+rm -f "$end" "$end.limit"
 # A test that was frozen can fail on its own time limits. That red says nothing about the code.
 if [ "$code" -ne 0 ] && [ "$(pauses)" != "$before" ]; then
   echo "agents-run: exit $code, but the job was paused on the way, so this is no result. Run it again." >&2
@@ -134,28 +155,38 @@ cat > /usr/local/sbin/agents-guard <<'EOF'
 #!/bin/bash
 set -u
 systemctl start agents.slice
+roof=/sys/fs/cgroup/agents.slice
+frozen() { grep -qx 'frozen 1' $roof/cgroup.events 2>/dev/null; }
+# Called for every "pause", not only the first: systemd can refuse once, or say yes without doing it.
 freeze() {
-  [ -e /run/agents-on ] || return 0
-  rm -f /run/agents-on
-  echo $(( $(cat /run/agents-pauses 2>/dev/null || echo 0) + 1 )) > /run/agents-pauses
+  if [ -e /run/agents-on ]; then
+    rm -f /run/agents-on
+    echo $(( $(cat /run/agents-pauses 2>/dev/null || echo 0) + 1 )) > /run/agents-pauses
+  fi
+  frozen && return 0
   systemctl freeze agents.slice 2>/dev/null
+  frozen || echo 1 2>/dev/null > $roof/cgroup.freeze
+}
+thaw() {
+  touch /run/agents-on
+  systemctl thaw agents.slice 2>/dev/null
+  [ "$(cat $roof/cgroup.freeze 2>/dev/null)" != 1 ] || echo 0 > $roof/cgroup.freeze
 }
 trap freeze EXIT
 last=
 while IFS= read -r -t 30 word; do
   word="${word%$'\r'}"
-  [ "$word" = "$last" ] && continue
+  [ "$word" = "$last" ] && [ "$word" != pause ] && continue
   case "$word" in
-    run)   touch /run/agents-on; systemctl thaw agents.slice ;;
+    run)   thaw ;;
     pause) freeze ;;
     stop)  break ;;
     *) continue ;;
   esac
   last="$word"
-  echo "$word $(cat /sys/fs/cgroup/agents.slice/cgroup.events | tr '\n' ' ')"
 done
 EOF
-chmod 755 /usr/local/sbin/agents-run /usr/local/sbin/agents-guard
+chmod 755 /usr/local/sbin/agents-run /usr/local/sbin/agents-end /usr/local/sbin/agents-guard
 systemctl daemon-reload
 rmdir /mnt/c /mnt/d /mnt/e /mnt/f 2>/dev/null || true
 echo "setup done: node $(/usr/local/bin/node -v), npm $(/usr/local/bin/npm -v), git $(git --version | cut -d' ' -f3)"

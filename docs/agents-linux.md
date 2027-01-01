@@ -12,9 +12,12 @@ node tooling/agents-linux/agents-linux.js off
 node tooling/agents-linux/agents-linux.js remove --yes
 ```
 
-`create` makes it again. `test <repo> [ref]` runs `npm ci` and `npm run gate` at a
-commit and ends with the commit, its tree, the seconds and the exit code.
-`run <test|thread|browser> <repo> <ref> -- <command>` runs anything else.
+`create` makes it, or sets an existing one up again. `remove` lists work that exists only
+inside and then also wants `--lose-work`. `test <repo> [ref]` runs `npm ci` and `npm run gate` at a
+commit and ends with the commit, its tree, the seconds and the exit code. That code is 0 only
+when the job itself ended with 0 on the commit that was asked for.
+`run <test|thread|browser> <repo> <ref> -- <command>` runs anything else. A `thread` job
+keeps its folder when it holds edits or new commits, and prints where.
 
 ## Measured
 
@@ -54,9 +57,12 @@ fairer number for the test itself is the second row: about half the time.
 | time | a test ends after 60 minutes of work, a browser job after 15 |
 | leftovers | when a job's command ends, everything it started ends too |
 
-Code goes in as a git bundle and text comes out. No password, token or `.env` file
-is sent. The network is not closed: a job reaches the internet and, as all Linux
+Code goes in as a git bundle and text comes out. Only commits are sent, so
+no loose file and no ignored `.env`. A secret that was ever committed goes along. The network is not closed: a job reaches the internet and, as all Linux
 systems here share the PC's network, programs that listen on this PC.
+
+It is a fence against accidents, not a wall against hostile code. All Linux systems here share one
+kernel, and `root` inside could open more.
 
 ## When it pauses
 
@@ -67,7 +73,7 @@ itself been silent for 30 seconds. They continue where they stood. Memory stays
 taken during a pause. `off` gives it back.
 
 A test that failed after a pause exits 75, "no result": its own time limits may
-have run out while it stood still.
+have run out while it stood still. A job stopped at its time limit exits 124.
 
 ## What went wrong while building it
 
