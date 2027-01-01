@@ -292,7 +292,7 @@ async function captureTests() {
 // ------------------------------------------------------------ viewports, scorecard, compare
 
 function viewportTests() {
-    check('viewports: the default matrix has both short phones', SWEEP.parseViewports().map((v) => v.key).join() === '390,414,1280,390x664,414x736');
+    check('viewports: the default matrix has both short phones', SWEEP.parseViewports().map((v) => v.key).join() === '390,414,1280,2200,390x664,414x736');
     check('viewports: 390x844 is plain 390, so old baselines still match', SWEEP.parseViewports('390x844')[0].key === 390);
     let threw = null;
     try { SWEEP.parseViewports('390,tall'); } catch (e) { threw = e; }

@@ -127,6 +127,19 @@ const DEFAULTS = {
     // A container this short around a bar is a track (a progress bar), and a
     // fill that does not span its track is the point of a track.
     barTrackMaxPx: 16,
+    // CUT-BAR: a page bar that stops at a max-width container while the page
+    // goes on past both of its ends. Narrower than this it is a column's own
+    // heading, not a page bar.
+    cutBarMinWidthPx: 900,
+    cutBarMaxHeightPx: 200,
+    // How far the page must go on past EACH end: this much and this share of
+    // the viewport. A bar inset by the page's own gutter is under both.
+    cutBarMinGapPx: 48,
+    cutBarMinGapFraction: 0.05,
+    // A corner rounder than this is a floating card or pill, closed on purpose.
+    cutBarMaxRadiusPx: 4,
+    // Largest channel difference (0 to 255) that still reads as one colour.
+    cutBarColourTol: 8,
     // Text or a control closer than this to the viewport edge on a touch width.
     gutterMinPx: 12,
     // The widest viewport the touch-only rules (gutter, tap size) apply at.
@@ -180,6 +193,7 @@ const CODES = {
     GLUED_CONTROLS: 'GLUED-CONTROLS',
     DOUBLE_BORDER: 'DOUBLE-BORDER',
     SHORT_BAR: 'SHORT-BAR',
+    CUT_BAR: 'CUT-BAR',
     NO_GUTTER: 'NO-GUTTER',
     TAP_TARGET: 'TAP-TARGET',
     TRUNCATED_TEXT: 'TRUNCATED-TEXT',
@@ -194,7 +208,7 @@ const CODES = {
 const COMPONENT_CODES = [
     CODES.ROW_HEIGHT, CODES.ROW_CENTER, CODES.ROW_BORDER, CODES.ROW_RADIUS, CODES.ROW_PADDING,
     CODES.GLUED_CONTROLS, CODES.DOUBLE_BORDER, CODES.SHORT_BAR, CODES.NO_GUTTER,
-    CODES.TAP_TARGET, CODES.TRUNCATED_TEXT, CODES.RHYTHM, CODES.RAGGED_GROUP,
+    CODES.TAP_TARGET, CODES.TRUNCATED_TEXT, CODES.RHYTHM, CODES.RAGGED_GROUP, CODES.CUT_BAR,
 ];
 const TOUCH_ONLY = new Set([CODES.NO_GUTTER, CODES.TAP_TARGET]);
 // counts.components key per code.
@@ -203,7 +217,7 @@ const COUNT_KEY = {
     'ROW-RADIUS': 'rowRadius', 'ROW-PADDING': 'rowPadding', 'GLUED-CONTROLS': 'glued',
     'DOUBLE-BORDER': 'doubleBorder', 'SHORT-BAR': 'shortBar', 'NO-GUTTER': 'noGutter',
     'TAP-TARGET': 'tapTarget', 'TRUNCATED-TEXT': 'truncated', 'RHYTHM': 'rhythm',
-    'RAGGED-GROUP': 'raggedGroup',
+    'RAGGED-GROUP': 'raggedGroup', 'CUT-BAR': 'cutBar',
 };
 
 function unmeasured(reason, detail, snapshot) {
@@ -775,6 +789,109 @@ function controlGroups(els, T, cw) {
     return groups;
 }
 
+/** What a reader can see end at the box's left and right edge. */
+function visiblePaint(e, T) {
+    if (e.img) return ['background image'];
+    const v = e.vis;
+    if (!v) return [];
+    // The largest channel difference once painted, 0 to 255. A bar at 92% of
+    // the page's own colour scores near 0 although the two colours differ.
+    const shows = (c) => !!c && Math.max(...[0, 1, 2].map((k) => Math.abs(c[k] - v.behind[k]) * c[3])) >= T.cutBarColourTol;
+    const out = [];
+    if (shows(v.bg)) out.push('background');
+    if (e.bw[0] > 0 && shows(v.top)) out.push('top border');
+    if (e.bw[2] > 0 && shows(v.bottom)) out.push('bottom border');
+    if (shows(v.shadow)) out.push('shadow');
+    return out;
+}
+
+/**
+ * CUT-BAR's population: every painted box that plays a page bar, with the
+ * outcome for each. A page bar is fixed, sticky, a page-level header or footer
+ * (one inside an article, section, main or aside is that part's own heading),
+ * or a box that fills one of those from top to bottom.
+ *
+ * Outcome per bar: `fires`, or `exempt`, one of
+ *   fullWidth   the page does not go on past both ends
+ *   card        rounded, closed by side borders, or floating off the edge
+ *   panel       it belongs to a visible panel narrower than the page
+ *   column      something as tall as the bar stands beside it
+ *   bleeds      a pseudo-element or spread shadow carries it to the edges
+ *
+ * NOT SEEN: colours come from computed backgrounds, so a bar over a gradient
+ * or a picture is compared with the nearest flat colour under it.
+ */
+function pageBars(els, T, cw, ch) {
+    const up = (e) => (e.p == null ? null : els[e.p] || null);
+    const SECTIONING = /^(article|section|main|aside|nav)$/;
+    const pageLevel = (e) => {
+        for (let a = up(e); a; a = up(a)) {
+            if (a.tag === 'dialog' || a.role === 'dialog') return true;
+            if (SECTIONING.test(a.tag)) return false;
+        }
+        return true;
+    };
+    const kindOf = (e) => {
+        if (/^(table|thead|tbody|tfoot|tr|th|td)$/.test(e.tag)) return null;
+        if (e.pos === 'fixed' || e.pos === 'sticky') return e.pos;
+        if (e.role === 'banner' || e.role === 'contentinfo') return e.role;
+        if ((e.tag === 'header' || e.tag === 'footer') && !e.role && pageLevel(e)) return e.tag;
+        return null;
+    };
+    const hostOf = (e) => {
+        for (let a = e, d = 0; a && d < 4; a = up(a), d++) {
+            if (e.box.h < 0.9 * a.box.h) return null;
+            const kind = kindOf(a);
+            if (kind) return { el: a, kind };
+        }
+        return null;
+    };
+    const gap = Math.max(T.cutBarMinGapPx, T.cutBarMinGapFraction * cw);
+    const bars = [];
+    const seen = new Set();
+    for (const e of els) {
+        if (e.box.w < T.cutBarMinWidthPx || e.box.r <= 0 || e.box.l >= cw) continue;
+        const host = hostOf(e);
+        if (!host || seen.has(host.el.i)) continue;
+        // A footer may be tall and still be a band across the page.
+        const isFoot = host.kind === 'footer' || host.kind === 'contentinfo';
+        if (isFoot ? e.box.h > e.box.w / 2 : e.box.h > T.cutBarMaxHeightPx) continue;
+        const paint = visiblePaint(e, T);
+        if (!paint.length) continue;
+        const bar = { el: e, host: host.el, kind: host.kind, paint, fires: false, exempt: null, around: null };
+        bars.push(bar);
+        if (e.box.l < gap || cw - e.box.r < gap) { bar.exempt = 'fullWidth'; seen.add(host.el.i); continue; }
+        if (Math.max(...e.br) > T.cutBarMaxRadiusPx || e.bw[1] > 0 || e.bw[3] > 0 ||
+            (host.kind === 'fixed' && e.box.t > 2 && ch - e.box.b > 2)) { bar.exempt = 'card'; continue; }
+        let around = up(e);
+        let panel = false;
+        while (around && !(around.box.l <= e.box.l - gap && around.box.r >= e.box.r + gap)) {
+            if (visiblePaint(around, T).length || around.bw[1] > 0 || around.bw[3] > 0) panel = true;
+            around = up(around);
+        }
+        // A fixed bar is laid out against the viewport, whatever its ancestors' size.
+        const ab = around ? around.box : { l: 0, r: cw };
+        // The part of the page it sits in reaches a side of the window. One that
+        // reaches neither is a card with padding.
+        if (ab.l > 20 && ab.r < cw - 20) panel = true;
+        // Inside a painted bar that does go on, the inner line is only a detail.
+        if (around && around.box.h <= T.cutBarMaxHeightPx && visiblePaint(around, T).length) panel = true;
+        if (panel) { bar.exempt = 'panel'; continue; }
+        if ((e.ring || 0) >= gap || (e.ps || []).some((p) => p.box && (p.bg > 0 || p.img) && p.box.l <= e.box.l - gap && p.box.r >= e.box.r + gap)) {
+            bar.exempt = 'bleeds';
+            continue;
+        }
+        const beside = els.some((o) => o.box.h >= e.box.h && o.box.w >= T.controlMinPx &&
+            (o.box.r <= e.box.l + 2 || o.box.l >= e.box.r - 2) && o.box.r > 0 && o.box.l < cw &&
+            Math.min(o.box.b, e.box.b) - Math.max(o.box.t, e.box.t) >= 0.5 * e.box.h &&
+            (boxedOf(o) || o.txt));
+        if (beside) { bar.exempt = 'column'; continue; }
+        bar.fires = true;
+        bar.around = { sel: around ? around.sel : 'viewport', l: ab.l, r: ab.r };
+        seen.add(host.el.i);
+    }
+    return bars;
+}
 /**
  * @param {object} snapshot  carries `components` from harvestComponents()
  * @param {object} T         thresholds (DEFAULTS merged with overrides)
@@ -788,6 +905,7 @@ function analyseComponents(snapshot, T) {
     const cw = vp.clientWidth;
     const width = vp.requestedWidth;
     const touch = cw <= T.touchMaxWidth;
+    const wideEnough = cw >= T.cutBarMinWidthPx + 2 * T.cutBarMinGapPx;
 
     const kids = new Map();
     for (const e of els) {
@@ -817,12 +935,14 @@ function analyseComponents(snapshot, T) {
         rail: 0, fullBleed: 0, inlineLink: 0, wrappedByTarget: 0, disabled: 0, notInteractive: 0, honeypot: 0,
         // RAGGED-GROUP, one per group, by the shape that excused it.
         groupNav: 0, groupInline: 0, groupSingleLine: 0, groupNoBoxed: 0, groupStack: 0, groupAligned: 0,
+        // CUT-BAR, one per page bar, by the shape that excused it.
+        barFullWidth: 0, barCard: 0, barPanel: 0, barColumn: 0, barBleeds: 0,
     };
     const population = {
         recorded: comp.recorded, considered: comp.considered, droppedForCap: comp.droppedForCap,
         truncated: !!comp.truncated, rowContainers: 0, rowLines: 0, rowItems: 0, framedPairs: 0,
         barCandidates: 0, gutterCandidates: touch ? 0 : null, tapCandidates: touch ? 0 : null,
-        truncCandidates: 0, rhythmRuns: 0, controlGroups: 0, wrappedGroups: 0,
+        truncCandidates: 0, rhythmRuns: 0, controlGroups: 0, wrappedGroups: 0, pageBars: null,
     };
 
     const push = (code, sel, detail, note, threshold, okOn) => {
@@ -965,6 +1085,26 @@ function analyseComponents(snapshot, T) {
             `${g.items.length} controls in one group wrap onto ${g.lines.length} lines (${g.detail.perLine.join(' + ')}): ${g.reasons.join(', ')}`,
             `wrapped group with unequal line counts, a column edge off by > ${T.groupAlignTolPx}px, boxed beside unframed, or height spread > ${T.rowHeightTolPx}px`,
             [g.root, ...g.items]);
+    }
+
+    // ---------------------------------------------------------- cut-off bars
+    //
+    // A page bar that stops at a max-width container. Invisible on a laptop,
+    // where the container is wider than the window, so it is asked only where
+    // a bar could fall short. See pageBars().
+    if (wideEnough) {
+        population.pageBars = 0;
+        const BAR_KEY = { fullWidth: 'barFullWidth', card: 'barCard', panel: 'barPanel', column: 'barColumn', bleeds: 'barBleeds' };
+        for (const b of pageBars(els, T, cw, vp.clientHeight)) {
+            population.pageBars++;
+            if (b.exempt) { exempt[BAR_KEY[b.exempt]]++; continue; }
+            const left = r2(b.el.box.l - Math.max(0, b.around.l));
+            const right = r2(Math.min(cw, b.around.r) - b.el.box.r);
+            push(CODES.CUT_BAR, b.el.sel, {
+                kind: b.kind, paint: b.paint, barLeft: b.el.box.l, barRight: b.el.box.r, around: b.around.sel, leftGapPx: left, rightGapPx: right,
+            }, `a ${b.kind} bar with its own ${b.paint.join(' and ')} is cut off at ${b.el.box.w}px while the page goes on ${left}px to its left and ${right}px to its right`,
+            `a page bar whose paint differs from the page by >= ${T.cutBarColourTol} of 255 and ends > ${T.cutBarMinGapPx}px and > ${T.cutBarMinGapFraction} of the viewport short on both sides`, [b.el, b.host]);
+        }
     }
 
     // --------------------------------------------------------- double borders
@@ -1165,7 +1305,7 @@ function analyseComponents(snapshot, T) {
 
     const counts = { total: findings.length, exempt };
     for (const code of COMPONENT_CODES) {
-        counts[COUNT_KEY[code]] = TOUCH_ONLY.has(code) && !touch ? null : findings.filter((f) => f.code === code).length;
+        counts[COUNT_KEY[code]] = (TOUCH_ONLY.has(code) && !touch) || (code === CODES.CUT_BAR && !wideEnough) ? null : findings.filter((f) => f.code === code).length;
     }
     return { findings, counts, population };
 }
@@ -1210,7 +1350,7 @@ function summarise(results) {
 }
 
 module.exports = {
-    analyse, analyseComponents, controlGroups, linesOf, summarise, DEFAULTS, CODES, COMPONENT_CODES, TOUCH_ONLY, COUNT_KEY,
+    analyse, analyseComponents, controlGroups, pageBars, linesOf, summarise, DEFAULTS, CODES, COMPONENT_CODES, TOUCH_ONLY, COUNT_KEY,
     REFUSALS, SCROLLS, CLIPS, PINNED,
 };
 

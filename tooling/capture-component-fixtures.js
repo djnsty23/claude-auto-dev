@@ -32,7 +32,7 @@ const OUT = path.join(DIR, 'snapshots');
 const SWEEP = require(path.join(ROOT, 'plugins', 'autodev-core', 'scripts', 'unslop-sweep.js'));
 const CHECKS = require(path.join(ROOT, 'plugins', 'autodev-core', 'scripts', 'layout-checks.js'));
 
-const WIDTHS = [390, 414, 1280];
+const WIDTHS = [390, 414, 1280, 2200];
 // --sliders: the slider pages, at the two widths the slider rule is asked at.
 const SLIDER_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout', 'sliders');
 const SLIDER_PAGES = ['drift-aria', 'drift-generic', 'fixed', 'none', 'single', 'unsafe'];
@@ -45,8 +45,11 @@ const LAYOUT_DIR = path.join(ROOT, 'tooling', 'fixtures', 'layout');
 const LAYOUT_PAGES = ['clean', 'defect-clip', 'defect-occlusion', 'defect-overflow'];
 // Width -> viewport height, as the layout fixtures were first captured.
 const LAYOUT_HEIGHTS = { 360: 800, 390: 844, 414: 896, 768: 1024, 1280: 800 };
-// Each plant is captured at 390, where every rule applies.
+// Each plant is captured at 390, where every rule but CUT-BAR applies.
 const PLANTS = CHECKS.COMPONENT_CODES.map((c) => c.toLowerCase());
+const plantWidth = (p) => (p === 'cut-bar' ? 2200 : 390);
+// The page bars of cut-bar.html, all at 2200, and the two that matter at 1440.
+const BAR_CASES = ['cut', 'cut-footer', 'cut-inner', 'cut-shadow', 'full', 'full-inner', 'bleed', 'card', 'floating', 'article', 'column', 'panel', 'same-colour', 'marked'];
 
 /** The capture list: [name, page path, width]. */
 function plan(layout) {
@@ -60,13 +63,15 @@ function plan(layout) {
     for (const page of ['header-mess', 'header-fixed', 'components-clean']) {
         for (const w of WIDTHS) list.push([`${page}-${w}`, `/${page}.html`, w]);
     }
-    for (const p of PLANTS) list.push([`plant-${p}-390`, `/components-clean.html?plant=${p}`, 390]);
+    for (const p of PLANTS) list.push([`plant-${p}-${plantWidth(p)}`, `/components-clean.html?plant=${p}`, plantWidth(p)]);
     // Three measured false-positive classes, each beside its true positive.
     list.push(['false-positives-390', '/false-positives.html', 390]);
     // Four honeypots beside seven near misses of the TAP-TARGET exemption.
     list.push(['honeypot-390', '/honeypot.html', 390]);
     // A wrapping action row assembled from parts beside six shapes that are not.
     list.push(['ragged-group-390', '/ragged-group.html', 390]);
+    for (const c of BAR_CASES) list.push([`bar-${c}-2200`, `/cut-bar.html?case=${c}`, 2200]);
+    for (const c of ['cut', 'full']) list.push([`bar-${c}-1440`, `/cut-bar.html?case=${c}`, 1440]);
     return list;
 }
 
@@ -179,7 +184,8 @@ async function main(argv) {
             const ctx = await browser.newContext(opt);
             const page = await ctx.newPage();
             const host = layout ? 'localhost' : '127.0.0.1';
-            const cap = await SWEEP.capture(page, `http://${host}:${port}${p}`, w, { label: name });
+            // The slider and menu legs have fixture sets of their own (--sliders, --overlays).
+            const cap = await SWEEP.capture(page, `http://${host}:${port}${p}`, w, { label: name, sliders: false, overlays: false });
             // capturedAt and the user agent are kept: the suite reads neither,
             // and a reader comparing captures wants them.
             const snap = cap.snapshot;

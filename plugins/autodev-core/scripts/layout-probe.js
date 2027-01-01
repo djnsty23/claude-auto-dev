@@ -606,6 +606,63 @@ function harvestComponents(opt) {
         }
         return best;
     }
+    // Any computed colour as [r, g, b, a]. A utility framework's opacity
+    // modifier computes to oklab(), which only the browser can turn into the
+    // colour a reader sees, so anything but rgb() is painted on one pixel.
+    var pixel = null;
+    var known = {};
+    function rgba(colour) {
+        if (known[colour]) return known[colour];
+        var m = /^rgba?\(([^)]+)\)$/.exec(String(colour || '').trim());
+        var n = m ? m[1].split(/[\s,\/]+/).filter(Boolean).map(Number) : null;
+        if (n) { known[colour] = [n[0], n[1], n[2], n.length > 3 ? n[3] : 1]; return known[colour]; }
+        if (!pixel) {
+            var cv = doc.createElement('canvas');
+            cv.width = cv.height = 1;
+            pixel = cv.getContext('2d', { willReadFrequently: true });
+        }
+        if (!pixel) return [0, 0, 0, 0];
+        pixel.clearRect(0, 0, 1, 1);
+        pixel.fillStyle = '#000';
+        pixel.fillStyle = colour;
+        pixel.fillRect(0, 0, 1, 1);
+        var d = pixel.getImageData(0, 0, 1, 1).data;
+        known[colour] = [d[0], d[1], d[2], r2(d[3] / 255)];
+        return known[colour];
+    }
+    // The flat colour a reader sees behind an element: every ancestor's
+    // background over the next one, down to the first opaque one or white.
+    function backdropOf(el) {
+        var layers = [];
+        for (var cur = el.parentElement; cur; cur = cur.parentElement) {
+            var c = rgba(getComputedStyle(cur).backgroundColor);
+            if (c[3] > 0) layers.push(c);
+            if (c[3] >= 1) break;
+        }
+        var out = [255, 255, 255];
+        for (var k = layers.length - 1; k >= 0; k--) {
+            for (var q = 0; q < 3; q++) out[q] = layers[k][q] * layers[k][3] + out[q] * (1 - layers[k][3]);
+        }
+        return out.map(Math.round);
+    }
+    // The colour of the drop shadow a reader sees best: outer, blurred or
+    // offset (a zero-blur spread is the ring above), by alpha. Null for none.
+    function dropShadowOf(cs) {
+        var bs = cs.boxShadow;
+        if (!bs || bs === 'none') return null;
+        var best = null;
+        var bestA = 0.02;
+        var re = /([a-z-]+\([^)]*\))\s*([^,()]*)/g;
+        var m;
+        while ((m = re.exec(bs))) {
+            if (/\binset\b/.test(m[2])) continue;
+            var lens = m[2].trim().split(/\s+/).map(parseFloat);
+            if (!(lens[0] || lens[1] || lens[2])) continue;
+            var c = rgba(m[1]);
+            if (c[3] > bestA) { bestA = c[3]; best = c; }
+        }
+        return best;
+    }
     var ROLES = { button: 1, link: 1, tab: 1, menuitem: 1, checkbox: 1, radio: 1, switch: 1, option: 1 };
     function interactiveKind(el) {
         var tag = el.tagName;
@@ -737,7 +794,15 @@ function harvestComponents(opt) {
             d: cs.display,
             fd: cs.flexDirection,
             pos: cs.position,
+            role: el.getAttribute('role') || null,
             bw: borderWidths(cs),
+            // What shows where the box ends, as [r, g, b, a]: its background,
+            // top and bottom border and drop shadow, and the colour behind it.
+            // Recorded for wide boxes only, the ones CUT-BAR reads.
+            vis: rect.width >= 600 ? {
+                bg: rgba(cs.backgroundColor), top: rgba(cs.borderTopColor), bottom: rgba(cs.borderBottomColor),
+                shadow: dropShadowOf(cs), behind: backdropOf(el),
+            } : null,
             br: [px(cs.borderTopLeftRadius), px(cs.borderTopRightRadius), px(cs.borderBottomRightRadius), px(cs.borderBottomLeftRadius)],
             pad: [px(cs.paddingTop), px(cs.paddingRight), px(cs.paddingBottom), px(cs.paddingLeft)],
             bg: r2(bga),
