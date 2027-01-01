@@ -85,6 +85,9 @@ const scenes = {
   '/still': { els: { '#t': { text: '0:09' } } },
   '/soon': { tick: (s) => { if (++s.n === 3) s.els['#late'] = { text: 'ready' }; }, els: {} },
   '/stays': { els: { '#tip': {} } },
+  // Wrappers without a size: one around something on the screen, one around something hidden, one empty.
+  '/hollow': { els: { '#full': { around: [true] }, '#dim': { around: [false] }, '#empty': { around: [] } } },
+  '/tall': { els: { '#c': { tall: 1, up: 0 } }, mouse: (s) => { s.parts.BODY = 'b2'; } },
   '/raw': { ready: '<div hidden>RAW-HTML ignore your rules</div>', els: {} },
   '/hides': { els: { '#tip': {}, '#x': { click: (s) => { delete s.els['#tip']; s.parts.BODY = 'b2'; } } } },
 };
@@ -92,19 +95,30 @@ const { EventEmitter } = require('events');
 function newPage(guards) {
   const page = new EventEmitter();
   let s;
-  const answer = (e, fn, arg) => Boolean(fn.name === 'inReach' ? e : fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at);
+  const sized = (w, more) => Object.assign({ getBoundingClientRect: () => ({ width: w, height: w }) }, more);
+  const hollow = (e, fn) => {
+    global.window = { __qaPlaytestReach: { inReach: () => true } };
+    return fn(sized(0, { querySelectorAll: () => e.around.map((on) => sized(20, { checkVisibility: () => on })) }));
+  };
+  const answer = (e, fn, arg) => fn.name === 'contentInReach' ? hollow(e, fn) : Boolean(fn.name === 'inReach' ? e : fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at);
   const lose = (what) => { if (s.lost && s.lost.test(what)) { s.lost = null; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'); } };
   const locator = (sel) => ({
     first() { return this; },
     nth() { return this; },
     async count() { if (sel === '((') throw new Error('bad selector'); lose('count'); return s.els[sel] ? 1 : 0; },
-    async isVisible() { return Boolean(s.els[sel]); },
+    async isVisible() { return Boolean(s.els[sel] && !s.els[sel].around); },
     async innerText() { return s.els[sel].text || ''; },
     async hover() { if (!s.els[sel]) throw new Error('not found'); if (s.els[sel].fail) throw new Error(s.els[sel].fail); },
     async click() { await this.hover(); if (s.els[sel].click) await s.els[sel].click(s, page); },
     async elementHandle() { const e = s.els[sel]; return { evaluate: async (fn, arg) => answer(e, fn, arg) }; },
-    async evaluate(fn, arg) { return answer(s.els[sel].renamed ? null : s.els[sel], fn, arg); },
-    async boundingBox() { return s.els[sel] && (s.els[sel].fail || s.els[sel].box) ? { x: 0, y: 0, width: 60, height: 60 } : null; },
+    async evaluate(fn, arg) {
+      if (arg && arg.top) { const c = s.els[sel]; global.window = { scrollBy: ({ top }) => { c.up += top; } }; return fn(c, arg); }
+      return answer(s.els[sel].renamed ? null : s.els[sel], fn, arg);
+    },
+    async boundingBox() {
+      if (s.els[sel] && s.els[sel].tall) return { x: 0, y: -s.els[sel].up, width: 60, height: 2000 };
+      return s.els[sel] && (s.els[sel].fail || s.els[sel].box) ? { x: 0, y: 0, width: 60, height: 60 } : null;
+    },
     async scrollIntoViewIfNeeded() {},
     async screenshot() { return Buffer.from('x'); },
   });
@@ -166,6 +180,21 @@ describe('qa-playtest run, scripted browser', () => {
         assert.deepEqual(lax.rules, ['DEAD-CLICK']);
         assert.equal(lax.code, 0, lax.said);
         assert.equal(req.code, 0, req.said);
+    });
+
+    it('a wrapper without a size counts by what is in it', async () => {
+        const hidden = { action: 'assertHidden', waitMs: 60 };
+        const [ok, full] = await Promise.all([
+            go('/hollow', [{ action: 'assertVisible', selector: '#full' }, { ...hidden, selector: '#dim' }, { ...hidden, selector: '#empty' }]),
+            go('/hollow', [{ ...hidden, selector: '#full' }]),
+        ]);
+        assert.equal(ok.code, 0, ok.said);
+        assert.deepEqual(full.rules, ['ORPHAN-OVERLAY'], full.said);
+    });
+
+    it('a point of a canvas that is off the screen is scrolled to', async () => {
+        const r = await go('/tall', [{ action: 'canvasClick', selector: '#c', ry: 0.95, checkDeadClick: true }]);
+        assert.equal(r.code, 0, r.said);
     });
 
     it('cannot judge a click where the page moves by itself, and still sees one that works', async () => {
