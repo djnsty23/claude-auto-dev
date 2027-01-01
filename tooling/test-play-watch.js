@@ -187,7 +187,8 @@ async function rules() {
     check('once it lets go, the switch goes off', !has(d));
 }
 
-const pr = (pid) => { try { return os.getPriority(pid); } catch { return 'gone'; } };
+const pr = (pid) => { if (!pid) return 'never started'; try { // pid 0 is Windows itself
+    return os.getPriority(pid); } catch { return 'gone'; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(ms, f) { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await sleep(200); } return f(); }
 
@@ -210,7 +211,7 @@ async function live() {
         "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
         'const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60);else process.exit()};f();');
     const started = [];
-    const pidOf = async (f) => { await until(15000, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
+    const pidOf = async (f, ms = 15000) => { await until(ms, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
     const ourEnv = { ...process.env, CLAUDE_CODE_SESSION_ID: '00000000-0000-0000-0000-000000000000' };
     const ours = (program, ...args) => { const f = path.join(tmp, `p${++n}.pid`); spawn(program, [busy, f, ...args], { windowsHide: true, stdio: 'ignore', env: ourEnv }); return pidOf(f); };
     // Started by Windows itself, so neither it nor a parent has a session.
@@ -231,7 +232,7 @@ async function live() {
         // The suite itself stands in front: the window in front is never lowered, so neither program may be it.
         fs.writeFileSync(front, `${process.pid} 0`);
         const t0 = Date.now();
-        const watch = spawn(exe, ['--state', d, ...reach, '--front', front, '--seconds', '90'], { windowsHide: true, stdio: 'ignore' });
+        const watch = spawn(exe, ['--state', d, ...reach, '--front', front, '--seconds', '200'], { windowsHide: true, stdio: 'ignore' });
         await until(8000, () => fs.existsSync(path.join(d, 'pc-play.json')));
         await sleep(2500);
         const normal = pr(a);
@@ -255,8 +256,9 @@ async function live() {
         const parent = await ours(node, '60', child, leave);
         check('a parent is lowered', await until(20000, () => pr(parent) === LOW), pr(parent));
         fs.writeFileSync(leave, '');
-        const c = await pidOf(child);
-        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(20000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent)]);
+        // It begins at the lowest priority: on a PC at full load it can take a while to get a turn.
+        const c = await pidOf(child, 60000);
+        check('its child starts at the lowest priority and the parent leaves', c > 0 && await until(60000, () => pr(c) === LOW && pr(parent) === 'gone'), [pr(c), pr(parent)]);
         await sleep(2500);
         fs.unlinkSync(sw(d));
         check('when the switch is gone the child gets a normal priority too', await until(10000, () => pr(c) === normal), pr(c));
