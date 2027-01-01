@@ -38,6 +38,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   if (full && m.method === 'prompts/list') return out({ jsonrpc: '2.0', id: m.id, result: { prompts: [{ name: 'p' + tools.length }] } });
   if (full && m.method === 'resources/list') return out({ jsonrpc: '2.0', id: m.id, result: { resources: [] } });
   if (full && m.method === 'logging/setLevel') return out({ jsonrpc: '2.0', id: m.id, result: {} });
+  if (m.method === 'tools/list' && env.FAKE_MUTE === '1') return;
   if (m.method === 'tools/list') return out({ jsonrpc: '2.0', id: m.id, result: { tools } });
   if (m.method === 'tools/call' && m.params.name === 'crash') process.exit(3);
   if (m.method === 'tools/call' && m.params.name === 'hang') return;
@@ -261,6 +262,8 @@ const cases = {
             check(`probe (${primed ? 'saved' : 'first'}): it starts nothing`, f.pids().length === base, f.pids());
             await s.open();
             await s.ask('tools/list');
+    await s.ask('server/discover');
+            await sleep(200);
             check(`probe (${primed ? 'saved' : 'first'}): starts after the handshake`, f.pids().length === 1, f.pids());
             check(`probe (${primed ? 'saved' : 'first'}): it still leaves with the client`, await s.close() === 0);
         }
@@ -301,6 +304,20 @@ const cases = {
         check('old file: the server leaves again', await until(() => f.pids().length === 2 && !alive(f.pids()[1])), f.pids());
         const t = session(f); await t.open(); const l = await t.ask('tools/list'); await t.close(); await s.close();
         check('old file: the next session has the new list without a start', l.result && l.result.tools.length === 2 && f.pids().length === 2, f.pids());
+    },
+    async 'half refresh'() {
+        const f = fixture();
+        await prime(f);
+        const file = path.join(f.cache, 'fake.v1.json');
+        const old = new Date(Date.now() - 25 * 3600000);
+        fs.utimesSync(file, old, old);
+        const s = session(f, { env: { FAKE_MUTE: '1' } });
+        await s.open();
+        await until(() => f.heard().filter((m) => m === 'tools/list').length === 2);
+        await sleep(300);
+        const age = Date.now() - fs.statSync(file).mtimeMs;
+        check('half refresh: a server that gives no list leaves the file old', age > 23 * 3600000, age);
+        await s.close();
     },
     async 'odd lines'() {
         const f = fixture();
