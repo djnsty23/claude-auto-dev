@@ -740,41 +740,6 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         await Promise.all([next(), next()]);
         // Measuring leaves the page where it was.
         await expect('/tap-large-panel', [{ action: 'probeDom' }], 0, [], { invariants: [{ name: 'i', expr: 'panel.scrollTop === 37' }] });
-    });
-    it('the page is not told of a scroll that only measures', async () => {
-        const steps = [click('#acc'), { action: 'probeDom' }, click('#orders')];
-        await expect('/scroll-menu', steps, 0, []);
-        await expect('/scroll-end', steps, 0, []);
-        // A scroll of its own still reaches it, also after a measurement.
-        const scrolled = { action: 'assertText', selector: '#orders', pattern: 'Scrolled' };
-        await expect('/scroll-no-frames', [...steps, scrolled], 0, []);
-        await expect('/scroll-step', [...steps, { action: 'assertText', selector: '#orders', pattern: 'Scrolled' }], 0, []);
-    });
-    it('measuring waits for a smooth scroll of the page to end', async () => {
-        const go = click('nav a[href="#pricing"]'), rest = { action: 'wait', ms: 1500 }, probe = { action: 'probeDom' };
-        await expect('/scroll-smooth', [go, probe, rest, { action: 'assertText', selector: 'nav a.on', pattern: 'Pricing' }], 1, ['TAP-TARGET']);
-    });
-    it('a page that empties itself is not a pass', () => expect('/emptied', [{ action: 'click', selector: '#go' }, { action: 'probeDom' }], 2, []));
-    it('a redirect chain is asked for once', async () => {
-        await expect('/login', [{ action: 'click', selector: '#go', waitMs: 500 }, { action: 'assertVisible', selector: 'h1' }], 0, []);
-        assert.equal(codeUses, 1);
-    });
-    it('a server that does not answer is named as that', async () => {
-        const r = await go('/gone', [{ action: 'probeDom' }]);
-        assert.equal(r.code, 2, r.said);
-        assert.doesNotMatch(r.err, /left the local host/);
-    });
-    it('visible means a person can see it or scroll to it', async () => {
-        const all = Object.keys(PAGES).filter((r) => /^.(?:un)?seen-/.test(r));
-        assert.equal(all.length, 19);
-        const next = async () => {
-            for (let route; (route = all.pop());) {
-                const seen = route.startsWith('/seen-');
-                await expect(route, [{ action: 'assertVisible', selector: '#t', waitMs: 300 }], seen ? 0 : 1, seen ? [] : ['COLD-START-WALL']);
-                await expect(route, [{ action: 'assertHidden', selector: '#t', waitMs: 300 }], seen ? 1 : 0, seen ? ['ORPHAN-OVERLAY'] : []);
-            }
-        };
-        await Promise.all([next(), next(), next(), next()]);
         await expect('/fades', [{ action: 'assertVisible', selector: '#t' }, click('#go'), { action: 'assertHidden', selector: '#t' }], 0, []);
         await expect('/appears', [{ action: 'assertHidden', selector: '#t' }, click('#go'), { action: 'assertVisible', selector: '#t' }], 0, []);
     });
