@@ -300,6 +300,10 @@ function scoreOf(result, extra) {
         componentsMeasured: !!(result.counts && result.counts.components),
         // Panels the opened-menu rule judged. null when it did not run.
         menuPanels: result.counts && result.counts.overlays ? result.counts.overlays.panels : null,
+        // Whether the window was wide enough to ask for page bars.
+        barsAsked: !!(result.counts && result.counts.components && result.counts.components.cutBar != null),
+        // Whether this run moved sliders and opened menus here.
+        drove: !!(result.counts && (result.counts.sliders || result.counts.overlays)),
         axe: x.axe == null ? null : x.axe,
         axeById: x.axeById || null,
         ooc,
@@ -476,7 +480,22 @@ function compareScorecards(before, after, target) {
             unmeasured.push({ key: `${k} OVERLAY-UNREACHABLE`, before: 'not measured', after: aRules['OVERLAY-UNREACHABLE'] });
             delete aRules['OVERLAY-UNREACHABLE'];
         }
-        const tb = sumRules(b.rules, t.codes);
+        const bRules = Object.assign({}, b.rules);
+        // The same for page bars, and for sliders at a width where only one of
+        // the two runs moved them: neither a fix nor a new fault.
+        if (!b.barsAsked && aRules['CUT-BAR'] != null) {
+            unmeasured.push({ key: `${k} CUT-BAR`, before: 'not measured', after: aRules['CUT-BAR'] });
+            delete aRules['CUT-BAR'];
+        }
+        if (b.drove !== false && a.drove === false && bRules['SLIDER-DRIFT'] != null) {
+            unmeasured.push({ key: `${k} SLIDER-DRIFT`, before: bRules['SLIDER-DRIFT'], after: 'not measured' });
+            delete bRules['SLIDER-DRIFT'];
+        }
+        if (b.drove !== false && a.drove === false && bRules['OVERLAY-UNREACHABLE'] != null) {
+            unmeasured.push({ key: `${k} OVERLAY-UNREACHABLE`, before: bRules['OVERLAY-UNREACHABLE'], after: 'not measured' });
+            delete bRules['OVERLAY-UNREACHABLE'];
+        }
+        const tb = sumRules(bRules, t.codes);
         const ta = sumRules(aRules, t.codes);
         if (onTarget) { targetBefore += tb; targetAfter += ta; }
         const row = {
@@ -487,13 +506,13 @@ function compareScorecards(before, after, target) {
         };
         // Any rule that rose on any capture is a regression, even on a target
         // route: a fix that trades one defect for another has not fixed it.
-        const codes = new Set([...Object.keys(b.rules || {}), ...Object.keys(aRules)]);
+        const codes = new Set([...Object.keys(bRules), ...Object.keys(aRules)]);
         for (const c of codes) {
-            const d = (aRules[c] || 0) - (b.rules[c] || 0);
+            const d = (aRules[c] || 0) - (bRules[c] || 0);
             if (d > 0) row.rose.push(`${c} +${d}`);
         }
         // A menu that stopped opening reports no defect. That is not a fix.
-        if ((b.rules || {})['OVERLAY-UNREACHABLE'] && b.menuPanels != null && (a.menuPanels || 0) < b.menuPanels) row.rose.push(`menus judged ${b.menuPanels} -> ${a.menuPanels == null ? 'n/a' : a.menuPanels}`);
+        if (bRules['OVERLAY-UNREACHABLE'] && b.menuPanels != null && (a.menuPanels || 0) < b.menuPanels) row.rose.push(`menus judged ${b.menuPanels} -> ${a.menuPanels == null ? 'n/a' : a.menuPanels}`);
         if (b.axe != null && a.axe != null && a.axe > b.axe) row.rose.push(`axe +${a.axe - b.axe}`);
         if (row.rose.length) rises.push(`${b.route} ${b.state} @${b.width}: ${row.rose.join(', ')}`);
         rows.push(row);

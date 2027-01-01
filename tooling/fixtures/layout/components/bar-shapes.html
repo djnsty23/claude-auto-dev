@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page bar shapes</title>
+<!--
+  Ordinary ways to build a page bar, one per ?case=, read at 2200 wide. Each has a
+  1280px container. What the rule must say about each is written in test-unslop.js.
+-->
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{font:16px/24px sans-serif;color:#222;background:#fff}
+  a{color:inherit}
+  li{list-style:none}
+  .cap{max-width:1280px;margin:0 auto}
+  .row{display:flex;gap:16px;align-items:center;justify-content:space-between;height:64px;padding:0 24px}
+  .row a,.row button{display:inline-flex;align-items:center;height:44px}
+  .text{padding:40px 24px}
+</style></head><body>
+<script>
+  var name = (/[?&]case=([a-z0-9-]+)/.exec(location.search) || [])[1];
+  var nav = '<a href="#">Home</a><a href="#">Docs</a><a href="#">Login</a>';
+  var text = '<div class="cap text"><h1>Title</h1><p>Some words on the page.</p><p>More words on the page.</p></div>';
+  var head = '<header class="cap row">' + nav + '</header>';
+  var foot = '<footer class="cap"><p>Terms</p><p>Contact</p></footer>';
+  var pages = {
+    // The bar's colour goes on past the container.
+    'pseudo-translate': ['header{background:#eee;position:relative}header::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;transform:translateX(-50%);background:#eee;z-index:-1}', head + text],
+    'pseudo-other-colour': ['header{background:#eee;position:relative}header::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;margin-left:-50vw;background:#ccd;z-index:-1}', head + text],
+    'child-layer': ['header{background:#eee;position:relative}.bg{position:absolute;inset:0 calc(50% - 50vw);background:#dde;z-index:-1}', '<header class="cap row"><div class="bg"></div>' + nav + '</header>' + text],
+    // The page is not white where the bar ends.
+    'body-gradient': ['body{background:linear-gradient(#0b0b12,#12121c);color:#eee;min-height:100vh}header{background:#0b0b12;position:sticky;top:0}', head + text],
+    'fixed-layer': ['body{color:#eee}.page{position:fixed;inset:0;z-index:-1;background:#0b0b12}header{background:rgba(11,11,18,.9);position:sticky;top:0}', '<div class="page"></div>' + head + text],
+    'scheme-dark': ['html{color-scheme:dark}body{background:none;color:#eee}header{background:#121212}', head + text],
+    'over-hero': ['header{position:fixed;top:0;left:0;right:0;background:#fff}.hero{background:#0b0b2a;color:#fff;height:600px;padding-top:120px}', head + '<div class="hero"><div class="cap"><h1>Big</h1></div></div>' + text],
+    'body-capped': ['body{max-width:1280px;margin:0 auto;background:#f4f4f4}header{background:#223;color:#fff}', '<header class="row">' + nav + '</header><h1>Title</h1><p>Words</p>'],
+    'foot-at-end': ['footer{background:#223;color:#fff;padding:40px 24px}', text + foot],
+    // Something other than the page holds the bar.
+    'dialog-head': ['dialog{width:1024px;height:600px;margin:auto;border:0;padding:0;background:#fff}dialog::backdrop{background:rgba(0,0,0,.6)}dialog header{background:#eee}', text + '<dialog id="d"><header class="row"><h2>Pick a file</h2><button>Close</button></header><p class="text">Body</p></dialog>'],
+    'list-heading': ['.s{position:sticky;top:0;background:#eee;padding:4px 16px}', '<main class="cap"><h1>Directory</h1><div><h2 class="s">A</h2><p>Ann</p></div></main>'],
+    'table-head': ['.r{display:grid;grid-template-columns:1fr 1fr;height:44px}.h{position:sticky;top:0;background:#eee}', '<div class="cap" role="table"><div role="row" class="r h"><span>Id</span><span>Name</span></div><div role="row" class="r"><span>1</span><span>Ann</span></div></div>'],
+    'save-bar': ['.s{position:sticky;bottom:0;background:#eee}', '<form class="cap"><h1>Settings</h1><div class="s row"><span>Unsaved</span><button>Save</button></div></form>'],
+    'middle-column': ['.g{display:grid;grid-template-columns:1fr minmax(0,1000px) 1fr}aside{padding:24px}.top{position:sticky;top:0;background:#eee}', '<div class="g"><aside><p>Inbox</p></aside><div><div class="top row"><h1>Feed</h1><a href="#">New</a></div><p class="text">Posts</p></div><aside><p>Trends</p></aside></div>'],
+    // Floating on purpose, with square corners.
+    'float-head': ['.page{background:#f3f4f6;padding-top:24px}header{background:#fff;box-shadow:0 4px 12px rgba(0,0,0,.15)}', '<div class="page">' + head + text + '</div>'],
+    'float-foot': ['.page{background:#f3f4f6;padding-bottom:32px}footer{background:#fff;border-radius:4px;padding:32px}', '<div class="page">' + text + foot + '</div>'],
+    // A line and nothing else, as wide as the text it rules off.
+    'title-rule': ['header{border-bottom:1px solid #999}', head + text],
+    'sticky-rule': ['header{border-bottom:1px solid #999;position:sticky;top:0}', head + text],
+    // Cut off, in frames that hid it from the rule once.
+    'wide-wrapper': ['.page{max-width:1920px;margin:0 auto}header{background:#223;color:#fff}', '<div class="page">' + head + text + '</div>'],
+    'body-margin': ['body{margin:0 24px}header{background:#223;color:#fff}', head + text],
+    'side-nav': ['.app{display:flex;min-height:100vh}aside{width:260px;background:#111827;color:#fff;padding:16px}.m{flex:1}header{position:sticky;top:0;background:#223;color:#fff}', '<div class="app"><aside><p>Library</p></aside><div class="m">' + head + text + '</div></div>']
+  };
+  document.head.insertAdjacentHTML('beforeend', '<style>' + pages[name][0] + '</style>');
+  document.body.insertAdjacentHTML('beforeend', pages[name][1]);
+  if (name === 'dialog-head') document.getElementById('d').showModal();
+</script>
+</body></html>

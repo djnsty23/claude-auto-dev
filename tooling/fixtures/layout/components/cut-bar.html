@@ -24,6 +24,7 @@
   .wrap{position:relative;max-width:1440px;margin:0 auto;min-height:100vh}
   .bar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:68px;padding:12px 40px;background:rgba(8,8,10,.92);border-bottom:1px solid rgba(255,255,255,.12)}
   .bar a{display:inline-flex;align-items:center;height:44px;padding:0 16px;border:1px solid #555;border-radius:8px}
+  .solid{background:#222}
   .sticky{position:sticky;top:0;z-index:2}
   .body{padding:40px}
   .body p{max-width:640px;margin-bottom:16px}
@@ -49,7 +50,7 @@
   var pages = {
     'cut': '<dialog open><div class="light"></div><div class="wrap">' + bar('sticky') + body + '</div></dialog>',
     'cut-footer': body + '<footer class="foot"><p>Terms</p><p>Contact</p></footer>',
-    'cut-inner': '<header><div class="bar cap">' + row + '</div></header>' + body,
+    'cut-inner': '<header><div class="bar cap solid">' + row + '</div></header>' + body,
     'cut-shadow': '<div class="white"><div class="bar">' + row + '</div><div style="height:100px"></div>' + body + '</div>',
     'full': '<dialog open><div class="light"></div>' + bar('sticky') + '<div class="wrap">' + body + '</div></dialog>',
     'full-inner': '<header style="background:#222"><div class="bar cap">' + row + '</div></header>' + body,

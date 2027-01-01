@@ -789,15 +789,22 @@ function controlGroups(els, T, cw) {
     return groups;
 }
 
-/** What a reader can see end at the box's left and right edge. */
+/** Largest channel difference between two colours, 0 to 255. Unknown counts as none. */
+const colourGap = (a, b) => (a && b ? Math.max(...[0, 1, 2].map((k) => Math.abs(a[k] - b[k]))) : 0);
+
+/**
+ * What a reader can see end at the box's left and right edge. Compared with the
+ * colour just past BOTH ends where that was sampled, else with its parents'.
+ */
 function visiblePaint(e, T) {
-    if (e.img) return ['background image'];
     const v = e.vis;
-    if (!v) return [];
-    // The largest channel difference once painted, 0 to 255. A bar at 92% of
-    // the page's own colour scores near 0 although the two colours differ.
-    const shows = (c) => !!c && Math.max(...[0, 1, 2].map((k) => Math.abs(c[k] - v.behind[k]) * c[3])) >= T.cutBarColourTol;
+    if (!v) return e.img ? ['background image'] : [];
     const out = [];
+    if (e.img) out.push('background image');
+    const around = v.ends ? v.ends.out : [v.behind];
+    // A bar at 92% of the page's own colour scores near 0 although the two
+    // colours differ.
+    const shows = (c) => !!c && around.every((b) => colourGap(c, b) * c[3] >= T.cutBarColourTol);
     if (shows(v.bg)) out.push('background');
     if (e.bw[0] > 0 && shows(v.top)) out.push('top border');
     if (e.bw[2] > 0 && shows(v.bottom)) out.push('bottom border');
@@ -807,33 +814,38 @@ function visiblePaint(e, T) {
 
 /**
  * CUT-BAR's population: every painted box that plays a page bar, with the
- * outcome for each. A page bar is fixed, sticky, a page-level header or footer
- * (one inside an article, section, main or aside is that part's own heading),
- * or a box that fills one of those from top to bottom.
+ * outcome for each. A page bar is fixed, a sticky box or header or footer of
+ * the page itself (one inside main, an article, a form or a table belongs to
+ * that part), or a box that fills one of those from top to bottom.
  *
  * Outcome per bar: `fires`, or `exempt`, one of
  *   fullWidth   the page does not go on past both ends
  *   card        rounded, closed by side borders, or floating off the edge
- *   panel       it belongs to a visible panel narrower than the page
- *   column      something as tall as the bar stands beside it
- *   bleeds      a pseudo-element or spread shadow carries it to the edges
+ *   line        in the flow of the page with nothing but a line, which shares
+ *               its ends with the content it rules off
+ *   panel       the same edge goes on past the bar: both belong to a panel
+ *   column      something stands beside it in the same part of the page
+ *   bleeds      a pseudo-element, a child or a spread shadow carries it on
+ *   unseen      a picture or gradient lies past an end, or the bar was covered
  *
- * NOT SEEN: colours come from computed backgrounds, so a bar over a gradient
- * or a picture is compared with the nearest flat colour under it.
+ * NOT SEEN: a top-level nav that neither sticks nor is in a header, a capped
+ * row that shares its header with another row, and a line drawn as an inset
+ * shadow.
  */
 function pageBars(els, T, cw, ch) {
     const up = (e) => (e.p == null ? null : els[e.p] || null);
-    const SECTIONING = /^(article|section|main|aside|nav)$/;
+    const PART = /^(article|section|main|aside|nav|form|table|li)$/;
     const pageLevel = (e) => {
         for (let a = up(e); a; a = up(a)) {
             if (a.tag === 'dialog' || a.role === 'dialog') return true;
-            if (SECTIONING.test(a.tag)) return false;
+            if (PART.test(a.tag) || a.role === 'main' || a.role === 'table' || a.role === 'grid') return false;
         }
         return true;
     };
     const kindOf = (e) => {
-        if (/^(table|thead|tbody|tfoot|tr|th|td)$/.test(e.tag)) return null;
-        if (e.pos === 'fixed' || e.pos === 'sticky') return e.pos;
+        if (/^(table|thead|tbody|tfoot|tr|th|td)$/.test(e.tag) || /^(row|rowgroup|columnheader)$/.test(e.role || '')) return null;
+        if (e.pos === 'fixed') return e.pos;
+        if (e.pos === 'sticky') return pageLevel(e) ? e.pos : null;
         if (e.role === 'banner' || e.role === 'contentinfo') return e.role;
         if ((e.tag === 'header' || e.tag === 'footer') && !e.role && pageLevel(e)) return e.tag;
         return null;
@@ -846,6 +858,14 @@ function pageBars(els, T, cw, ch) {
         }
         return null;
     };
+    const floats = (e) => {
+        for (let a = e; a; a = up(a)) if (a.pos === 'fixed' || a.pos === 'absolute') return true;
+        return false;
+    };
+    const within = (e, a) => {
+        for (let x = e; x; x = up(x)) if (x === a) return true;
+        return false;
+    };
     const gap = Math.max(T.cutBarMinGapPx, T.cutBarMinGapFraction * cw);
     const bars = [];
     const seen = new Set();
@@ -856,35 +876,42 @@ function pageBars(els, T, cw, ch) {
         // A footer may be tall and still be a band across the page.
         const isFoot = host.kind === 'footer' || host.kind === 'contentinfo';
         if (isFoot ? e.box.h > e.box.w / 2 : e.box.h > T.cutBarMaxHeightPx) continue;
+        const ends = (e.vis && e.vis.ends) || null;
         const paint = visiblePaint(e, T);
-        if (!paint.length) continue;
+        const wide = e.box.l < gap || cw - e.box.r < gap;
+        const unseen = !wide && (!ends || ends.out.some((c) => !c));
+        if (!paint.length && !(unseen && (e.bg > 0 || e.img))) continue;
         const bar = { el: e, host: host.el, kind: host.kind, paint, fires: false, exempt: null, around: null };
         bars.push(bar);
-        if (e.box.l < gap || cw - e.box.r < gap) { bar.exempt = 'fullWidth'; seen.add(host.el.i); continue; }
-        if (Math.max(...e.br) > T.cutBarMaxRadiusPx || e.bw[1] > 0 || e.bw[3] > 0 ||
+        if (wide) { bar.exempt = 'fullWidth'; seen.add(host.el.i); continue; }
+        if (unseen) { bar.exempt = 'unseen'; continue; }
+        // The side of the bar that faces the page's edge, and the one that faces its content.
+        const low = isFoot || (host.kind !== 'header' && host.kind !== 'banner' && ends.low);
+        const outer = low ? ends.below : ends.above;
+        const next = low ? ends.above : ends.below;
+        if (Math.max(...e.br) > T.cutBarMaxRadiusPx || e.bw[1] > 0 || e.bw[3] > 0 || (outer && outer.gap) ||
             (host.kind === 'fixed' && e.box.t > 2 && ch - e.box.b > 2)) { bar.exempt = 'card'; continue; }
+        if (e.pos !== 'sticky' && e.pos !== 'fixed' && host.kind !== 'sticky' && host.kind !== 'fixed' && paint.every((p) => /border/.test(p))) {
+            bar.exempt = 'line';
+            continue;
+        }
+        const bleeds = (o) => (o.ring || 0) >= gap || (o.ps || []).some((p) => p.box && (p.bg > 0 || p.img) && p.box.l <= e.box.l - gap && p.box.r >= e.box.r + gap);
+        if (ends.bleeds || bleeds(e) || bleeds(host.el)) { bar.exempt = 'bleeds'; continue; }
         let around = up(e);
-        let panel = false;
+        let panel = !!next && Math.min(colourGap(next.c[0], next.c[1]), colourGap(next.c[2], next.c[3])) >= T.cutBarColourTol;
         while (around && !(around.box.l <= e.box.l - gap && around.box.r >= e.box.r + gap)) {
-            if (visiblePaint(around, T).length || around.bw[1] > 0 || around.bw[3] > 0) panel = true;
+            if (around.bw[1] > 0 || around.bw[3] > 0 || (around.vis && around.vis.shadow)) panel = true;
             around = up(around);
         }
-        // A fixed bar is laid out against the viewport, whatever its ancestors' size.
-        const ab = around ? around.box : { l: 0, r: cw };
-        // The part of the page it sits in reaches a side of the window. One that
-        // reaches neither is a card with padding.
-        if (ab.l > 20 && ab.r < cw - 20) panel = true;
         // Inside a painted bar that does go on, the inner line is only a detail.
         if (around && around.box.h <= T.cutBarMaxHeightPx && visiblePaint(around, T).length) panel = true;
         if (panel) { bar.exempt = 'panel'; continue; }
-        if ((e.ring || 0) >= gap || (e.ps || []).some((p) => p.box && (p.bg > 0 || p.img) && p.box.l <= e.box.l - gap && p.box.r >= e.box.r + gap)) {
-            bar.exempt = 'bleeds';
-            continue;
-        }
-        const beside = els.some((o) => o.box.h >= e.box.h && o.box.w >= T.controlMinPx &&
+        // A fixed bar is laid out against the viewport, whatever its ancestors' size.
+        const ab = around ? around.box : { l: 0, r: cw };
+        const beside = els.some((o) => (boxedOf(o) ? o.box.h >= e.box.h && o.box.w >= T.controlMinPx : !!o.txt) &&
             (o.box.r <= e.box.l + 2 || o.box.l >= e.box.r - 2) && o.box.r > 0 && o.box.l < cw &&
-            Math.min(o.box.b, e.box.b) - Math.max(o.box.t, e.box.t) >= 0.5 * e.box.h &&
-            (boxedOf(o) || o.txt));
+            Math.min(o.box.b, e.box.b) - Math.max(o.box.t, e.box.t) >= 0.5 * Math.min(o.box.h, e.box.h) &&
+            (!around || within(o, around)) && !floats(o));
         if (beside) { bar.exempt = 'column'; continue; }
         bar.fires = true;
         bar.around = { sel: around ? around.sel : 'viewport', l: ab.l, r: ab.r };
@@ -905,7 +932,8 @@ function analyseComponents(snapshot, T) {
     const cw = vp.clientWidth;
     const width = vp.requestedWidth;
     const touch = cw <= T.touchMaxWidth;
-    const wideEnough = cw >= T.cutBarMinWidthPx + 2 * T.cutBarMinGapPx;
+    // A capture from before the rule recorded no colours, so it cannot answer.
+    const wideEnough = cw >= T.cutBarMinWidthPx + 2 * T.cutBarMinGapPx && els.some((e) => e.vis);
 
     const kids = new Map();
     for (const e of els) {
@@ -936,7 +964,7 @@ function analyseComponents(snapshot, T) {
         // RAGGED-GROUP, one per group, by the shape that excused it.
         groupNav: 0, groupInline: 0, groupSingleLine: 0, groupNoBoxed: 0, groupStack: 0, groupAligned: 0,
         // CUT-BAR, one per page bar, by the shape that excused it.
-        barFullWidth: 0, barCard: 0, barPanel: 0, barColumn: 0, barBleeds: 0,
+        barFullWidth: 0, barCard: 0, barPanel: 0, barColumn: 0, barBleeds: 0, barLine: 0, barUnseen: 0,
     };
     const population = {
         recorded: comp.recorded, considered: comp.considered, droppedForCap: comp.droppedForCap,
@@ -1094,7 +1122,7 @@ function analyseComponents(snapshot, T) {
     // a bar could fall short. See pageBars().
     if (wideEnough) {
         population.pageBars = 0;
-        const BAR_KEY = { fullWidth: 'barFullWidth', card: 'barCard', panel: 'barPanel', column: 'barColumn', bleeds: 'barBleeds' };
+        const BAR_KEY = { fullWidth: 'barFullWidth', card: 'barCard', panel: 'barPanel', column: 'barColumn', bleeds: 'barBleeds', line: 'barLine', unseen: 'barUnseen' };
         for (const b of pageBars(els, T, cw, vp.clientHeight)) {
             population.pageBars++;
             if (b.exempt) { exempt[BAR_KEY[b.exempt]]++; continue; }
