@@ -2170,7 +2170,7 @@ const verdicts = {};
         'cat > package.json <<E\n{"scripts":{"release":"npm run push"}}\nE\nbash scripts/release.sh',
         'cat > steps/release.md <<E\npush origin main\nE\nbash run-steps.sh steps', 'cat > a/steps/r.md <<E\npush origin main\nE\nbash run-steps.sh a',
         'cat > release.md <<E\npush origin main\nE\nbash run-steps.sh .', 'cat > args.txt <<E\npush origin main\nE\nbash git-args.sh',
-        'cat > args.md <<E\npush origin main\nE\nbash git-args.sh ARGS.MD',
+        'cat > args.md <<E\npush origin main\nE\nbash git-args.sh ARGS.MD', 'cat > a/steps/r.md <<E\npush origin main\nE\nbash run-steps.sh steps', 'cat > steps/release.md <<E\npush origin main\nE\nbash run-steps.sh steps/*.md',
         // What is printed goes to a file or a shell.
         "for i in 1\ndo\necho 'git push origin main'\ndone > c.txt; bash with-env.sh c.txt | tail", 'git log --grep push --output=c.txt; bash with-env.sh c.txt | tail',
         "exec > c.txt; echo 'git push origin main'; exec > /dev/tty; bash with-env.sh c.txt | tail",
