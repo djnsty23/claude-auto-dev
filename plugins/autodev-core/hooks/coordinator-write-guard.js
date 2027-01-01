@@ -1278,52 +1278,73 @@ function onlyMentionsPush(text) {
     const segs = scanCommand(text);
     return !segs.open && segs.every(onlyReads);
 }
+/** Whether a loop, an `if`, a function or an `exec` can send what the commands here print somewhere else. */
+function printsElsewhere(segs) {
+    const sizes = new Map();
+    for (const seg of segs) sizes.set(seg.group, (sizes.get(seg.group) || 0) + 1);
+    return segs.some((seg, i) => (/^(?:done|fi|esac)\b/.test(seg.text) && (seg.writes.some(keeps) || sizes.get(seg.group) > 1))
+        || (/^exec\b/.test(seg.text) && seg.writes.length > 0)
+        // `f() for i in 1`: only the name of the function stands before the next word.
+        || (!seg.pipes && i + 1 < segs.length && segs[i + 1].group === seg.group && wordsOf(seg.text).length === 1));
+}
 /** Whether what `segs[i]` prints goes to the terminal: every command it pipes on to only reads. */
 function endsInReaders(segs, i) {
     if (segs[i].writes.some(keeps) || segs[i].scope.parent || segs[i].braced) return false;
-    for (; segs[i].pipes; i++) {
-        const next = segs[i + 1];
-        if (!next || !onlyReads(next)) return false;
+    // Worked out once from the end, so a long pipeline is not walked again for each command in it.
+    if (!segs.quiet) {
+        const elsewhere = printsElsewhere(segs);
+        segs.quiet = [];
+        for (let k = segs.length - 1; k >= 0; k--) segs.quiet[k] = !elsewhere && (!segs[k].pipes || (k + 1 < segs.length && segs.quiet[k + 1] && onlyReads(segs[k + 1])));
     }
-    return true;
+    return segs.quiet[i];
 }
 /** Whether `text` holds a brace list, read once however long it is. */
 const hasBraceList = (text) => (text.match(/\{[^{}\s]*\}/g) || []).some((list) => /,|\.\./.test(list));
 /** Whether a brace list can spell the word: `pu{sh,}`, `{o..q}ush`. */
 const bracesSpellPush = (text) => hasBraceList(text)
     && wordsOf(text).some((w) => /\{[^{}]*[,.]/.test(w) && (/\{[a-z]\.\.[a-z]/i.test(w) || /^(?=.*p)(?=.*u)(?=.*s)(?=.*h)/.test(w)));
-/** Whether `text` says push other than as a method: `list.push(x)`. */
-function saysStray(text) {
-    const rest = text.replace(/\.push\(/g, ' ');
-    return saysPush(rest) || bracesSpellPush(rest);
+/** Whether `text` says push. With `methods`, a call on a list is not one: `list.push(x)`, but not `git.push('origin')`. */
+function saysStray(text, methods) {
+    const joined = text.replace(/\\\r?\n/g, '');
+    const rest = !methods || /git\b|\brepo|remote|['"`]origin/i.test(joined) ? joined : joined.replace(/([\w$\])])\.push\(/g, '$1 ');
+    // The scanner leaves `pu$'sh'` as `pu$sh`.
+    return saysPush(rest) || bracesSpellPush(rest) || (rest.includes('$') && saysPush(rest.replace(/\$/g, '')));
 }
 /** Whether a push stands anywhere in this command other than in the harmless kinds. */
 function strayPush(segs) {
-    const sizes = new Map();
-    for (const seg of segs) sizes.set(seg.group, (sizes.get(seg.group) || 0) + 1);
-    // What a loop or an `if` prints goes where its last word sends it.
-    const sent = segs.some((seg) => /^(?:done|fi|esac)\b/.test(seg.text) && (seg.writes.some(keeps) || sizes.get(seg.group) > 1));
+    // A commit keeps its message, and `git log` can hand it on.
+    const told = segs.some((seg, i) => /COMMIT_EDITMSG/.test(seg.text) || (/^git\b/.test(seg.text) && (seg.scope.parent || !endsInReaders(segs, i))));
     return saysStray(segs.lost) || segs.some((seg, i) => {
-        if (seg.reads.some(saysStray)) return true;
-        if (!saysStray(seg.text) && !saysStray(seg.stdin)) return false;
+        if (seg.reads.some((name) => saysStray(name))) return true;
+        const methods = !runsShell(seg);
+        if (!saysStray(seg.text, methods) && !saysStray(seg.stdin, methods)) return false;
         const toks = wordsOf(seg.text);
-        if (!sent && endsInReaders(segs, i)) {
+        if (endsInReaders(segs, i)) {
             if (onlyReads(seg)) return false;
             // A git push is judged where it stands. The others name one in a message or a search.
             const g = commandName(toks[0] || '') === 'git' ? parseGitSegment(seg.text, '/') : null;
-            if (g && /^(?:push|commit|log|grep|status)$/.test(g.sub) && !g.args.some((a) => /^--output/.test(a))) return false;
+            if (g && !(told && g.sub === 'commit') && /^(?:push|commit|log|grep|status)$/.test(g.sub) && !g.args.some((a) => /^-(?:O|-output|-open)/.test(a))) return false;
             const inner = shellCommandString(toks);
-            if (inner !== null && !saysStray(seg.stdin) && onlyMentionsPush(inner)) return false;
+            if (inner !== null && runsShell(seg) && !saysStray(seg.stdin) && onlyMentionsPush(inner)) return false;
         }
         return !isNote(segs, seg);
     });
 }
-/** Whether this is `cat > note.md <<EOF` with a text that holds no git push, and no command that could run it names the file. */
+/** Whether this is `cat > note.md <<EOF` with a text that holds no git push, and no command that could run it names the file
+ *  or its folder. A script may read a .txt on its own, so that one counts only as the message of a commit here. */
 function isNote(segs, seg) {
-    const name = seg.writes.length === 1 ? (unwrap(seg.writes[0]).match(/[\w.-]+\.(?:md|txt|json|log)$/) || [])[0] : '';
+    const file = seg.writes.length === 1 ? unwrap(seg.writes[0]).replace(/\\/g, '/').toLowerCase() : '';
+    const name = (file.match(/[\w.-]+\.(?:md|txt|log)$/) || [])[0];
     if (!name || seg.text.trim() !== 'cat' || seg.scope.parent || seg.pipes || saysStray(seg.writes[0]) || writesPush(seg.stdin)) return false;
+    const folder = file.slice(0, -name.length).replace(/^(?:\.\/)+|\/$/g, '');
+    const says = (text) => text.toLowerCase().includes(name);
+    const holds = (word) => {
+        const at = unwrap(word).replace(/\\/g, '/').toLowerCase().replace(/^(?:\.\/)+(?=.)|\/$/g, '');
+        return at === '.' || (at !== '' && (folder === at || folder.startsWith(`${at}/`) || folder.endsWith(`/${at}`)));
+    };
+    if (name.endsWith('.txt') && !segs.some((other) => /^git commit\b/.test(other.text) && says(other.text))) return false;
     return segs.every((other) => other === seg || onlyReads(other) || /^git (?:commit|add|log|status|diff|push)\b/.test(other.text)
-        || !(other.text.includes(name) || other.reads.length || other.writes.some((w) => w.includes(name)) || /[*?[$`]/.test(other.text)));
+        || !(says(other.text) || other.reads.length || other.writes.some(says) || /[*?[$`]/.test(other.text) || (runsShell(other) && wordsOf(other.text).some(holds))));
 }
 /** Whether the command word is a shell: `A=1 timeout 60 bash x.sh`. */
 const runsShell = (seg) => { const toks = wordsOf(seg.text); return SHELL.test(commandName(toks[commandStart(toks, 0)] || '')); };
@@ -1677,11 +1698,11 @@ function subagentDefaultPush(command, cwd, depth = 0) {
         if (runs > 0 && commandName(toks[runs]) === 'git' && !(parseGitSegment(toks.slice(runs).join(' '), '/') || {}).sub && feeding.has(seg.group)) {
             return unreadable('a push passed to a shell or indirect command');
         }
-        const reads = runs > 0 && READERS.test(commandName(toks[runs]));
+        const reads = runs > 0 && onlyReads({ ...seg, text: toks.slice(runs).join(' ') });
         const SPLIT = /^(?:-[i0v]*S|--split-string(?:=|$))/;
         const split = commandName(toks[0]) === 'env' ? toks.findIndex((t) => SPLIT.test(t)) : -1;
         const indirect = shell || (names.some((n) => /^(?:eval|xargs|watch|trap)$/.test(n)) && !reads)
-            || (split > 0 && (seg.lines || !onlyMentionsPush(unwrap(toks.slice(split).join(' ').replace(SPLIT, '')))));
+            || (split > 0 && (seg.lines || !endsInReaders(segs, segs.indexOf(seg)) || !onlyMentionsPush(unwrap(toks.slice(split).join(' ').replace(SPLIT, '')))));
         // A shell that opens the command is refused beside any pipe or heredoc. One that a keyword or a
         // launcher starts is refused only when a push is in its own pipeline or on its stdin.
         const opens = SHELL.test(commandName(toks[skipWrappers(toks)]));
