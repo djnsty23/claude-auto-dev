@@ -68,7 +68,7 @@ const TOUCH_RULES = [CODES.NO_GUTTER, CODES.TAP_TARGET];
 // ------------------------------------------------------------ fixtures are real
 
 const files = fs.existsSync(SNAPS) ? fs.readdirSync(SNAPS).filter((f) => f.endsWith('.json')) : [];
-check('66 component snapshots are committed (3 pages x 4 widths + 14 plants + false-positives + honeypot + ragged-group + 37 page bars)', files.length === 66, files.length);
+check('73 component snapshots are committed (3 pages x 4 widths + 14 plants + false-positives + honeypot + ragged-group + 44 page bars)', files.length === 73, files.length);
 const shas = new Set();
 const probeShas = new Set();
 for (const f of files) {
@@ -155,6 +155,48 @@ for (const code of CHECKS.COMPONENT_CODES) {
     check(`${name}: GREEN, the unplanted page reports 0 ${code}`, clean.counts.components[CHECKS.COUNT_KEY[code]] === 0);
 }
 
+// ------------------------------------------------------------ bars on the screen
+const PIXELS = require(path.join(SCRIPTS, 'bar-pixels.js'));
+const zlib = require('zlib');
+/** A PNG of `colour(x, y)`, each row written with the next of the five filters. */
+function png(width, height, channels, colour) {
+    const raw = [];
+    let prev = new Array(width * channels).fill(0);
+    for (let y = 0; y < height; y++) {
+        const row = [];
+        for (let x = 0; x < width; x++) row.push(...colour(x, y).concat(channels === 4 ? [255] : []));
+        const filter = y % 5;
+        raw.push(filter);
+        row.forEach((v, i) => {
+            const a = i >= channels ? row[i - channels] : 0;
+            const b = prev[i];
+            const c = i >= channels ? prev[i - channels] : 0;
+            const near = [a, b, c].map((n) => Math.abs(a + b - c - n));
+            const paeth = near[0] <= near[1] && near[0] <= near[2] ? a : near[1] <= near[2] ? b : c;
+            raw.push((v - [0, a, b, (a + b) >> 1, paeth][filter]) & 255);
+        });
+        prev = row;
+    }
+    const chunk = (type, data) => { const n = Buffer.alloc(4); n.writeUInt32BE(data.length); return Buffer.concat([n, Buffer.from(type), data, Buffer.alloc(4)]); };
+    const head = Buffer.alloc(13);
+    head.writeUInt32BE(width, 0);
+    head.writeUInt32BE(height, 4);
+    head.set([8, channels === 4 ? 6 : 2, 0, 0, 0], 8);
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(Buffer.from(raw))), chunk('IEND', Buffer.alloc(0))]);
+}
+{
+    const colour = (x, y) => [(x * 37 + y * 11) % 256, (x * y * 5) % 256, (200 + x - y * 3) & 255];
+    for (const channels of [3, 4]) {
+        const d = PIXELS.decodePng(png(13, 11, channels, colour));
+        let wrong = 0;
+        for (let y = 0; y < 11; y++) for (let x = 0; x < 13; x++) if (d.at(x, y).join() !== colour(x, y).join()) wrong++;
+        check(`bar-pixels: a PNG with ${channels} channels and every row filter reads back`, d.width === 13 && d.height === 11 && wrong === 0, wrong);
+    }
+    let threw = null;
+    try { PIXELS.decodePng(Buffer.from('png')); } catch (e) { threw = e; }
+    check('bar-pixels: anything else is refused', !!threw);
+}
+
 // ------------------------------------------------------------ cut-off page bars
 //
 // cut-bar.html, one page bar per capture. The outcome of each is written out
@@ -201,6 +243,14 @@ for (const code of CHECKS.COMPONENT_CODES) {
         'wide-wrapper-2200': 'header fires background',
         'body-margin-2200': 'header fires background',
         'side-nav-2200': 'sticky fires background',
+        // Only the screen shows that the colour goes on.
+        'click-through-2200': 'header bleeds background',
+        'border-image-2200': 'footer bleeds background',
+        'picture-layer-2200': 'sticky unseen',
+        'boxed-picture-2200': 'header unseen background',
+        'list-in-div-2200': 'sticky column background',
+        'fixed-sides-2200': 'sticky column bottom border',
+        'many-headings-2200': 'footer fires background',
     };
     const barsOf = (s) => CHECKS.pageBars(s.components.elements, CHECKS.DEFAULTS, s.viewport.clientWidth, s.viewport.clientHeight)
         .map((b) => `${b.kind} ${b.fires ? 'fires' : b.exempt} ${b.paint.join('+')}`.trim()).join(' | ');
@@ -263,6 +313,12 @@ for (const code of CHECKS.COMPONENT_CODES) {
         ['and below at one end only', 'cut-2200', (h) => { h.vis.ends.below.c = [[0, 0, 0], [30, 30, 30], [30, 30, 30], [30, 30, 30]]; }, 'sticky fires bottom border'],
         ['a sticky bar at the foot of the window is read from above', 'cut-2200', (h) => { const e = h.vis.ends; e.low = true; e.above = { c: [[0, 0, 0], [30, 30, 30], [30, 30, 30], [0, 0, 0]], gap: false }; }, 'sticky panel bottom border'],
         ['a gap above a bar at the top: it floats', 'cut-2200', (h) => { h.vis.ends.above = { c: [null, null, null, null], gap: true }; }, 'sticky card bottom border'],
+        ['the screen shows no change across its right end', 'cut-2200', (h) => { h.vis.px.box[1] = 7; }, 'sticky bleeds bottom border'],
+        ['the screen shows a change of 8', 'cut-2200', (h) => { h.vis.px.box = [8, 8]; }, 'sticky fires bottom border'],
+        ['it could not be looked at on the screen', 'cut-2200', (h) => { h.vis.px = null; }, 'sticky unseen bottom border'],
+        ['a capture from before the screen was read', 'cut-2200', (h) => { delete h.vis.px; }, 'sticky fires bottom border'],
+        ['a picture past the bar at one end, and no edge there at the other', 'cut-2200', (h) => { h.vis.ends.below.c = [null, [8, 8, 10], [8, 8, 10], [8, 8, 10]]; }, 'sticky fires bottom border'],
+        ['a picture past the bar on both sides of each end', 'cut-2200', (h) => { h.vis.ends.below.c = [null, null, null, null]; }, 'sticky fires bottom border'],
         ['a tall footer is still a band across the page', 'cut-footer-2200', (h, els, by) => { const b = by('footer').box; b.t = b.b - 600; b.h = 600; }, 'footer fires background'],
         ['a heading row of a table built from roles', 'cut-2200', (h) => { h.role = 'row'; }, ''],
         ['a sticky box inside a table built from roles', 'cut-2200', (h, els) => { els[h.p].role = 'table'; }, ''],
@@ -288,17 +344,23 @@ for (const code of CHECKS.COMPONENT_CODES) {
 
     // Two scorecards, one from before the rule or from a width where one run moved no slider.
     const card = (rules, more) => ({ routes: [{ route: '/', state: 'signed-out', widths: { 2200: Object.assign({ status: 'MEASURED', rules, menuPanels: 1 }, more) } }] });
-    const asked = { barsAsked: true, drove: true };
+    const asked = { barsAsked: true, slid: true, opened: true };
     const first = SWEEP.compareScorecards(card({ RHYTHM: 1 }), card({ 'CUT-BAR': 2 }, asked));
     check('compare: a baseline from before CUT-BAR is not a regression, and is named unmeasured', first.verdict === 'COUNTS' && first.unmeasured.some((u) => / CUT-BAR$/.test(u.key)), first);
     const next = SWEEP.compareScorecards(card({ RHYTHM: 1 }, asked), card({ 'CUT-BAR': 2 }, asked));
     check('compare: a new cut bar is a regression once the baseline asked', next.verdict !== 'COUNTS', next.verdict);
     for (const code of ['SLIDER-DRIFT', 'OVERLAY-UNREACHABLE']) {
-        const still = SWEEP.compareScorecards(card({ [code]: 2 }), card({}, { barsAsked: true, drove: false }));
+        const still = SWEEP.compareScorecards(card({ [code]: 2 }), card({}, { barsAsked: true, slid: code !== 'SLIDER-DRIFT', opened: code === 'SLIDER-DRIFT' }));
         check(`compare: ${code} that this run did not measure is not a fix`, still.verdict !== 'COUNTS' && still.unmeasured.some((u) => u.key.endsWith(code)), still);
         const gone = SWEEP.compareScorecards(card({ [code]: 2 }), card({}, asked));
         check(`compare: ${code} that this run measured as gone is a fix`, gone.verdict === 'COUNTS', gone);
     }
+    const slides = SWEEP.compareScorecards(card({ RHYTHM: 1 }, { barsAsked: true, slid: false, opened: false }), card({ 'SLIDER-DRIFT': 1 }, asked));
+    check('compare: a slider fault in the first run that moved the sliders is not a regression', slides.verdict === 'COUNTS' && slides.unmeasured.some((u) => u.key.endsWith('SLIDER-DRIFT')), slides);
+    const lost = SWEEP.compareScorecards(card({ 'CUT-BAR': 1 }, asked), card({}, { ...asked, barsUnseen: 1 }));
+    check('compare: a cut bar that can no longer be judged is not a fix', lost.verdict !== 'COUNTS' && lost.unmeasured.some((u) => u.key.endsWith('CUT-BAR')), lost);
+    const report = (n) => SWEEP.printReport({ meta: { widths: [2200] }, captures: [{ route: '/', state: 'signed-out', width: 2200, result: { status: 'MEASURED', findings: [], counts: { components: { exempt: { barUnseen: n } } } } }] });
+    check('report: bars that were not judged are said out loud', /^2 page bar\(s\) NOT JUDGED by CUT-BAR/m.test(report(2)) && !/NOT JUDGED by CUT-BAR/.test(report(0)), report(2));
     const score = SWEEP.scoreOf ? SWEEP.scoreOf(CHECKS.analyse(load('bar-cut-2200'))) : null;
     check('the scorecard says that page bars were asked for at 2200 and not at 390', score && score.barsAsked === true && SWEEP.scoreOf(CHECKS.analyse(load('components-clean-390'))).barsAsked === false, score);
     check('the sweep looks at a window of at least 2200px by default', SWEEP.parseViewports().some((v) => v.width >= 2200), SWEEP.parseViewports().map((v) => v.key));
@@ -697,6 +759,20 @@ fs.writeFileSync(AXE, '/* stands in for axe-core */');
 const STORAGE = path.join(tmp, 'storage.json');
 fs.writeFileSync(STORAGE, JSON.stringify({ consent: 'declined' }));
 
+async function pixelTests() {
+    // A bar from 380 to 1820 at the top of the window. Its line, on row 63, ends at the left only.
+    const shots = [];
+    const page = {
+        evaluate: async (fn, arg) => (Array.isArray(arg) ? undefined : arg.sel === 'gone' ? null : { l: 380, r: 1820, t: 0, b: 64, h: 844, back: [0, 0] }),
+        screenshot: async ({ clip }) => { shots.push(clip); return png(12, clip.height, 4, (x, y) => (clip.x < 500 && x >= 6 && y === 63 ? [60, 60, 60] : y >= 64 ? [x < 6 ? 0 : 40, 0, 0] : [0, 0, 0])); },
+    };
+    const els = ['bar', 'gone'].map((sel, i) => ({ i, sel, box: { w: 1440 }, vis: {} }));
+    await PIXELS.lookAtBars(page, els, els.map((el) => ({ el })));
+    check('bar-pixels: the change across each end, in the bar and just outside it', JSON.stringify(els[0].vis.px) === '{"box":[60,0],"near":[40,40]}', els[0].vis.px);
+    check('bar-pixels: it looks at 12px around each end', shots.map((c) => [c.x, c.y, c.width, c.height].join()).join(' ') === '374,0,12,70 1814,0,12,70', shots);
+    check('bar-pixels: a bar that is not there any more was not seen', els[1].vis.px === null, els[1].vis);
+}
+
 async function sweepTests() {
     const listFile = path.join(tmp, 'routes.txt');
     fs.writeFileSync(listFile, '/\n/pricing\n/app/codes\n/app/settings\n');
@@ -965,6 +1041,7 @@ async function adapterTests() {
 
 (async () => {
     try {
+        await pixelTests();
         await sweepTests();
         await adapterTests();
     } catch (e) {

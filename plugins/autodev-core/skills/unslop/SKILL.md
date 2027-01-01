@@ -73,11 +73,14 @@ text under a short sticky or fixed bar on the viewport bottom of a page that
 scrolls, and a wrapped group that is a nav, a run of inline links, a list of
 unboxed text links, a one-width stack, or an aligned grid. The only
 way to exempt a real element is `data-unslop-ok="CODE ..."` in the product's
-source, reviewed like code and counted as `markedOk`. `CUT-BAR` compares flat
-colours, so a bar that ends against a gradient or a picture counts as
-`barUnseen`. It does not see a `nav` outside a header that does not stick, one
-capped row of a header with several, or a line drawn as an inset shadow. Look
-at the 2200 screenshot for all of these.
+source, reviewed like code and counted as `markedOk`. `CUT-BAR` looks
+at the screen before it reports a bar, and is silent when the picture goes on
+past an end. A bar that ends over a picture or a gradient, was covered, or sits
+in a panel that scrolls by itself counts as `barUnseen`, and the report prints
+how many there were. A sticky bar with words above it in its own column counts
+as a list heading. The rule does not see a `nav` outside a header that does not
+stick, one capped row of a header with several, or a line drawn as an inset
+shadow. Look at the 2200 screenshot for all of these.
 
 ## Run it
 

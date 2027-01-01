@@ -824,13 +824,15 @@ function visiblePaint(e, T) {
  *   line        in the flow of the page with nothing but a line, which shares
  *               its ends with the content it rules off
  *   panel       the same edge goes on past the bar: both belong to a panel
- *   column      something stands beside it in the same part of the page
- *   bleeds      a pseudo-element, a child or a spread shadow carries it on
+ *   column      something stands beside it in the same part of the page, or it
+ *               sticks under other content of its own column
+ *   bleeds      a pseudo-element, a child or a spread shadow carries it on, or
+ *               the screen shows no change across one of its ends
  *   unseen      a picture or gradient lies past an end, or the bar was covered
  *
  * NOT SEEN: a top-level nav that neither sticks nor is in a header, a capped
- * row that shares its header with another row, and a line drawn as an inset
- * shadow.
+ * row that shares its header with another row, a line drawn as an inset shadow,
+ * and a footer inside a panel that scrolls by itself (it counts as unseen).
  */
 function pageBars(els, T, cw, ch) {
     const up = (e) => (e.p == null ? null : els[e.p] || null);
@@ -858,8 +860,9 @@ function pageBars(els, T, cw, ch) {
         }
         return null;
     };
+    // Out of the flow, and not a side panel: one of those is at least half as tall as the window.
     const floats = (e) => {
-        for (let a = e; a; a = up(a)) if (a.pos === 'fixed' || a.pos === 'absolute') return true;
+        for (let a = e; a; a = up(a)) if (a.pos === 'fixed' || a.pos === 'absolute') return a.pos === 'absolute' || a.box.h < ch / 2;
         return false;
     };
     const within = (e, a) => {
@@ -898,7 +901,9 @@ function pageBars(els, T, cw, ch) {
         const bleeds = (o) => (o.ring || 0) >= gap || (o.ps || []).some((p) => p.box && (p.bg > 0 || p.img) && p.box.l <= e.box.l - gap && p.box.r >= e.box.r + gap);
         if (ends.bleeds || bleeds(e) || bleeds(host.el)) { bar.exempt = 'bleeds'; continue; }
         let around = up(e);
-        let panel = !!next && Math.min(colourGap(next.c[0], next.c[1]), colourGap(next.c[2], next.c[3])) >= T.cutBarColourTol;
+        // Does the edge go on past the bar, at each end? Null where only one side of it can be told.
+        const goesOn = next ? [[0, 1], [2, 3]].map(([a, b]) => (!next.c[a] === !next.c[b] ? colourGap(next.c[a], next.c[b]) >= T.cutBarColourTol : null)) : [false];
+        let panel = goesOn.every((g) => g === true);
         while (around && !(around.box.l <= e.box.l - gap && around.box.r >= e.box.r + gap)) {
             if (around.bw[1] > 0 || around.bw[3] > 0 || (around.vis && around.vis.shadow)) panel = true;
             around = up(around);
@@ -906,13 +911,22 @@ function pageBars(els, T, cw, ch) {
         // Inside a painted bar that does go on, the inner line is only a detail.
         if (around && around.box.h <= T.cutBarMaxHeightPx && visiblePaint(around, T).length) panel = true;
         if (panel) { bar.exempt = 'panel'; continue; }
+        if (!goesOn.includes(false)) { bar.exempt = 'unseen'; continue; }
         // A fixed bar is laid out against the viewport, whatever its ancestors' size.
         const ab = around ? around.box : { l: 0, r: cw };
         const beside = els.some((o) => (boxedOf(o) ? o.box.h >= e.box.h && o.box.w >= T.controlMinPx : !!o.txt) &&
             (o.box.r <= e.box.l + 2 || o.box.l >= e.box.r - 2) && o.box.r > 0 && o.box.l < cw &&
             Math.min(o.box.b, e.box.b) - Math.max(o.box.t, e.box.t) >= 0.5 * Math.min(o.box.h, e.box.h) &&
             (!around || within(o, around)) && !floats(o));
-        if (beside) { bar.exempt = 'column'; continue; }
+        // Words above it in the same capped column: a list heading or tabs, not the bar of the page.
+        let column = null;
+        for (let a = up(host.el); a && a !== around; a = up(a)) column = a;
+        const under = host.kind === 'sticky' && !!column && els.some((o) => o.txt && o.box.b <= host.el.box.t + 2 && within(o, column) && !within(o, host.el) && !floats(o));
+        if (beside || under) { bar.exempt = 'column'; continue; }
+        // Looked at on the screen, where a later capture did. See bar-pixels.js.
+        const px = e.vis.px;
+        if (px === null) { bar.exempt = 'unseen'; continue; }
+        if (px && Math.min(...(paint.every((p) => p === 'shadow') ? px.near : px.box)) < T.cutBarColourTol) { bar.exempt = 'bleeds'; continue; }
         bar.fires = true;
         bar.around = { sel: around ? around.sel : 'viewport', l: ab.l, r: ab.r };
         seen.add(host.el.i);

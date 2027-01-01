@@ -53,7 +53,7 @@ const BAR_CASES = ['cut', 'cut-footer', 'cut-inner', 'cut-shadow', 'full', 'full
 // bar-shapes.html: the ordinary ways to build one, all at 2200.
 const BAR_SHAPES = ['pseudo-translate', 'pseudo-other-colour', 'child-layer', 'body-gradient', 'fixed-layer', 'scheme-dark', 'over-hero', 'body-capped',
     'foot-at-end', 'dialog-head', 'list-heading', 'table-head', 'save-bar', 'middle-column', 'float-head', 'float-foot', 'title-rule', 'sticky-rule',
-    'wide-wrapper', 'body-margin', 'side-nav'];
+    'wide-wrapper', 'body-margin', 'side-nav', 'click-through', 'border-image', 'picture-layer', 'boxed-picture', 'list-in-div', 'fixed-sides', 'many-headings'];
 
 /** The capture list: [name, page path, width]. */
 function plan(layout) {
