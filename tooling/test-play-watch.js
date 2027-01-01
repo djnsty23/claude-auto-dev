@@ -208,7 +208,7 @@ async function live() {
     // child and leaves, or stays when the child is another PROGRAM.
     const busy = path.join(tmp, 'busy.js');
     fs.writeFileSync(busy, "const fs=require('fs'),[,,pid,sec,child,go,other]=process.argv;fs.writeFileSync(pid,String(process.pid));const e=Date.now()+sec*1000;" +
-        "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'40'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
+        "if(child){const t=setInterval(()=>{if(!fs.existsSync(go))return;clearInterval(t);require('child_process').spawn(other||process.execPath,[__filename,child,'120'],{detached:true,stdio:'ignore',windowsHide:true}).unref();if(!other)process.exit()},100)}" +
         'const f=()=>{const t=Date.now()+40;while(Date.now()<t);if(Date.now()<e)setTimeout(f,60);else process.exit()};f();');
     const started = [];
     const pidOf = async (f, ms = 15000) => { await until(ms, () => fs.existsSync(f) && fs.readFileSync(f, 'utf8')); const p = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; if (p) started.push(p); return p; };
