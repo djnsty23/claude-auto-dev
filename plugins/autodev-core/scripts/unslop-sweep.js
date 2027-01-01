@@ -1067,7 +1067,7 @@ function printReport(data, opts) {
     }
     if (!panels) lines.push('  NO PANEL WAS JUDGED: OVERLAY-UNREACHABLE says nothing about this site, which is not a pass');
     const unseen = measured.reduce((n, c) => n + ((c.result.counts && c.result.counts.components && c.result.counts.components.exempt && c.result.counts.components.exempt.barUnseen) || 0), 0);
-    if (unseen) lines.push('', `${unseen} page bar(s) NOT JUDGED by CUT-BAR: one ends over a picture, or was covered. Look at the 2200 screenshot.`);
+    if (unseen) lines.push('', `${unseen} page bar(s) NOT JUDGED by CUT-BAR: one ends over a picture, was covered, moved while it was looked at, or came after the first ${PIXELS.MAX_BARS}. Look at the 2200 screenshot.`);
     const rows = rankFindings(caps);
     lines.push('');
     lines.push(`top ${Math.min(o.top || 10, rows.length)} of ${rows.length} distinct findings (rule x selector), ranked by weight x captures:`);

@@ -768,22 +768,29 @@ fs.writeFileSync(STORAGE, JSON.stringify({ consent: 'declined' }));
 async function pixelTests() {
     // A bar from 380 to 1820 at the top of the window. Its line, on row 63, ends at the left only.
     const BOX = { l: 380, t: 0, r: 1820, b: 64, w: 1440 };
+    const win = { innerHeight: 844, scrollX: 0, scrollY: 0, scrollTo: ({ top }) => { win.scrollY = top; } };
+    // Run what the tool sends to the page against this page.
+    const inPage = (run, doc) => {
+        Object.assign(global, { window: win, document: doc });
+        try { return run(); } finally { delete global.window; delete global.document; }
+    };
     let shots = [];
     let moves = 0;
     let scrolledBack = 0;
     let broken = false;
     const page = {
-        evaluate: async (fn, arg) => { if (arg) scrolledBack++; return [0, 0]; },
-        evaluateHandle: async (fn, arg) => ({ evaluate: async (ask) => {
+        evaluate: async (fn, arg) => { if (arg) scrolledBack++; return inPage(() => fn(arg)); },
+        evaluateHandle: async (fn, arg) => {
             // Two headers on the page with the same label: another one first, then the bar.
-            const at = (l) => ({ getBoundingClientRect: () => ({ left: l, top: 0, right: 1820, bottom: 64 }) });
-            global.document = { querySelectorAll: (tag) => (tag === 'header' ? [at(0), at(380)] : []) };
-            const el = fn(arg);
-            delete global.document;
-            if (!el || el.getBoundingClientRect().left !== 380) return null;
-            if (ask.name === 'whereIsBar' && moves > 0) { moves--; return { l: 380, r: 1820, t: 90, b: 154 }; }
-            return { l: 380, r: 1820, t: 0, b: 64, h: 844 };
-        } }),
+            const at = (l) => ({ getBoundingClientRect: () => ({ left: l, top: BOX.t - win.scrollY, right: 1820, bottom: BOX.b - win.scrollY, width: 1820 - l, height: 64 }) });
+            const el = inPage(() => fn(arg), { querySelectorAll: (tag) => (tag === 'header' ? [at(0), at(380)] : []) });
+            return { evaluate: async (ask) => inPage(() => {
+                const is = ask(el);
+                if (ask.name !== 'whereIsBar' || !(moves > 0)) return is;
+                moves--;
+                return { ...is, t: is.t + 90, b: is.b + 90 };
+            }) };
+        },
         screenshot: async ({ clip }) => { if (broken) throw new Error('no picture'); shots.push(clip); return png(12, clip.height, 4, (x, y) => (clip.x < 500 && x >= 6 && y === 63 ? [60, 60, 60] : y >= 64 ? [x < 6 ? 0 : 40, 0, 0] : [0, 0, 0])); },
     };
     const look = async (tag, more) => { const e = { tag, sel: 'header.lg:px-8.md:flex', box: BOX, vis: {}, ...more }; shots = []; await PIXELS.lookAtBars(page, () => (e.vis.px === undefined ? [{ el: e }] : [])); return e.vis.px; };
@@ -801,6 +808,11 @@ async function pixelTests() {
     scrolledBack = 0;
     check('bar-pixels: the page is scrolled back after a failed picture', await look('header') === null && scrolledBack === 1, scrolledBack);
     broken = false;
+    BOX.t = 2000;
+    BOX.b = 2064;
+    check('bar-pixels: a footer further down is brought to the middle and the page put back', (await look('header') || {}).box && shots[0].y === 384 && win.scrollY === 0, [shots[0], win.scrollY]);
+    BOX.t = 0;
+    BOX.b = 64;
     // The second bar is only judged once the first is known to go on. Bars past the limit count as unseen.
     const row = Array.from({ length: PIXELS.MAX_BARS + 2 }, () => ({ tag: 'header', box: BOX, vis: {} }));
     await PIXELS.lookAtBars(page, () => { const next = row.find((e) => e.vis.px === undefined); return next ? [{ el: next }] : []; });
