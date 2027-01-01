@@ -95,6 +95,10 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
             { sel: '[role="status"]', x: 10, y: 130, w: 300, h: 50 },
         ], 2).length, 0);
 
+        // Two boxes that touch: reported when they float apart, by design when either is laid out in the page.
+        const pair = (a, b, y = 110) => QA.detectOverlayCollisions([{ sel: 'a', x: 0, y: 60, w: 300, h: 50, layer: a }, { sel: 'b', x: 0, y, w: 300, h: 50, layer: b }], 2).map((h) => h.severity).join();
+        assert.deepEqual([pair(1, 2), pair(0, 0), pair(0, 1), pair(1, 0), pair(1, 1), pair(0, 0, 100)], ['P2', '', '', '', '', 'P1']);
+
         const wHit = QA.detectOrphanWraps([{ sel: 'h2', text: 'Section Title A', lines: ['Section Title', 'A'] }], 2);
         assert.equal(wHit.length, 1);
         assert.equal(wHit[0].lastLine, 'A');
@@ -291,7 +295,7 @@ describe('qa-playtest engine (unit + CLI subprocess)', () => {
                 const origWin = global.window;
                 const origGcs = global.getComputedStyle;
                 const origNF = global.NodeFilter;
-                global.window = { innerWidth: 390, innerHeight: 844 };
+                global.window = { innerWidth: 390, innerHeight: 844, __qaPlaytestReach: { inReach: () => true, sidewaysLocked: () => false } };
                 global.getComputedStyle = () => ({ display: 'block', visibility: 'visible', pointerEvents: 'auto', opacity: '1' });
                 global.NodeFilter = { SHOW_TEXT: 4 };
                 const btnEl = {

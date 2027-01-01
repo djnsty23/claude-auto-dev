@@ -92,7 +92,7 @@ const { EventEmitter } = require('events');
 function newPage(guards) {
   const page = new EventEmitter();
   let s;
-  const answer = (e, fn, arg) => Boolean(fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at);
+  const answer = (e, fn, arg) => Boolean(fn.name === 'inReach' ? e : fn.name === 'tookFocus' ? e.focus : fn.name === 'askedForField' ? e.asks && !arg : e.at);
   const lose = (what) => { if (s.lost && s.lost.test(what)) { s.lost = null; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'); } };
   const locator = (sel) => ({
     first() { return this; },
@@ -487,6 +487,40 @@ ${['home', 'features', 'pricing'].map((id) => `<section id=${id}><h2>${id}</h2><
     '/login': '<a id=go style="display:block;height:60px" href="/start">Log in</a>',
     '/anim': '<canvas id=c width=100 height=100></canvas><button id=go>go</button><script>let n=0;setInterval(()=>{const x=c.getContext("2d");x.fillStyle=`rgb(${n++%255},0,0)`;x.fillRect(0,0,100,100)},30)</script>',
     '/works': '<input type=checkbox id=box><button id=style onclick="this.style.color=\'red\'">s</button><button id=exp aria-expanded=false onclick="this.setAttribute(\'aria-expanded\',true)">e</button><button id=net onclick="fetch(\'/ping\')">n</button><button id=ask onclick="confirm(1)">a</button><button id=scr onclick="window.scrollTo(0,500)">d</button><div style="height:3000px"></div>',
+    // What a person can see: `seen` pages show #t, `unseen` pages have it in the page and out of sight.
+    ...Object.fromEntries(Object.entries({
+        'seen-plain': '<div id=t>Saved</div>',
+        'seen-below': '<div style="height:3000px"></div><div id=t>Saved</div>',
+        'seen-in-panel': '<div style="height:100px;overflow:auto"><div style="height:900px"></div><div id=t>Saved</div></div>',
+        'seen-in-rail': '<div style="overflow-x:auto;display:flex"><div style="flex:0 0 900px">A</div><div id=t style="flex:0 0 200px">Saved</div></div>',
+        'seen-checkbox': '<label><input id=t type=checkbox style="opacity:0;width:24px;height:24px">Agree</label>',
+        'seen-out-of-clip': '<div style="position:relative"><div style="height:0;overflow:hidden"><div id=t style="position:absolute;top:0">Saved</div></div></div>',
+        'seen-rtl': '<script>document.documentElement.dir="rtl"</script><div style="width:1500px;display:flex"><div style="flex:0 0 1300px">A</div><div id=t>Saved</div></div>',
+        'seen-half-off': '<div id=t style="position:fixed;left:-40px;width:100px">Saved</div>',
+        'unseen-faded': '<div id=t style="opacity:0">Saved</div>',
+        'unseen-faded-parent': '<div style="opacity:0"><div id=t>Saved</div></div>',
+        'unseen-drawer-left': '<div id=t style="position:fixed;inset:0 auto 0 0;width:300px;transform:translateX(-100%)">Menu</div>',
+        'unseen-drawer-right': '<div id=t style="position:fixed;inset:0 0 0 auto;width:300px;transform:translateX(100%)">Menu</div>',
+        'unseen-sheet': '<div style="position:fixed;inset:auto 0 0 0;height:300px;transform:translateY(100%)"><p id=t>Menu</p></div>',
+        'unseen-absolute-left': '<div id=t style="position:absolute;left:-9999px">Saved</div>',
+        'unseen-above': '<div id=t style="position:absolute;top:-200px">Saved</div>',
+        'unseen-locked-right': '<style>body{overflow-x:hidden}</style><div id=t style="position:absolute;left:100%">Menu</div>',
+        'unseen-accordion': '<div style="height:0;overflow:hidden"><p id=t>Answer</p></div>',
+        'unseen-accordion-grid': '<div style="display:grid;grid-template-rows:0fr"><div style="overflow:hidden;min-height:0"><p id=t>Answer</p></div></div>',
+        'unseen-slide': '<div style="overflow:hidden;width:300px"><div style="display:flex;transform:translateX(-300px)"><div id=t style="flex:0 0 300px">One</div><div style="flex:0 0 300px">Two</div></div></div>',
+    }).map(([k, v]) => [`/${k}`, `<h1>Hi</h1>${v}`])),
+    '/fades': '<h1>Hi</h1><div id=t style="position:fixed;top:0;transition:opacity .2s">Saved</div><button id=go style="margin:60px" onclick="t.style.opacity=0">Go</button>',
+    '/appears': '<h1>Hi</h1><div id=t style="position:fixed;top:0;opacity:0;transition:opacity .2s">Saved</div><button id=go style="margin:60px" onclick="t.style.opacity=1">Go</button>',
+    '/side-real': '<h1>Hi</h1><div style="width:900px">A wide table</div>',
+    '/side-body': '<style>body{overflow-x:hidden}</style><h1>Hi</h1><div style="position:absolute;left:100%;width:300px">Menu</div>',
+    '/side-html': '<style>html,body{overflow-x:hidden}</style><h1>Hi</h1><div style="position:absolute;left:100%;width:300px">Menu</div>',
+    '/side-clip': '<style>html{overflow-x:clip}</style><h1>Hi</h1><div style="position:absolute;left:100%;width:300px">Menu</div>',
+    '/side-html-scrolls': '<style>html{overflow:auto}body{overflow-x:hidden}</style><h1>Hi</h1><div style="position:absolute;left:0;width:900px">A wide table</div>',
+    '/live-regions': '<h1>Hi</h1><div aria-live=polite style="position:absolute;left:-9999px">Saved it</div><div aria-live=assertive style="position:absolute;left:-9999px">Saved it</div>',
+    '/form-errors': '<h1>Hi</h1><div role=alert>Name is missing</div><div role=alert>Email is missing</div>',
+    '/under-header': '<style>body{margin:0}</style><header role=banner style="position:sticky;top:0;height:60px">Shop</header><div role=alert>Free shipping today</div><h1>Hi</h1>',
+    '/stacked': '<h1>Hi</h1><div style="position:fixed;bottom:0;left:0"><div role=status>Saved</div><div role=status>Sent</div></div>',
+    '/crowded': '<h1>Hi</h1><div role=status style="position:fixed;top:0;left:0;width:200px;height:50px">A</div><div role=alert style="position:fixed;top:51px;left:0;width:200px;height:50px">B</div>',
     '/toast': '<h1>Hi</h1><div role=status aria-live=polite style="position:fixed;top:0;left:0;width:200px;height:50px">Saved</div>',
     '/pile': '<h1>Hi</h1><div role=status style="position:fixed;top:0;left:0;width:200px;height:50px">A</div><div role=alert style="position:fixed;top:20px;left:0;width:200px;height:50px">B</div>',
     '/sub': '<h1 style="font-size:20px">Water is H<sub>2</sub> O</h1>',
@@ -692,6 +726,65 @@ describe('qa-playtest run, real pages', { skip: DRIVER ? false : 'not run: set Q
         const r = await go('/gone', [{ action: 'probeDom' }]);
         assert.equal(r.code, 2, r.said);
         assert.doesNotMatch(r.err, /left the local host/);
+    });
+    it('visible means a person can see it or scroll to it', async () => {
+        const all = Object.keys(PAGES).filter((r) => /^.(?:un)?seen-/.test(r));
+        assert.equal(all.length, 19);
+        const next = async () => {
+            for (let route; (route = all.pop());) {
+                // Each page answers both questions, so exactly one of the two steps fails.
+                const at = { selector: '#t', waitMs: 300 };
+                await expect(route, [{ action: 'assertVisible', ...at }, { action: 'assertHidden', ...at }], 1, [route.startsWith('/seen-') ? 'ORPHAN-OVERLAY' : 'COLD-START-WALL']);
+            }
+        };
+        await Promise.all([next(), next()]);
+        // Measuring leaves the page where it was.
+        await expect('/tap-large-panel', [{ action: 'probeDom' }], 0, [], { invariants: [{ name: 'i', expr: 'panel.scrollTop === 37' }] });
+    });
+    it('the page is not told of a scroll that only measures', async () => {
+        const steps = [click('#acc'), { action: 'probeDom' }, click('#orders')];
+        await expect('/scroll-menu', steps, 0, []);
+        await expect('/scroll-end', steps, 0, []);
+        // A scroll of its own still reaches it, also after a measurement.
+        const scrolled = { action: 'assertText', selector: '#orders', pattern: 'Scrolled' };
+        await expect('/scroll-no-frames', [...steps, scrolled], 0, []);
+        await expect('/scroll-step', [...steps, { action: 'assertText', selector: '#orders', pattern: 'Scrolled' }], 0, []);
+    });
+    it('measuring waits for a smooth scroll of the page to end', async () => {
+        const go = click('nav a[href="#pricing"]'), rest = { action: 'wait', ms: 1500 }, probe = { action: 'probeDom' };
+        await expect('/scroll-smooth', [go, probe, rest, { action: 'assertText', selector: 'nav a.on', pattern: 'Pricing' }], 1, ['TAP-TARGET']);
+    });
+    it('a page that empties itself is not a pass', () => expect('/emptied', [{ action: 'click', selector: '#go' }, { action: 'probeDom' }], 2, []));
+    it('a redirect chain is asked for once', async () => {
+        await expect('/login', [{ action: 'click', selector: '#go', waitMs: 500 }, { action: 'assertVisible', selector: 'h1' }], 0, []);
+        assert.equal(codeUses, 1);
+    });
+    it('a server that does not answer is named as that', async () => {
+        const r = await go('/gone', [{ action: 'probeDom' }]);
+        assert.equal(r.code, 2, r.said);
+        assert.doesNotMatch(r.err, /left the local host/);
+    });
+    it('visible means a person can see it or scroll to it', async () => {
+        const all = Object.keys(PAGES).filter((r) => /^.(?:un)?seen-/.test(r));
+        assert.equal(all.length, 19);
+        const next = async () => {
+            for (let route; (route = all.pop());) {
+                const seen = route.startsWith('/seen-');
+                await expect(route, [{ action: 'assertVisible', selector: '#t', waitMs: 300 }], seen ? 0 : 1, seen ? [] : ['COLD-START-WALL']);
+                await expect(route, [{ action: 'assertHidden', selector: '#t', waitMs: 300 }], seen ? 1 : 0, seen ? ['ORPHAN-OVERLAY'] : []);
+            }
+        };
+        await Promise.all([next(), next(), next(), next()]);
+        await expect('/fades', [{ action: 'assertVisible', selector: '#t' }, click('#go'), { action: 'assertHidden', selector: '#t' }], 0, []);
+        await expect('/appears', [{ action: 'assertHidden', selector: '#t' }, click('#go'), { action: 'assertVisible', selector: '#t' }], 0, []);
+    });
+    it('only a page that scrolls sideways overflows', async () => {
+        for (const r of ['/side-body', '/side-html', '/side-clip']) await expect(r, [{ action: 'probeDom' }], 0, []);
+        for (const r of ['/side-real', '/side-html-scrolls']) await expect(r, [{ action: 'probeDom' }], 1, ['OVERFLOW']);
+    });
+    it('what is off the page or follows in the page does not collide', async () => {
+        for (const r of ['/live-regions', '/form-errors', '/under-header', '/stacked']) await expect(r, [{ action: 'probeDom' }], 0, []);
+        await expect('/crowded', [{ action: 'probeDom' }], 1, ['OVERLAY-COLLISION']);
     });
     it('one toast does not collide with itself, two do', async () => {
         await expect('/toast', [{ action: 'probeDom' }], 0, []);

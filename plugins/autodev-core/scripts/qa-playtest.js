@@ -240,6 +240,8 @@ function detectOverlayCollisions(rects, minClearancePx = 2) {
             const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
             if (overlapX > -minClearancePx && overlapY > -minClearancePx) {
                 const touching = overlapX > 0 && overlapY > 0;
+                // Boxes laid out one after the other touch by design. Only two that float apart can crowd each other.
+                if (!touching && (a.layer === 0 || b.layer === 0 || (a.layer && a.layer === b.layer))) continue;
                 hits.push({
                     pair: [a.label || a.sel, b.label || b.sel],
                     overlapX: Math.round(overlapX),
@@ -561,6 +563,56 @@ async function captureStateSnapshot(page, canvasSelector, { activity = 0, watch 
     return { url: state.url, parts: state.parts, typing: state.typing, storageHash: sha12(state.storage), canvasHash, activity: typeof activity === 'function' ? activity() : activity };
 }
 
+/**
+ * In the page: can a person get to see this box? Playwright's `isVisible` says
+ * yes to one that is faded out, parked outside the page, or folded away in a
+ * closed accordion. A box further down the page, or in a panel that scrolls,
+ * can be scrolled to and counts.
+ */
+function inReach(el) {
+    const up = (e) => e.assignedSlot || e.parentElement || e.getRootNode().host || null;
+    for (let e = el; e; e = up(e)) {
+        // A styled checkbox keeps its real input on top, fully transparent.
+        if (Number(getComputedStyle(e).opacity) === 0 && !(e === el && e.matches('input, select, textarea'))) return false;
+    }
+    const doc = document.documentElement;
+    const box = el.getBoundingClientRect();
+    let { left, right, top, bottom } = box;
+    let fixed = false;
+    for (let e = el; e && e !== document.body && e !== doc;) {
+        const pos = getComputedStyle(e).position;
+        if (pos === 'fixed' && !e.offsetParent) { fixed = true; break; }
+        // Only a box it is laid out in can cut it off.
+        e = pos === 'absolute' || pos === 'fixed' ? e.offsetParent : up(e);
+        if (!e || e === document.body || e === doc) break;
+        const st = getComputedStyle(e);
+        if (/^(?:inline|contents)$/.test(st.display)) continue;
+        const r = e.getBoundingClientRect();
+        if (/auto|scroll/.test(st.overflowX) && e.scrollWidth > e.clientWidth) { left = r.left; right = r.right; }
+        else if (st.overflowX !== 'visible') { left = Math.max(left, r.left); right = Math.min(right, r.right); }
+        if (/auto|scroll/.test(st.overflowY) && e.scrollHeight > e.clientHeight) { top = r.top; bottom = r.bottom; }
+        else if (st.overflowY !== 'visible') { top = Math.max(top, r.top); bottom = Math.min(bottom, r.bottom); }
+        if (right <= left || bottom <= top) return false;
+    }
+    if (fixed) return right >= 1 && bottom >= 1 && left <= window.innerWidth - 1 && top <= window.innerHeight - 1;
+    // A right-to-left page scrolls to the left of its start.
+    const start = getComputedStyle(doc).direction === 'rtl' ? doc.clientWidth - doc.scrollWidth : 0;
+    if (right + window.scrollX < start + 1 || bottom + window.scrollY < 1) return false;
+    return !window.__qaPlaytestReach.sidewaysLocked() || left + window.scrollX <= doc.clientWidth - 1;
+}
+
+/** In the page, put there before its own scripts: what more than one check asks about it. */
+function reachHelpers() {
+    return {
+        /** The page's own `overflow-x`: that of `html`, or of `body` where `html` sets none. */
+        sidewaysLocked() {
+            const html = getComputedStyle(document.documentElement);
+            const st = html.overflowX === 'visible' && html.overflowY === 'visible' && document.body ? getComputedStyle(document.body) : html;
+            return /hidden|clip/.test(st.overflowX);
+        },
+    };
+}
+
 /** In the page: sizes, overlaps, wrapped headings, and how much there was to look at. */
 function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     const activeDialog = document.querySelector('dialog[open]');
@@ -659,11 +711,21 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
     const found = new Map();
     for (const sel of overlaySelectors) for (const el of root.querySelectorAll(sel)) if (!found.has(el)) found.set(el, sel);
     const overlays = [];
+    const layers = [null];
+    // What an element floats in: 0 for the page itself.
+    const layerOf = (el) => {
+        let e = el;
+        while (e && !/fixed|absolute/.test(getComputedStyle(e).position)) e = e.parentElement;
+        if (!e) return 0;
+        if (!layers.includes(e)) layers.push(e);
+        return layers.indexOf(e);
+    };
     for (const [el, sel] of found) {
         if ([...found.keys()].some((o) => o !== el && o.contains(el))) continue;
         const s = shown(el);
         if (!s || Number(s.st.opacity) === 0 || s.r.width <= 4 || s.r.height <= 4) continue;
-        overlays.push({ sel, label: `${sel}:${(el.innerText || '').trim().slice(0, 24)}`, x: s.r.left, y: s.r.top, w: s.r.width, h: s.r.height });
+        if (!window.__qaPlaytestReach.inReach(el)) continue;
+        overlays.push({ layer: layerOf(el), sel, label: `${sel}:${(el.innerText || '').trim().slice(0, 24)}`, x: s.r.left, y: s.r.top, w: s.r.width, h: s.r.height });
     }
     const wrapSamples = [];
     const headings = new Map();
@@ -696,7 +758,7 @@ function readPageLayout({ vw, overlaySelectors, headingSelectors, minTapPx }) {
         if (lines.length >= 2) wrapSamples.push({ sel, text: txt.slice(0, 60), lines });
     }
     const canvasesScanned = [...root.querySelectorAll('canvas')].filter(shown).length;
-    const overflow = (document.documentElement || { scrollWidth: 0 }).scrollWidth > window.innerWidth + 1;
+    const overflow = (document.documentElement || { scrollWidth: 0 }).scrollWidth > window.innerWidth + 1 && !window.__qaPlaytestReach.sidewaysLocked();
     return { overflow, smallTaps, linksSkipped, overlays, wrapSamples, buttonsScanned, overlaysScanned: overlays.length, headingsScanned, canvasesScanned };
 }
 
@@ -845,6 +907,16 @@ async function runStep(run, j, step) {
         try { return (await askPage(() => page.locator(step.selector).count())) > 0; }
         catch (e) { throw new Bail(2, `Journey "${j.name}": selector "${step.selector}" cannot be used (${pageText((e && e.message) || e)}).`); }
     };
+    const inSight = async (again = true) => {
+        if (!(await present()) || !(await at.isVisible())) return false;
+        try { return await at.evaluate(inReach, null, { timeout: 1000 }); }
+        catch (e) {
+            // It went away between the two questions, or the page did: then the new page is asked once.
+            if (/Timeout/.test(String(e && e.message))) return false;
+            if (again && /context was destroyed|find context|detached|navigat/i.test(String(e && e.message))) return inSight(false);
+            throw e;
+        }
+    };
     const waitMs = step.waitMs || 350;
     /** Try `check` until it holds or the time an assertion may wait is over. */
     const until = async (check, ms = step.waitMs || SETTLE_MS) => {
@@ -938,10 +1010,10 @@ async function runStep(run, j, step) {
     } else if (step.action === 'wait') {
         await page.waitForTimeout(step.ms || 300);
     } else if (step.action === 'assertVisible') {
-        if (await until(async () => (await present()) && (await at.isVisible()))) run.seen.add(step.selector);
+        if (await until(() => inSight())) run.seen.add(step.selector);
         else add(step.rule || 'COLD-START-WALL', 'P1', step.selector, step.message || `Expected visible element: ${step.selector}`);
     } else if (step.action === 'assertHidden') {
-        const hidden = await until(async () => !((await present()) && (await at.isVisible())));
+        const hidden = await until(async () => !(await inSight()));
         const there = await present();
         if (!hidden) add(step.rule || 'ORPHAN-OVERLAY', 'P1', step.selector, step.message || `Element remained visible when it should be hidden: ${step.selector}`);
         // Gone is hidden, for something this run has seen. Otherwise it may be a wrong selector.
@@ -1027,6 +1099,7 @@ async function runViewport(browser, vp, shared) {
         page.on('dialog', (d) => { run.activity++; d.dismiss().catch(() => {}); });
         ctx.on('page', (p) => { if (p !== page) { run.activity++; p.close().catch(() => {}); } });
         await page.addInitScript(hushScroll);
+        await page.addInitScript(`Object.defineProperty(window, '__qaPlaytestReach', { value: Object.assign((${reachHelpers})(), { inReach: ${inReach} }) });`);
         if (plan.seedStorage && typeof plan.seedStorage === 'object') await page.addInitScript(seedLocalStorage, plan.seedStorage);
 
         try {
