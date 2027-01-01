@@ -168,8 +168,8 @@ function laneFree(env = process.env) {
 }
 
 /**
- * What this PC lacks for one more full test, or ''. The lines are capacity.js's own, so
- * this never disagrees with the queue. A probe that fails counts as room: the queue decides then.
+ * What this PC lacks for one more full test, or ''. The lines are capacity.js's own, and so
+ * is the room that running tests were promised. The disk is that of the asker's folder. A probe that fails counts as room: the queue decides then.
  */
 function shortOf(env = process.env) {
     try {
@@ -178,13 +178,17 @@ function shortOf(env = process.env) {
         const base = c.defaultBase(env);
         let config = {};
         try { config = JSON.parse(fs.readFileSync(c.configPath(base, env), 'utf8')); } catch { /* its defaults */ }
-        const r = c.evaluate({ cls: 'gate', size: c.requestSize('gate', {}, config), probe: c.sample(os.homedir(), env), reservations: [], config });
+        const alive = require(path.join(__dirname, 'full-gate-queue.js')).isAlive;
+        const ledger = c.readLedgerQuiet(base).ledger;
+        const promised = (ledger && Array.isArray(ledger.reservations) ? ledger.reservations : []).filter((x) => x && alive(x.pid) !== false);
+        const r = c.evaluate({ cls: 'gate', size: c.requestSize('gate', {}, config), probe: c.sample(process.cwd(), env), reservations: promised, config });
         if (r.ok || r.unknown) return '';
         const n = r.numbers;
         const gb = (b) => Math.round(b / c.GIB);
         const out = [];
-        if (n.diskFreeBytes < n.diskRequestBytes + n.diskReserveBytes) out.push(`${gb(n.diskFreeBytes)} GB of disk are free and a full test needs ${gb(n.diskRequestBytes + n.diskReserveBytes)}`);
-        if (n.commitFreeBytes < n.commitRequestBytes + n.commitReserveBytes) out.push(`${gb(n.commitFreeBytes)} GB of memory are free and a full test needs ${gb(n.commitRequestBytes + n.commitReserveBytes)}`);
+        for (const [what, free, taken, needs] of [['disk', n.diskFreeBytes, n.diskOutstandingBytes, n.diskRequestBytes + n.diskReserveBytes], ['memory', n.commitFreeBytes, n.commitOutstandingBytes, n.commitRequestBytes + n.commitReserveBytes]]) {
+            if (free - taken < needs) out.push(`${gb(free)} GB of ${what} are free${taken ? `, ${gb(taken)} of them promised to running tests,` : ''} and a full test needs ${gb(needs)}`);
+        }
         return out.length ? `the PC is short: ${out.join(', ')}` : '';
     } catch { return ''; }
 }

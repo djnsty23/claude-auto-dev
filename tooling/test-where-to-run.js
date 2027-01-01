@@ -118,6 +118,11 @@ function placement() {
     fs.writeFileSync(taken.base, `${process.pid}\na gate\n`);
     check('the lane is taken: a full test goes to the Mac', ask(taken, 'full-test', 'shop', FREE).code === 10);
     check('control: the lanes it reads are this home\'s own, not the machine\'s', ask(home(), 'full-test', 'shop', FREE).code === 0);
+    const shared = (pid) => { const x = tight({ diskFreeBytes: 40 * GIB }); fs.writeFileSync(x.base.replace(/\.lock$/, '.capacity.json'), JSON.stringify({ schema: 1, reservations: [{ id: 'a', pid, cls: 'gate', diskBytes: 6 * GIB, commitBytes: 6 * GIB, dev: null }], classes: {} })); return ask(x, 'full-test', 'shop', FREE); };
+    const both = shared(process.pid);
+    check('room that a running test was promised does not count as free', both.code === 10 && /40 GB of disk are free, 6 of them promised/.test(both.out), both);
+    const ended = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+    check('control: a test that ended holds no room', shared(ended).code === 0);
     check('control: just enough room stays on the PC', ask(tight({ diskFreeBytes: 37 * GIB, commitFreeBytes: 15 * GIB }), 'full-test', 'shop', FREE).code === 0);
     check('a probe that fails sends nothing away', ask(tight({ diskFreeBytes: 'throw' }), 'full-test', 'shop', FREE).code === 0);
     const on = { on: true, why: 'a game is running' };
